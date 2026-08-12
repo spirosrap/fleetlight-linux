@@ -181,6 +181,11 @@ private struct ReadOnlyUpdateSourceCounts {
     }
 }
 
+private struct DesktopAppReleaseCheckTarget: Sendable {
+    let host: FleetHost
+    let routeAlias: String?
+}
+
 @MainActor
 final class FleetModel: ObservableObject {
     @Published private(set) var snapshots: [String: HostSnapshot]
@@ -397,6 +402,16 @@ final class FleetModel: ObservableObject {
         hosts.filter(\.supportsCodexDesktopApp)
     }
 
+    private var macOSCodexDesktopAppHosts: [FleetHost] {
+        codexDesktopAppHosts.filter { $0.codexDesktopAppPlatform == .macOS }
+    }
+
+    private var codexDesktopAppReleaseSourcesReady: Bool {
+        codexDesktopAppReleaseSummary.offlineCount == 0
+            && codexDesktopAppReleaseSummary.unavailableCount == 0
+            && (macOSCodexDesktopAppHosts.isEmpty || latestCodexDesktopAppRelease != nil)
+    }
+
     var codexDesktopAppSummary: CodexDesktopAppSummary {
         CodexDesktopAppReportBuilder.summarize(hosts: codexDesktopAppHosts, snapshots: snapshots)
     }
@@ -405,7 +420,7 @@ final class FleetModel: ObservableObject {
         CodexDesktopAppReleaseChecker.summarize(
             hosts: codexDesktopAppHosts,
             snapshots: snapshots,
-            latestRelease: latestCodexDesktopAppRelease
+            latestRelease: codexDesktopAppReleaseCheckFailed ? nil : latestCodexDesktopAppRelease
         )
     }
 
@@ -417,9 +432,30 @@ final class FleetModel: ObservableObject {
 
     func codexDesktopAppReleaseState(for host: FleetHost) -> CodexDesktopAppReleaseState {
         CodexDesktopAppReleaseChecker.state(
+            host: host,
             snapshot: snapshots[host.id] ?? HostSnapshot(),
-            latestRelease: latestCodexDesktopAppRelease
+            latestRelease: codexDesktopAppReleaseCheckFailed ? nil : latestCodexDesktopAppRelease
         )
+    }
+
+    private func codexDesktopAppUpdateAvailability(for host: FleetHost) -> Bool? {
+        guard host.supportsCodexDesktopApp else { return nil }
+        switch codexDesktopAppReleaseState(for: host) {
+        case .current: return false
+        case .updateAvailable: return true
+        case .offline, .missing, .unavailable: return nil
+        }
+    }
+
+    private func codexDesktopAppStateWireValue(for host: FleetHost) -> String? {
+        guard host.supportsCodexDesktopApp else { return nil }
+        switch codexDesktopAppReleaseState(for: host) {
+        case .current: return "current"
+        case .updateAvailable: return "update-available"
+        case .offline: return "offline"
+        case .missing: return "missing"
+        case .unavailable: return "unavailable"
+        }
     }
 
     var codexDesktopAppVerifiedCount: Int {
@@ -498,7 +534,7 @@ final class FleetModel: ObservableObject {
     }
 
     var observerHosts: [FleetHost] {
-        hosts.filter(\.supportsCodexDesktopApp)
+        hosts.filter { $0.codexDesktopAppPlatform == .macOS }
     }
 
     var observerConsistencySummary: ObserverConsistencySummary {
@@ -522,7 +558,20 @@ final class FleetModel: ObservableObject {
     }
 
     private var isAnyUpdateOperationRunningExceptMobileControl: Bool {
-        isRunningReadOnlyUpdateCheck || isValidatingRoutes || isAnyCodexUpdateRunning || isCheckingLinuxUpdates || isCheckingLinuxRestartRequirements || isCheckingObserverConsistency || isUpdatingLinux || isRestartingLinux
+        isRunningReadOnlyUpdateCheck || isValidatingRoutes || isAnyCodexUpdateRunning || isCheckingCodexRelease || isCheckingCodexDesktopAppRelease || isCheckingLinuxUpdates || isCheckingLinuxRestartRequirements || isCheckingObserverConsistency || isUpdatingLinux || isRestartingLinux
+    }
+
+    private var isCodexUpdateExecutionBlocked: Bool {
+        mobileControlActiveCheckID != nil
+            || isRunningReadOnlyUpdateCheck
+            || isValidatingRoutes
+            || isCheckingCodexRelease
+            || isCheckingCodexDesktopAppRelease
+            || isCheckingLinuxUpdates
+            || isCheckingLinuxRestartRequirements
+            || isCheckingObserverConsistency
+            || isUpdatingLinux
+            || isRestartingLinux
     }
 
     var isRunningReadOnlyUpdateCheck: Bool {
@@ -539,7 +588,8 @@ final class FleetModel: ObservableObject {
     }
 
     var isAnyUpdateOperationRunning: Bool {
-        mobileControlActiveJobID != nil
+        isRefreshQueued
+            || mobileControlActiveJobID != nil
             || mobileControlActiveCheckID != nil
             || isAnyUpdateOperationRunningExceptMobileControl
     }
@@ -549,13 +599,20 @@ final class FleetModel: ObservableObject {
     }
 
     var isManualRefreshDisabled: Bool {
-        isRunningReadOnlyUpdateCheck || isRefreshQueued || (!isLinuxRefreshBlocked && (isRefreshing || isValidatingRoutes || !refreshingHostIDs.isEmpty))
+        isRunningReadOnlyUpdateCheck
+            || isRefreshQueued
+            || mobileControlActiveJobID != nil
+            || isAnyCodexUpdateRunning
+            || isCheckingObserverConsistency
+            || isCheckingCodexRelease
+            || isCheckingCodexDesktopAppRelease
+            || (!isLinuxRefreshBlocked && (isRefreshing || isValidatingRoutes || !refreshingHostIDs.isEmpty))
     }
 
     var codexUpdateCenterStatusText: String {
-        if isUpdatingAllCodex { return "Updating CLI first, then Mac app" }
+        if isUpdatingAllCodex { return "Updating CLI first, then desktop apps" }
         if isCheckingCodexRelease || isCheckingCodexDesktopAppRelease {
-            return "Checking CLI and Mac app releases…"
+            return "Checking CLI and desktop app releases…"
         }
         if codexUpdateCenterSummary.totalUpdateCount > 0 {
             return codexUpdateCenterSummary.detail + " available"
@@ -566,7 +623,16 @@ final class FleetModel: ObservableObject {
         if codexReleaseCheckFailed || codexDesktopAppReleaseCheckFailed {
             return "No known updates · one release feed unavailable"
         }
-        if latestCodexVersion != nil, latestCodexDesktopAppRelease != nil {
+        let desktopCheckProblemCount = codexDesktopAppReleaseSummary.offlineCount
+            + codexDesktopAppReleaseSummary.unavailableCount
+        if desktopCheckProblemCount > 0 {
+            return "\(desktopCheckProblemCount) desktop app check\(desktopCheckProblemCount == 1 ? "" : "s") unavailable"
+        }
+        if codexDesktopAppReleaseSummary.missingCount > 0 {
+            let count = codexDesktopAppReleaseSummary.missingCount
+            return "\(count) desktop app\(count == 1 ? " is" : "s are") not installed"
+        }
+        if latestCodexVersion != nil, codexDesktopAppReleaseSourcesReady {
             return "No available updates on online machines"
         }
         return "Check both release feeds"
@@ -873,12 +939,22 @@ final class FleetModel: ObservableObject {
             notice = "Wait for the live update check to finish"
             return
         }
-        if !isLinuxRefreshBlocked, isRefreshing || isValidatingRoutes || !refreshingHostIDs.isEmpty {
+        guard mobileControlActiveJobID == nil else {
+            notice = "Wait for the Android-requested fleet operation to finish"
+            return
+        }
+        let releaseCheckInProgress = isCheckingCodexRelease || isCheckingCodexDesktopAppRelease
+        guard !isAnyCodexUpdateRunning, !isCheckingObserverConsistency else {
+            notice = "Wait for the current fleet operation to finish"
+            return
+        }
+        if !isLinuxRefreshBlocked, !releaseCheckInProgress,
+           isRefreshing || isValidatingRoutes || !refreshingHostIDs.isEmpty {
             notice = "A fleet refresh is already running"
             return
         }
 
-        switch refreshRequestQueue.request(isBlocked: isLinuxRefreshBlocked) {
+        switch refreshRequestQueue.request(isBlocked: isLinuxRefreshBlocked || releaseCheckInProgress) {
         case .startNow:
             isRefreshQueued = refreshRequestQueue.isQueued
             _ = await refreshAll()
@@ -924,6 +1000,11 @@ final class FleetModel: ObservableObject {
     private func runQueuedRefreshIfReady() async {
         let isBlocked = isRunningReadOnlyUpdateCheck
             || mobileControlActiveCheckID != nil
+            || mobileControlActiveJobID != nil
+            || isAnyCodexUpdateRunning
+            || isCheckingObserverConsistency
+            || isCheckingCodexRelease
+            || isCheckingCodexDesktopAppRelease
             || isLinuxRefreshBlocked
             || isRefreshing
             || isValidatingRoutes
@@ -963,13 +1044,19 @@ final class FleetModel: ObservableObject {
     func refreshAll(
         forceReleaseChecks: Bool = false,
         mobileControlCheckID: UUID? = nil,
-        publishFeed: Bool = true
+        publishFeed: Bool = true,
+        allowingCodexUpdateOperation: Bool = false
     ) async -> Bool {
         guard MobileControlRefreshOwnership.permits(
             activeCheckId: mobileControlActiveCheckID,
             requestedCheckId: mobileControlCheckID
-        ), (!isRunningReadOnlyUpdateCheck || !publishFeed),
-           !isRefreshing,
+        ), (mobileControlActiveJobID == nil || allowingCodexUpdateOperation),
+           (!isRunningReadOnlyUpdateCheck || !publishFeed),
+           !isCheckingCodexRelease,
+              !isCheckingCodexDesktopAppRelease,
+              (allowingCodexUpdateOperation || !isAnyCodexUpdateRunning),
+              !isCheckingObserverConsistency,
+              !isRefreshing,
            !isValidatingRoutes,
            refreshingHostIDs.isEmpty,
            !isLinuxRefreshBlocked else { return false }
@@ -996,9 +1083,9 @@ final class FleetModel: ObservableObject {
         let appReleaseRetryInterval = codexDesktopAppReleaseCheckFailed
             ? Self.failedCodexReleaseRetryInterval
             : Self.codexReleaseCheckInterval
-        let shouldCheckAppRelease = forceReleaseChecks || (codexDesktopAppReleaseCheckedAt.map {
+        let shouldCheckAppRelease = !macOSCodexDesktopAppHosts.isEmpty && (forceReleaseChecks || (codexDesktopAppReleaseCheckedAt.map {
             Date().timeIntervalSince($0) >= appReleaseRetryInterval
-        } ?? true)
+        } ?? true))
         let appReleaseTask: Task<String?, Never>?
         if shouldCheckAppRelease {
             isCheckingCodexDesktopAppRelease = true
@@ -1007,6 +1094,10 @@ final class FleetModel: ObservableObject {
             }
         } else {
             appReleaseTask = nil
+            if macOSCodexDesktopAppHosts.isEmpty {
+                codexDesktopAppReleaseCheckFailed = false
+                UserDefaults.standard.set(false, forKey: "codexDesktopAppReleaseCheckFailed")
+            }
         }
 
         let previousSnapshots = snapshots
@@ -1029,9 +1120,13 @@ final class FleetModel: ObservableObject {
                 }
             }
 
-            for await (alias, snapshot) in group {
+            for await (alias, probedSnapshot) in group {
                 guard let host = hostsByID[alias] else { continue }
                 let previous = previousSnapshots[alias]
+                let snapshot = CodexDesktopAppSnapshotMerger.preservingReleaseCheck(
+                    probed: probedSnapshot,
+                    previous: previous
+                )
                 snapshots[alias] = snapshot
                 refreshingHostIDs.remove(alias)
                 if firstHostReadyMilliseconds == nil {
@@ -1519,10 +1614,19 @@ final class FleetModel: ObservableObject {
             let fleetlightVersion = host.isLocal && host.supportsCodexDesktopApp
                 ? FleetlightVersion.currentDisplayLabel
                 : observerStatusOutcomes[host.id]?.snapshot?.appVersion
+            let desktopAppPlatform = snapshot.codexDesktopAppPlatform ?? host.codexDesktopAppPlatform
+            let desktopAppProvider = snapshot.codexDesktopAppUpdateProvider
+            let desktopAppAvailableVersion = CodexDesktopAppReleaseChecker.availableVersion(
+                for: host,
+                snapshot: snapshot,
+                latestRelease: codexDesktopAppReleaseCheckFailed ? nil : latestCodexDesktopAppRelease
+            )
+            let desktopAppUpdateAvailable = codexDesktopAppUpdateAvailability(for: host)
+            let isMacDesktopApp = desktopAppPlatform == .macOS
             return MobileFeedHost(
                 id: host.id,
                 name: host.displayName,
-                platform: snapshot.operatingSystem ?? (host.supportsCodexDesktopApp ? "macOS" : "Unknown"),
+                platform: snapshot.operatingSystem ?? desktopAppPlatform?.displayName ?? "Unknown",
                 state: state,
                 status: state,
                 detail: MobileFeedSanitizer.redact(snapshot.detail),
@@ -1544,8 +1648,16 @@ final class FleetModel: ObservableObject {
                 memoryPercent: snapshot.memoryPercent,
                 loadAverage: snapshot.loadAverage,
                 codexCliVersion: snapshot.codexVersion,
-                codexMacAppVersion: snapshot.codexDesktopAppVersion,
-                codexMacAppBuild: snapshot.codexDesktopAppBuild,
+                codexDesktopAppPlatform: desktopAppPlatform?.rawValue,
+                codexDesktopAppProvider: desktopAppProvider?.rawValue,
+                codexDesktopAppVersion: snapshot.codexDesktopAppVersion,
+                codexDesktopAppBuild: snapshot.codexDesktopAppBuild,
+                codexDesktopAppAvailableVersion: desktopAppAvailableVersion,
+                codexDesktopAppUpdateAvailable: desktopAppUpdateAvailable,
+                codexDesktopAppState: codexDesktopAppStateWireValue(for: host),
+                codexDesktopAppCheckedAt: snapshot.codexDesktopAppReleaseCheckedAt,
+                codexMacAppVersion: isMacDesktopApp ? snapshot.codexDesktopAppVersion : nil,
+                codexMacAppBuild: isMacDesktopApp ? snapshot.codexDesktopAppBuild : nil,
                 fleetlightVersion: fleetlightVersion,
                 isPinned: pinnedHostIDs.contains(host.id),
                 restartRequired: linuxUpdateSnapshots[host.id]?.rebootRequired ?? snapshot.linuxRestartRequired,
@@ -1688,7 +1800,7 @@ final class FleetModel: ObservableObject {
 
 
     func checkObserverConsistencyNow() async {
-        guard !isAnyUpdateOperationRunning, !isRefreshing else {
+        guard !isAnyUpdateOperationRunning, !isRefreshing, refreshingHostIDs.isEmpty else {
             notice = "Wait for the current operation to finish"
             return
         }
@@ -1710,6 +1822,7 @@ final class FleetModel: ObservableObject {
             detail: "state=\(summary.state.rawValue); available=\(summary.availableCount)/\(summary.expectedCount)"
         )
         isCheckingObserverConsistency = false
+        scheduleQueuedRefreshIfNeeded()
         if started { schedulePolling() }
         notice = summary.detail
     }
@@ -1719,7 +1832,7 @@ final class FleetModel: ObservableObject {
             notice = "Wait for the current update operation to finish"
             return
         }
-        guard !isRefreshing else {
+        guard !isRefreshing, refreshingHostIDs.isEmpty else {
             notice = "Wait for the current fleet check to finish"
             return
         }
@@ -1813,17 +1926,22 @@ final class FleetModel: ObservableObject {
 
     func checkCodexReleaseNow() async {
         guard !isCheckingCodexRelease else { return }
-        guard mobileControlActiveCheckID == nil else { return }
-        guard !isUpdatingLinux, !isCheckingLinuxUpdates, !isRestartingLinux else { return }
-        guard !isRefreshing else {
-            notice = "Wait for the current fleet check to finish"
+        guard !isAnyUpdateOperationRunning, !isRefreshing, refreshingHostIDs.isEmpty else {
+            notice = "Wait for the current fleet operation to finish"
             return
+        }
+        pollTask?.cancel()
+        pollTask = nil
+        defer {
+            scheduleQueuedRefreshIfNeeded()
+            if started { schedulePolling() }
         }
         isCheckingCodexRelease = true
         notice = nil
         applyCodexReleaseResult(await Self.fetchLatestCodexRelease(bypassCaches: true))
         await reconcileCodexUpdateFailuresVerifiedCurrent()
         await postCodexUpdateAlertsIfNeeded()
+        _ = publishMobileFeed()
         if codexReleaseCheckFailed {
             notice = "Couldn’t check the latest Codex version"
         } else if let latestCodexVersion {
@@ -1836,6 +1954,9 @@ final class FleetModel: ObservableObject {
         codexDesktopAppReleaseCheckedAt = checkedAt
         UserDefaults.standard.set(checkedAt, forKey: "codexDesktopAppReleaseCheckedAt")
         isCheckingCodexDesktopAppRelease = false
+        for host in macOSCodexDesktopAppHosts {
+            snapshots[host.id]?.codexDesktopAppReleaseCheckedAt = checkedAt
+        }
 
         guard let appcastXML,
               let release = CodexDesktopAppReleaseChecker.latestRelease(fromAppcastXML: appcastXML) else {
@@ -1850,28 +1971,180 @@ final class FleetModel: ObservableObject {
         UserDefaults.standard.set(false, forKey: "codexDesktopAppReleaseCheckFailed")
     }
 
+    private func applyLinuxCodexDesktopAppReleaseCheckOutcomes(
+        _ outcomes: [String: CodexDesktopAppReleaseCheckOutcome]
+    ) async {
+        for (hostID, outcome) in outcomes {
+            guard let host = hosts.first(where: { $0.id == hostID }) else { continue }
+            var snapshot = snapshots[hostID] ?? HostSnapshot()
+            snapshot.codexDesktopAppPlatform = outcome.platform ?? host.codexDesktopAppPlatform
+            snapshot.codexDesktopAppReleaseCheckedAt = outcome.checkedAt
+            if outcome.status != .offline {
+                snapshot.codexDesktopAppUpdateProvider = outcome.provider
+            }
+
+            let event: String
+            switch outcome.status {
+            case .current:
+                if let installedVersion = outcome.installedVersion {
+                    snapshot.codexDesktopAppVersion = installedVersion
+                }
+                if let installedBuild = outcome.installedBuild {
+                    snapshot.codexDesktopAppBuild = installedBuild
+                }
+                snapshot.codexDesktopAppAvailableVersion = outcome.availableVersion
+                snapshot.codexDesktopAppUpdateAvailable = false
+                event = "codex-app-release-current"
+            case .updateAvailable:
+                if let installedVersion = outcome.installedVersion {
+                    snapshot.codexDesktopAppVersion = installedVersion
+                }
+                if let installedBuild = outcome.installedBuild {
+                    snapshot.codexDesktopAppBuild = installedBuild
+                }
+                snapshot.codexDesktopAppAvailableVersion = outcome.availableVersion
+                snapshot.codexDesktopAppUpdateAvailable = true
+                event = "codex-app-release-available"
+            case .missing:
+                snapshot.codexDesktopAppVersion = nil
+                snapshot.codexDesktopAppBuild = nil
+                snapshot.codexDesktopAppAvailableVersion = nil
+                snapshot.codexDesktopAppUpdateAvailable = false
+                event = "codex-app-release-missing"
+            case .offline:
+                snapshot.codexDesktopAppAvailableVersion = nil
+                snapshot.codexDesktopAppUpdateAvailable = nil
+                event = "codex-app-release-offline"
+            case .unsupported, .failed:
+                if let installedVersion = outcome.installedVersion {
+                    snapshot.codexDesktopAppVersion = installedVersion
+                }
+                if let installedBuild = outcome.installedBuild {
+                    snapshot.codexDesktopAppBuild = installedBuild
+                }
+                snapshot.codexDesktopAppAvailableVersion = nil
+                snapshot.codexDesktopAppUpdateAvailable = nil
+                event = "codex-app-release-failed"
+            }
+            snapshots[hostID] = snapshot
+            await ActivityLogger.shared.append(event: event, host: hostID, detail: outcome.detail)
+        }
+    }
+
+    private func refreshLinuxCodexDesktopAppReleaseChecksAfterLinuxMetadata(
+        startedAt: Date
+    ) async -> [String: CodexDesktopAppReleaseCheckOutcome] {
+        let targets = codexDesktopAppHosts
+            .filter { $0.codexDesktopAppUpdateProvider == .linuxAPT }
+            .map { host in
+                DesktopAppReleaseCheckTarget(
+                    host: host,
+                    routeAlias: snapshots[host.id]?.routeAlias ?? host.routes.first?.alias
+                )
+            }
+        var cachedTargets: [DesktopAppReleaseCheckTarget] = []
+        var refreshTargets: [DesktopAppReleaseCheckTarget] = []
+        var outcomes: [String: CodexDesktopAppReleaseCheckOutcome] = [:]
+
+        for target in targets {
+            let linuxSnapshot = linuxUpdateSnapshots[target.host.id]
+            let checkedFreshly = linuxSnapshot?.checkedAt.map { $0 >= startedAt } == true
+            switch (checkedFreshly, linuxSnapshot?.state) {
+            case (true, .current), (true, .updateAvailable):
+                cachedTargets.append(target)
+            case (true, .offline):
+                outcomes[target.host.id] = CodexDesktopAppReleaseCheckOutcome(
+                    status: .offline,
+                    platform: .linux,
+                    checkedAt: Date(),
+                    detail: "Offline — Linux package metadata could not be refreshed"
+                )
+            default:
+                refreshTargets.append(target)
+            }
+        }
+
+        async let cachedOutcomes = Self.runLinuxCodexDesktopAppReleaseChecks(
+            targets: cachedTargets,
+            refreshMetadata: false
+        )
+        async let refreshedOutcomes = Self.runLinuxCodexDesktopAppReleaseChecks(
+            targets: refreshTargets,
+            refreshMetadata: true
+        )
+        outcomes.merge(await cachedOutcomes) { _, latest in latest }
+        outcomes.merge(await refreshedOutcomes) { _, latest in latest }
+        await applyLinuxCodexDesktopAppReleaseCheckOutcomes(outcomes)
+        return outcomes
+    }
+
     func checkCodexDesktopAppReleaseNow() async {
         guard !isCheckingCodexDesktopAppRelease else { return }
-        guard mobileControlActiveCheckID == nil else { return }
-        guard !isUpdatingLinux, !isCheckingLinuxUpdates, !isRestartingLinux else { return }
+        guard !isAnyUpdateOperationRunning, !isRefreshing, refreshingHostIDs.isEmpty else {
+            notice = "Wait for the current fleet operation to finish"
+            return
+        }
+        guard !codexDesktopAppHosts.isEmpty else {
+            notice = "No ChatGPT desktop app machines are configured"
+            return
+        }
+        pollTask?.cancel()
+        pollTask = nil
+        defer {
+            scheduleQueuedRefreshIfNeeded()
+            if started { schedulePolling() }
+        }
         isCheckingCodexDesktopAppRelease = true
         notice = nil
-        applyCodexDesktopAppReleaseResult(
-            await Self.fetchLatestCodexDesktopAppRelease(bypassCaches: true)
-        )
+        let targets = codexDesktopAppHosts
+            .filter { $0.codexDesktopAppUpdateProvider == .linuxAPT }
+            .map { host in
+                DesktopAppReleaseCheckTarget(
+                    host: host,
+                    routeAlias: snapshots[host.id]?.routeAlias ?? host.routes.first?.alias
+                )
+            }
+        let hasMacApps = !macOSCodexDesktopAppHosts.isEmpty
+        let appReleaseTask: Task<String?, Never>? = hasMacApps
+            ? Task { await Self.fetchLatestCodexDesktopAppRelease(bypassCaches: true) }
+            : nil
+        let linuxReleaseTask = Task {
+            await Self.runLinuxCodexDesktopAppReleaseChecks(targets: targets)
+        }
+        let linuxOutcomes = await linuxReleaseTask.value
+        await applyLinuxCodexDesktopAppReleaseCheckOutcomes(linuxOutcomes)
+        if let appReleaseTask {
+            applyCodexDesktopAppReleaseResult(await appReleaseTask.value)
+        } else {
+            isCheckingCodexDesktopAppRelease = false
+            codexDesktopAppReleaseCheckFailed = false
+            UserDefaults.standard.set(false, forKey: "codexDesktopAppReleaseCheckFailed")
+        }
         await postCodexUpdateAlertsIfNeeded()
-        if codexDesktopAppReleaseCheckFailed {
-            notice = "Couldn’t check the latest Codex Mac app release"
-        } else if let release = latestCodexDesktopAppRelease {
-            notice = codexDesktopAppReleaseSummary.updateAvailableCount > 0
-                ? "Codex Mac app \(release.version) is available"
-                : "Codex Mac apps are current at \(release.version)"
+        _ = publishMobileFeed()
+        let linuxFailureCount = linuxOutcomes.values.filter { !$0.succeeded }.count
+        if hasMacApps, codexDesktopAppReleaseCheckFailed, linuxFailureCount > 0 {
+            notice = "macOS feed failed · \(linuxFailureCount) Linux machine\(linuxFailureCount == 1 ? "" : "s") couldn’t be checked"
+        } else if hasMacApps, codexDesktopAppReleaseCheckFailed {
+            notice = "Couldn’t check the macOS desktop app feed"
+        } else if linuxFailureCount > 0 {
+            let prefix = hasMacApps ? "macOS feed checked · " : ""
+            notice = "\(prefix)\(linuxFailureCount) Linux machine\(linuxFailureCount == 1 ? "" : "s") couldn’t be checked"
+        } else if !linuxOutcomes.isEmpty || latestCodexDesktopAppRelease != nil {
+            if codexDesktopAppReleaseSummary.updateAvailableCount > 0 {
+                notice = "ChatGPT desktop app updates are available"
+            } else if codexDesktopAppReleaseSummary.missingCount > 0 {
+                let count = codexDesktopAppReleaseSummary.missingCount
+                notice = "ChatGPT is not installed on \(count) configured machine\(count == 1 ? "" : "s")"
+            } else {
+                notice = "Configured ChatGPT desktop apps are current"
+            }
         }
     }
 
     func checkAllUpdatesNow() async {
         guard !isRunningReadOnlyUpdateCheck else { return }
-        guard !isRefreshQueued, !isRefreshing, !isAnyUpdateOperationRunning else {
+        guard !isRefreshQueued, !isRefreshing, refreshingHostIDs.isEmpty, !isAnyUpdateOperationRunning else {
             notice = "Wait for the current fleet operation to finish"
             return
         }
@@ -1955,7 +2228,14 @@ final class FleetModel: ObservableObject {
             )
             return MobileControlCheckCompletionPlanner.plan(
                 successfulSources: 0,
-                failedSources: max(1, visibleHosts.count + 2),
+                failedSources: max(
+                    1,
+                    visibleHosts.count
+                        + linuxUpdateHosts.count
+                        + codexDesktopAppHosts.filter { $0.codexDesktopAppUpdateProvider == .linuxAPT }.count
+                        + 1
+                        + (macOSCodexDesktopAppHosts.isEmpty ? 0 : 1)
+                ),
                 feedPublished: false
             )
         }
@@ -1977,10 +2257,29 @@ final class FleetModel: ObservableObject {
             await checkLinuxUpdates(forMobileControlCheck: mobileControlCheckID)
         }
         let linuxCounts = readOnlyLinuxSourceCounts(startedAt: startedAt)
-        let linuxState: MobileControlJobState = linuxTargets.isEmpty ? .succeeded : linuxCounts.state
-        let linuxDetail = linuxTargets.isEmpty
-            ? "No Linux machines are configured"
-            : "\(linuxCounts.successful)/\(linuxCounts.total) Linux package sources checked"
+        let desktopOutcomes = await refreshLinuxCodexDesktopAppReleaseChecksAfterLinuxMetadata(
+            startedAt: startedAt
+        )
+        let desktopTargetCount = codexDesktopAppHosts.filter {
+            $0.codexDesktopAppUpdateProvider == .linuxAPT
+        }.count
+        let desktopSuccessCount = desktopOutcomes.values.filter {
+            $0.succeeded && $0.checkedAt >= startedAt
+        }.count
+        let desktopCounts = ReadOnlyUpdateSourceCounts(
+            successful: desktopSuccessCount,
+            failed: max(0, desktopTargetCount - desktopSuccessCount)
+        )
+        let combinedLinuxCounts = ReadOnlyUpdateSourceCounts(
+            successful: linuxCounts.successful + desktopCounts.successful,
+            failed: linuxCounts.failed + desktopCounts.failed
+        )
+        let linuxState: MobileControlJobState = combinedLinuxCounts.total == 0
+            ? .succeeded
+            : combinedLinuxCounts.state
+        let linuxDetail = combinedLinuxCounts.total == 0
+            ? "No Linux package or desktop-app sources are configured"
+            : "Linux packages \(linuxCounts.successful)/\(linuxCounts.total) · ChatGPT \(desktopCounts.successful)/\(desktopCounts.total)"
         guard onProgress(
             "publishing",
             "Publishing the refreshed mobile feed",
@@ -2004,8 +2303,8 @@ final class FleetModel: ObservableObject {
         ) else { return nil }
 
         return MobileControlCheckCompletionPlanner.plan(
-            successfulSources: fleetCounts.successful + linuxCounts.successful,
-            failedSources: fleetCounts.failed + linuxCounts.failed,
+            successfulSources: fleetCounts.successful + combinedLinuxCounts.successful,
+            failedSources: fleetCounts.failed + combinedLinuxCounts.failed,
             feedPublished: feedPublished
         )
     }
@@ -2021,11 +2320,13 @@ final class FleetModel: ObservableObject {
         } else {
             successful += 1
         }
-        if codexDesktopAppReleaseCheckFailed
-            || codexDesktopAppReleaseCheckedAt.map({ $0 >= startedAt }) != true {
-            failed += 1
-        } else {
-            successful += 1
+        if !macOSCodexDesktopAppHosts.isEmpty {
+            if codexDesktopAppReleaseCheckFailed
+                || codexDesktopAppReleaseCheckedAt.map({ $0 >= startedAt }) != true {
+                failed += 1
+            } else {
+                successful += 1
+            }
         }
         return ReadOnlyUpdateSourceCounts(successful: successful, failed: failed)
     }
@@ -2086,7 +2387,7 @@ final class FleetModel: ObservableObject {
 
     func updateAllAvailableCodex() async {
         guard !isAnyUpdateOperationRunning else { return }
-        guard !isRefreshing else {
+        guard !isRefreshing, refreshingHostIDs.isEmpty else {
             notice = "Wait for the current fleet check to finish"
             return
         }
@@ -2100,10 +2401,13 @@ final class FleetModel: ObservableObject {
         }
 
         isUpdatingAllCodex = true
-        defer { isUpdatingAllCodex = false }
+        defer {
+            isUpdatingAllCodex = false
+            scheduleQueuedRefreshIfNeeded()
+        }
         await ActivityLogger.shared.append(
             event: "codex-update-center-started",
-            detail: "cli=\(cliTargets.count); mac-app=\(desktopTargets.count)"
+            detail: "cli=\(cliTargets.count); desktop-app=\(desktopTargets.count)"
         )
 
         if !cliTargets.isEmpty {
@@ -2137,8 +2441,10 @@ final class FleetModel: ObservableObject {
               !isCheckingLinuxRestartRequirements,
               !isUpdatingLinux,
               !isRestartingLinux,
+              !isCheckingCodexRelease,
+              !isCheckingCodexDesktopAppRelease,
               !isAnyCodexUpdateRunning else { return }
-        guard !isRefreshing else {
+        guard !isRefreshing, refreshingHostIDs.isEmpty else {
             notice = "Wait for the current fleet check to finish"
             return
         }
@@ -2244,11 +2550,10 @@ final class FleetModel: ObservableObject {
     private func performLinuxUpdates(on targets: [FleetHost], resuming: Bool = false) async {
         guard mobileControlActiveCheckID == nil,
               !isUpdatingLinux,
-              !isCheckingLinuxUpdates,
-              !isRestartingLinux,
-              !isAnyCodexUpdateRunning else { return }
+              !isAnyUpdateOperationRunningExceptMobileControl,
+              !isRefreshQueued else { return }
         guard resuming || !targets.isEmpty else { return }
-        guard !isRefreshing else {
+        guard !isRefreshing, refreshingHostIDs.isEmpty else {
             notice = "Wait for the current fleet check to finish"
             return
         }
@@ -2623,7 +2928,7 @@ final class FleetModel: ObservableObject {
     func updateCodexDesktopAppsOnAvailableHosts() async {
         let targets = codexDesktopAppUpdateAvailableHosts
         guard !targets.isEmpty else {
-            notice = "No Codex Mac app updates are available"
+            notice = "No ChatGPT desktop app updates are available"
             return
         }
         await performCodexDesktopAppUpdates(on: targets)
@@ -2631,24 +2936,22 @@ final class FleetModel: ObservableObject {
 
     func updateCodexDesktopApp(on host: FleetHost) async {
         guard host.supportsCodexDesktopApp else {
-            notice = "Codex desktop app updates are not enabled for \(host.displayName)"
+            notice = "ChatGPT desktop app updates are not enabled for \(host.displayName)"
             return
         }
         await performCodexDesktopAppUpdates(on: [host])
     }
 
     private func performCodexDesktopAppUpdates(on targets: [FleetHost]) async {
-        guard mobileControlActiveCheckID == nil,
+        guard !isCodexUpdateExecutionBlocked,
               !isUpdatingCodexDesktopApps,
               !isUpdatingCodex,
-              !isUpdatingLinux,
-              !isCheckingLinuxUpdates,
-              !isRestartingLinux else { return }
+              !isRefreshQueued else { return }
         guard !targets.isEmpty else {
-            notice = "No macOS Codex desktop app machines are configured"
+            notice = "No ChatGPT desktop app machines are configured"
             return
         }
-        guard !isRefreshing else {
+        guard !isRefreshing, refreshingHostIDs.isEmpty else {
             notice = "Wait for the current fleet check to finish"
             return
         }
@@ -2659,13 +2962,13 @@ final class FleetModel: ObservableObject {
             ($0.id, HostCodexUpdateProgress(phase: .notAttempted, detail: "Waiting to check"))
         })
         notice = targets.count == 1
-            ? "Checking the Codex app on \(targets[0].displayName)"
-            : "Checking and updating the Codex app on \(targets.count) Macs sequentially"
+            ? "Checking the ChatGPT desktop app on \(targets[0].displayName)"
+            : "Checking and updating ChatGPT on \(targets.count) machines sequentially"
 
         for host in targets {
             codexDesktopAppUpdates[host.id] = HostCodexUpdateProgress(
                 phase: .updating,
-                detail: "Checking OpenAI’s updater…"
+                detail: "Checking the verified update provider…"
             )
             let routeAlias = snapshots[host.id]?.routeAlias ?? host.routes.first?.alias
             let result = await Self.runCodexDesktopAppUpdate(host: host, routeAlias: routeAlias)
@@ -2690,25 +2993,48 @@ final class FleetModel: ObservableObject {
                 phase: phase,
                 detail: outcome.detail
             )
+            snapshots[host.id]?.codexDesktopAppReleaseCheckedAt = Date()
             if let version = outcome.activeVersion {
                 snapshots[host.id]?.codexDesktopAppVersion = version
             }
             if let build = outcome.activeBuild {
                 snapshots[host.id]?.codexDesktopAppBuild = build
             }
+            if let platform = outcome.platform {
+                snapshots[host.id]?.codexDesktopAppPlatform = platform
+            }
+            if host.codexDesktopAppPlatform == .linux {
+                if outcome.status != .offline {
+                    snapshots[host.id]?.codexDesktopAppUpdateProvider = outcome.provider
+                }
+                snapshots[host.id]?.codexDesktopAppAvailableVersion = outcome.availableVersion
+                snapshots[host.id]?.codexDesktopAppUpdateAvailable = outcome.succeeded ? false : nil
+            } else {
+                if let provider = outcome.provider {
+                    snapshots[host.id]?.codexDesktopAppUpdateProvider = provider
+                }
+                if let availableVersion = outcome.availableVersion {
+                    snapshots[host.id]?.codexDesktopAppAvailableVersion = availableVersion
+                }
+                if outcome.succeeded {
+                    snapshots[host.id]?.codexDesktopAppUpdateAvailable = false
+                }
+            }
             await ActivityLogger.shared.append(event: event, host: host.id, detail: outcome.detail)
         }
 
         for host in targets where codexDesktopAppUpdates[host.id]?.phase != .offline {
-            await refresh(host)
+            await refresh(host, allowingUpdateOperation: true)
         }
+        _ = publishMobileFeed()
         let verified = codexDesktopAppVerifiedCount
         let problems = codexDesktopAppProblemCount
         isUpdatingCodexDesktopApps = false
+        scheduleQueuedRefreshIfNeeded()
         if started { schedulePolling() }
         notice = problems == 0
-            ? "Codex app check completed on \(verified) Mac\(verified == 1 ? "" : "s")"
-            : "Codex app check: \(verified) verified · \(problems) need attention"
+            ? "ChatGPT app check completed on \(verified) machine\(verified == 1 ? "" : "s")"
+            : "ChatGPT app check: \(verified) verified · \(problems) need attention"
     }
 
     private func resumeCodexUpdateBatch() async {
@@ -2724,14 +3050,12 @@ final class FleetModel: ObservableObject {
         resuming: Bool = false,
         preservingProgress: Bool = false
     ) async {
-        guard mobileControlActiveCheckID == nil,
+        guard !isCodexUpdateExecutionBlocked,
               !isUpdatingCodex,
               !isUpdatingCodexDesktopApps,
-              !isUpdatingLinux,
-              !isCheckingLinuxUpdates,
-              !isRestartingLinux else { return }
+              !isRefreshQueued else { return }
         guard resuming || !targets.isEmpty else { return }
-        guard !isRefreshing else {
+        guard !isRefreshing, refreshingHostIDs.isEmpty else {
             notice = "Wait for the current fleet check to finish"
             return
         }
@@ -2859,12 +3183,13 @@ final class FleetModel: ObservableObject {
         )
 
         if targets.count == 1, let host = targets.first {
-            await refresh(host)
+            await refresh(host, allowingUpdateOperation: true)
         } else {
-            await refreshAll()
+            _ = await refreshAll(allowingCodexUpdateOperation: true)
         }
 
         isUpdatingCodex = false
+        scheduleQueuedRefreshIfNeeded()
         if started { schedulePolling() }
         notice = offline == 0 && failed == 0 && notAttempted == 0
             ? "Codex update verified on \(succeeded) machine\(succeeded == 1 ? "" : "s")"
@@ -3619,9 +3944,13 @@ final class FleetModel: ObservableObject {
                 }
             }
 
-            for await (hostID, snapshot) in group {
+            for await (hostID, probedSnapshot) in group {
                 guard mobileControlActiveJobID == jobID,
                       let host = hostsByID[hostID] else { continue }
+                let snapshot = CodexDesktopAppSnapshotMerger.preservingReleaseCheck(
+                    probed: probedSnapshot,
+                    previous: previousSnapshots[hostID]
+                )
                 refreshedSnapshots[hostID] = snapshot
                 snapshots[hostID] = snapshot
                 refreshingHostIDs.remove(hostID)
@@ -3809,6 +4138,7 @@ final class FleetModel: ObservableObject {
         }
         mobileControlJobs[index] = job
         mobileControlActiveJobID = nil
+        scheduleQueuedRefreshIfNeeded()
         if !MobileControlJobStore.save(mobileControlJobs) { markMobileControlJournalUnavailable() }
         Task {
             await ActivityLogger.shared.append(
@@ -3846,6 +4176,13 @@ final class FleetModel: ObservableObject {
             let linuxUpdateAvailable = supportsLinuxMaintenance && linuxAvailable.contains(host.id)
             let restartRequired = supportsLinuxMaintenance
                 && linuxUpdateSnapshots[host.id]?.rebootRequired == true
+            let desktopAppPlatform = snapshot.codexDesktopAppPlatform ?? host.codexDesktopAppPlatform
+            let desktopAppProvider = snapshot.codexDesktopAppUpdateProvider
+            let desktopAppAvailableVersion = CodexDesktopAppReleaseChecker.availableVersion(
+                for: host,
+                snapshot: snapshot,
+                latestRelease: codexDesktopAppReleaseCheckFailed ? nil : latestCodexDesktopAppRelease
+            )
             let actions = MobileControlAction.allCases.filter {
                 MobileControlActionPolicy.isSupported(
                     action: $0,
@@ -3863,10 +4200,28 @@ final class FleetModel: ObservableObject {
                 codexMacAppUpdateAvailable: appAvailable.contains(host.id),
                 linuxUpdateAvailable: linuxUpdateAvailable,
                 restartRequired: restartRequired,
-                linuxCheckedAt: linuxUpdateSnapshots[host.id]?.checkedAt
+                linuxCheckedAt: linuxUpdateSnapshots[host.id]?.checkedAt,
+                codexDesktopAppPlatform: desktopAppPlatform?.rawValue,
+                codexDesktopAppProvider: desktopAppProvider?.rawValue,
+                codexDesktopAppVersion: snapshot.codexDesktopAppVersion,
+                codexDesktopAppAvailableVersion: desktopAppAvailableVersion,
+                codexDesktopAppUpdateAvailable: codexDesktopAppUpdateAvailability(for: host),
+                codexDesktopAppState: codexDesktopAppStateWireValue(for: host),
+                codexDesktopAppCheckedAt: snapshot.codexDesktopAppReleaseCheckedAt
             )
         }
         let recentJobs = Array(mobileControlJobs.sorted { $0.createdAt > $1.createdAt }.prefix(20)).map(mobileControlJobSnapshot)
+        let desktopCheckDates = codexDesktopAppHosts.compactMap {
+            snapshots[$0.id]?.codexDesktopAppReleaseCheckedAt
+        }
+        let genericDesktopAppCheckedAt = desktopCheckDates.count == codexDesktopAppHosts.count
+            ? desktopCheckDates.min()
+            : nil
+        let genericDesktopAppCheckFailed = (!macOSCodexDesktopAppHosts.isEmpty && codexDesktopAppReleaseCheckFailed)
+            || codexDesktopAppReleaseSummary.offlineCount > 0
+            || codexDesktopAppReleaseSummary.unavailableCount > 0
+        let configuredMacRelease = macOSCodexDesktopAppHosts.isEmpty ? nil : latestCodexDesktopAppRelease
+        let configuredMacCheckedAt = macOSCodexDesktopAppHosts.isEmpty ? nil : codexDesktopAppReleaseCheckedAt
         return MobileControlStatus(
             controllerId: mobileControlControllerID,
             controllerName: FleetObserver.currentDisplayName,
@@ -3886,10 +4241,14 @@ final class FleetModel: ObservableObject {
             latestCodexCliVersion: latestCodexVersion,
             codexCliCheckedAt: codexReleaseCheckedAt,
             codexCliCheckFailed: codexReleaseCheckFailed,
-            latestCodexMacAppVersion: latestCodexDesktopAppRelease?.version,
-            latestCodexMacAppBuild: latestCodexDesktopAppRelease?.build,
-            codexMacAppCheckedAt: codexDesktopAppReleaseCheckedAt,
-            codexMacAppCheckFailed: codexDesktopAppReleaseCheckFailed,
+            latestCodexMacAppVersion: configuredMacRelease?.version,
+            latestCodexMacAppBuild: configuredMacRelease?.build,
+            codexMacAppCheckedAt: configuredMacCheckedAt,
+            codexMacAppCheckFailed: !macOSCodexDesktopAppHosts.isEmpty && codexDesktopAppReleaseCheckFailed,
+            latestCodexDesktopAppVersion: configuredMacRelease?.version,
+            latestCodexDesktopAppBuild: configuredMacRelease?.build,
+            codexDesktopAppCheckedAt: genericDesktopAppCheckedAt,
+            codexDesktopAppCheckFailed: genericDesktopAppCheckFailed,
             capabilities: capabilities,
             recentJobs: recentJobs
         )
@@ -4248,9 +4607,17 @@ final class FleetModel: ObservableObject {
         )
     }
 
-    func refresh(_ host: FleetHost) async {
+    func refresh(_ host: FleetHost, allowingUpdateOperation: Bool = false) async {
         if isLinuxRefreshBlocked {
             await requestRefreshAll()
+            return
+        }
+        guard allowingUpdateOperation || (
+            !isAnyUpdateOperationRunning
+                && !isRefreshing
+                && refreshingHostIDs.isEmpty
+        ) else {
+            notice = "Wait for the current fleet operation to finish"
             return
         }
         guard !isValidatingRoutes, !refreshingHostIDs.contains(host.id) else { return }
@@ -4261,7 +4628,10 @@ final class FleetModel: ObservableObject {
         }
 
         let previous = snapshots[host.id]
-        let snapshot = await Self.probe(host: host)
+        let snapshot = CodexDesktopAppSnapshotMerger.preservingReleaseCheck(
+            probed: await Self.probe(host: host),
+            previous: previous
+        )
         snapshots[host.id] = snapshot
         await handleTransitions(host: host, previous: previous, current: snapshot, isInitialRefresh: false)
         if host.supportsLinuxUpdates,
@@ -4483,7 +4853,7 @@ final class FleetModel: ObservableObject {
         )
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(report, forType: .string)
-        notice = "Codex Mac app report copied"
+        notice = "ChatGPT desktop app report copied"
     }
 
     func copyComparison(
@@ -4738,7 +5108,9 @@ final class FleetModel: ObservableObject {
         guard !isRunningReadOnlyUpdateCheck,
               mobileControlActiveCheckID == nil,
               linuxRefreshDeferralDepth == 0,
-              !refreshRequestQueue.isQueued else { return }
+              !refreshRequestQueue.isQueued,
+              !isCheckingCodexRelease,
+              !isCheckingCodexDesktopAppRelease else { return }
         pollTask?.cancel()
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -4747,7 +5119,9 @@ final class FleetModel: ObservableObject {
                 try? await Task.sleep(for: .seconds(interval))
                 guard !Task.isCancelled else { break }
                 guard !self.isRunningReadOnlyUpdateCheck,
-                      self.mobileControlActiveCheckID == nil else { continue }
+                      self.mobileControlActiveCheckID == nil,
+                      !self.isCheckingCodexRelease,
+                      !self.isCheckingCodexDesktopAppRelease else { continue }
                 await self.refreshAll(mobileControlCheckID: nil)
             }
         }
@@ -4937,7 +5311,7 @@ final class FleetModel: ObservableObject {
 
         if let alert = CodexUpdateAlertPlanner.desktopAppAlert(
             latestRelease: latestCodexDesktopAppRelease,
-            updateCount: codexDesktopAppReleaseCheckFailed ? 0 : codexDesktopAppReleaseSummary.updateAvailableCount,
+            updateCount: codexDesktopAppReleaseCheckFailed ? 0 : codexDesktopAppReleaseSummary.macOSUpdateAvailableCount,
             lastNotifiedBuild: defaults.string(forKey: "lastNotifiedCodexDesktopAppBuild")
         ) {
             await NotificationManager.shared.send(
@@ -4946,6 +5320,28 @@ final class FleetModel: ObservableObject {
                 identifier: alert.identifier
             )
             defaults.set(alert.releaseKey, forKey: "lastNotifiedCodexDesktopAppBuild")
+            await ActivityLogger.shared.append(event: "codex-update-alert", host: "fleet", detail: alert.body)
+        }
+
+        let linuxCandidates: [String: String] = Dictionary(
+            uniqueKeysWithValues: codexDesktopAppHosts.compactMap { host -> (String, String)? in
+            guard host.codexDesktopAppUpdateProvider == .linuxAPT,
+                  let snapshot = snapshots[host.id],
+                  snapshot.codexDesktopAppUpdateAvailable == true,
+                  let availableVersion = snapshot.codexDesktopAppAvailableVersion else { return nil }
+            return (host.id, availableVersion)
+            }
+        )
+        if let alert = CodexUpdateAlertPlanner.linuxDesktopAppAlert(
+            candidateVersionsByHost: linuxCandidates,
+            lastNotifiedReleaseKey: defaults.string(forKey: "lastNotifiedCodexLinuxDesktopAppReleaseKey")
+        ) {
+            await NotificationManager.shared.send(
+                title: alert.title,
+                body: alert.body,
+                identifier: alert.identifier
+            )
+            defaults.set(alert.releaseKey, forKey: "lastNotifiedCodexLinuxDesktopAppReleaseKey")
             await ActivityLogger.shared.append(event: "codex-update-alert", host: "fleet", detail: alert.body)
         }
     }
@@ -5207,6 +5603,91 @@ final class FleetModel: ObservableObject {
                 multiplex: false
             ),
             timeout: 420
+        )
+    }
+
+    nonisolated private static func runLinuxCodexDesktopAppReleaseChecks(
+        targets: [DesktopAppReleaseCheckTarget],
+        refreshMetadata: Bool = true
+    ) async -> [String: CodexDesktopAppReleaseCheckOutcome] {
+        await withTaskGroup(
+            of: (String, CodexDesktopAppReleaseCheckOutcome).self,
+            returning: [String: CodexDesktopAppReleaseCheckOutcome].self
+        ) { group in
+            for target in targets {
+                group.addTask {
+                    let result = await runCodexDesktopAppReleaseCheck(
+                        host: target.host,
+                        routeAlias: target.routeAlias,
+                        refreshMetadata: refreshMetadata
+                    )
+                    return (
+                        target.host.id,
+                        CodexDesktopAppReleaseCheckParser.outcome(from: result)
+                    )
+                }
+            }
+
+            var outcomes: [String: CodexDesktopAppReleaseCheckOutcome] = [:]
+            for await (hostID, outcome) in group {
+                outcomes[hostID] = outcome
+            }
+            return outcomes
+        }
+    }
+
+    nonisolated private static func runCodexDesktopAppReleaseCheck(
+        host: FleetHost,
+        routeAlias: String?,
+        refreshMetadata: Bool = true
+    ) async -> CommandResult {
+        let command = CodexDesktopAppReleaseCheckCommandBuilder.build(refreshMetadata: refreshMetadata)
+        if host.isLocal {
+            return await CommandRunner.runAsync(
+                executable: "/bin/sh",
+                arguments: ["-c", command],
+                timeout: 180
+            )
+        }
+        var routeAliases: [String] = []
+        for alias in [routeAlias].compactMap({ $0 }) + host.routes.map(\.alias)
+            where !routeAliases.contains(alias) {
+            routeAliases.append(alias)
+        }
+        guard !routeAliases.isEmpty else {
+            return CommandResult(
+                exitCode: -1,
+                stdout: "",
+                stderr: "No SSH route configured",
+                elapsedMilliseconds: 0,
+                timedOut: false
+            )
+        }
+        var lastResult: CommandResult?
+        for alias in routeAliases {
+            let result = await CommandRunner.runAsync(
+                executable: "/usr/bin/ssh",
+                arguments: SSHCommandArguments.build(
+                    routeAlias: alias,
+                    command: command,
+                    connectTimeout: 12,
+                    serverAliveInterval: 15,
+                    serverAliveCountMax: 2,
+                    multiplex: false
+                ),
+                timeout: 180
+            )
+            lastResult = result
+            if CodexDesktopAppReleaseCheckParser.outcome(from: result).status != .offline {
+                return result
+            }
+        }
+        return lastResult ?? CommandResult(
+            exitCode: -1,
+            stdout: "",
+            stderr: "No SSH route configured",
+            elapsedMilliseconds: 0,
+            timedOut: false
         )
     }
 

@@ -310,6 +310,187 @@ public enum SSHCommandArguments {
     }
 }
 
+public enum CodexDesktopAppPlatform: String, Codable, CaseIterable, Sendable {
+    case macOS = "macos"
+    case linux
+
+    public var displayName: String {
+        switch self {
+        case .macOS: "macOS"
+        case .linux: "Linux"
+        }
+    }
+
+    public var updateProvider: CodexDesktopAppUpdateProvider {
+        switch self {
+        case .macOS: .macOSAppcast
+        case .linux: .linuxAPT
+        }
+    }
+}
+
+public enum CodexDesktopAppUpdateProvider: String, Codable, CaseIterable, Sendable {
+    case macOSAppcast = "macos-appcast"
+    case linuxAPT = "linux-apt"
+
+    public var displayName: String {
+        switch self {
+        case .macOSAppcast: "Signed macOS appcast"
+        case .linuxAPT: "OpenAI APT repository"
+        }
+    }
+}
+
+public enum CodexDesktopAppLinuxSigningKeyPolicy {
+    public static let expectedPrimaryFingerprint = "3BFA0E4AE8B8CC16A2D9BA684A3B4A566C4660E4"
+
+    public static func hasExactPrimaryFingerprintSet(
+        _ fingerprints: [String],
+        expectedFingerprint: String = expectedPrimaryFingerprint
+    ) -> Bool {
+        let normalized = Set(fingerprints.compactMap { raw -> String? in
+            let value = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            return value.isEmpty ? nil : value
+        })
+        return normalized == Set([expectedFingerprint.uppercased()])
+    }
+}
+
+public enum CodexDesktopAppLinuxSourcePolicy {
+    private static let requiredFields: Set<String> = [
+        "types", "uris", "suites", "components", "architectures", "signed-by",
+    ]
+    private static let allowedFields = requiredFields.union(["x-repolib-name"])
+
+    public static func validatesDeb822Schema(_ contents: String) -> Bool {
+        var stanzas: [[String: String]] = []
+        var fields: [String: String] = [:]
+
+        func finishStanza() {
+            guard !fields.isEmpty else { return }
+            stanzas.append(fields)
+            fields.removeAll(keepingCapacity: true)
+        }
+
+        for rawLine in contents.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = rawLine.last == "\r" ? rawLine.dropLast() : rawLine[...]
+            if line.trimmingCharacters(in: .whitespaces).isEmpty {
+                finishStanza()
+                continue
+            }
+            if line.trimmingCharacters(in: .whitespaces).hasPrefix("#") { continue }
+            guard line.first != " ", line.first != "\t",
+                  let separator = line.firstIndex(of: ":") else { return false }
+            let field = line[..<separator].lowercased()
+            let value = line[line.index(after: separator)...]
+                .trimmingCharacters(in: .whitespaces)
+            guard allowedFields.contains(field), !value.isEmpty, fields[field] == nil else {
+                return false
+            }
+            fields[field] = value
+        }
+        finishStanza()
+        guard stanzas.count == 1 else { return false }
+        return requiredFields.isSubset(of: Set(stanzas[0].keys))
+    }
+
+    public static func shellValidationAssignment(
+        sourceVariable: String,
+        resultVariable: String
+    ) -> String {
+        """
+        \(resultVariable)=$(awk '
+        function finish_stanza() {
+          if (in_stanza) { stanzas++; in_stanza = 0 }
+        }
+        BEGIN {
+          valid = 1
+          allowed["types"] = allowed["uris"] = allowed["suites"] = 1
+          allowed["components"] = allowed["architectures"] = allowed["signed-by"] = 1
+          allowed["x-repolib-name"] = 1
+        }
+        {
+          line = $0
+          sub(/\\r$/, "", line)
+          if (line ~ /^[[:space:]]*$/) { finish_stanza(); next }
+          if (line ~ /^[[:space:]]*#/) { next }
+          if (line ~ /^[ \\t]/) { valid = 0; next }
+          separator = index(line, ":")
+          if (separator <= 1) { valid = 0; next }
+          field = tolower(substr(line, 1, separator - 1))
+          value = substr(line, separator + 1)
+          gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
+          if (!(field in allowed) || value == "" || seen[field]++) { valid = 0; next }
+          in_stanza = 1
+        }
+        END {
+          finish_stanza()
+          complete = seen["types"] && seen["uris"] && seen["suites"] &&
+                     seen["components"] && seen["architectures"] && seen["signed-by"]
+          print (valid && stanzas == 1 && complete) ? "valid" : "invalid"
+        }' "$\(sourceVariable)" 2>/dev/null)
+        """
+    }
+}
+
+public enum CodexDesktopAppLinuxFileTrustPolicy {
+    public static func isSecure(
+        ownerUID: UInt32,
+        mode: UInt16,
+        isRegularFile: Bool,
+        isSymbolicLink: Bool
+    ) -> Bool {
+        ownerUID == 0 && isRegularFile && !isSymbolicLink && mode & 0o022 == 0
+    }
+
+    public static func shellValidationFunction(functionName: String) -> String {
+        """
+        \(functionName)() {
+          secure_path=$1
+          [ -f "$secure_path" ] && [ ! -L "$secure_path" ] || return 1
+          secure_owner=$(stat -c %u -- "$secure_path" 2>/dev/null) || return 1
+          secure_mode=$(stat -c %a -- "$secure_path" 2>/dev/null) || return 1
+          [ "$secure_owner" = 0 ] || return 1
+          [ $((0$secure_mode & 0022)) -eq 0 ] || return 1
+        }
+        """
+    }
+}
+
+public enum CodexDesktopAppLinuxInstallationPolicy {
+    public static func validatesOfficialMetadata(
+        _ contents: String,
+        installedVersion: String
+    ) -> Bool {
+        guard let data = contents.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return false
+        }
+        return object["codexAppBrand"] as? String == "chatgpt"
+            && object["codexBuildFlavor"] as? String == "prod"
+            && object["version"] as? String == installedVersion
+    }
+
+    public static func shellValidationFunction(functionName: String) -> String {
+        """
+        \(functionName)() {
+          expected_install_version=$1
+          installed_status=$(dpkg-query -W -f='${Status}' "$package" 2>/dev/null || true)
+          [ "$installed_status" = 'install ok installed' ] || return 1
+          [ -x /usr/lib/chatgpt/ChatGPT ] || return 1
+          install_metadata=/usr/lib/chatgpt/resources/linux-package-metadata.json
+          install_metadata_version=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' "$install_metadata" 2>/dev/null | head -n 1)
+          [ "$install_metadata_version" = "$expected_install_version" ] || return 1
+          grep -Eq '"codexAppBrand"[[:space:]]*:[[:space:]]*"chatgpt"' "$install_metadata" 2>/dev/null || return 1
+          grep -Eq '"codexBuildFlavor"[[:space:]]*:[[:space:]]*"prod"' "$install_metadata" 2>/dev/null || return 1
+          install_verify_output=$(dpkg -V "$package" 2>&1)
+          install_verify_status=$?
+          [ "$install_verify_status" -eq 0 ] && [ -z "$install_verify_output" ]
+        }
+        """
+    }
+}
+
 public struct FleetHost: Identifiable, Hashable, Codable, Sendable {
     public let id: String
     public let displayName: String
@@ -318,6 +499,7 @@ public struct FleetHost: Identifiable, Hashable, Codable, Sendable {
     public let wakeMACAddress: String?
     public let wakeBroadcastAddress: String?
     public let supportsCodexDesktopApp: Bool
+    public let codexDesktopAppPlatform: CodexDesktopAppPlatform?
     public let supportsLinuxUpdates: Bool
     public let services: [ServiceKind]
     public let routes: [SSHRoute]
@@ -330,6 +512,7 @@ public struct FleetHost: Identifiable, Hashable, Codable, Sendable {
         wakeMACAddress: String? = nil,
         wakeBroadcastAddress: String? = nil,
         supportsCodexDesktopApp: Bool = false,
+        codexDesktopAppPlatform: CodexDesktopAppPlatform? = nil,
         supportsLinuxUpdates: Bool = false,
         services: [ServiceKind] = [],
         routes: [SSHRoute] = []
@@ -341,6 +524,9 @@ public struct FleetHost: Identifiable, Hashable, Codable, Sendable {
         self.wakeMACAddress = wakeMACAddress
         self.wakeBroadcastAddress = wakeBroadcastAddress
         self.supportsCodexDesktopApp = supportsCodexDesktopApp
+        self.codexDesktopAppPlatform = supportsCodexDesktopApp
+            ? (codexDesktopAppPlatform ?? (supportsLinuxUpdates ? .linux : .macOS))
+            : nil
         self.supportsLinuxUpdates = supportsLinuxUpdates
         self.services = services
         self.routes = routes.isEmpty
@@ -350,6 +536,10 @@ public struct FleetHost: Identifiable, Hashable, Codable, Sendable {
 
     public var canWake: Bool { wakeMACAddress != nil }
 
+    public var codexDesktopAppUpdateProvider: CodexDesktopAppUpdateProvider? {
+        codexDesktopAppPlatform?.updateProvider
+    }
+
     private enum CodingKeys: String, CodingKey {
         case id
         case displayName
@@ -358,6 +548,7 @@ public struct FleetHost: Identifiable, Hashable, Codable, Sendable {
         case wakeMACAddress
         case wakeBroadcastAddress
         case supportsCodexDesktopApp = "codexDesktopApp"
+        case codexDesktopAppPlatform
         case supportsLinuxUpdates = "linuxUpdates"
         case services
         case routes
@@ -377,6 +568,7 @@ public struct FleetHost: Identifiable, Hashable, Codable, Sendable {
             wakeMACAddress: try container.decodeIfPresent(String.self, forKey: .wakeMACAddress),
             wakeBroadcastAddress: try container.decodeIfPresent(String.self, forKey: .wakeBroadcastAddress),
             supportsCodexDesktopApp: try container.decodeIfPresent(Bool.self, forKey: .supportsCodexDesktopApp) ?? false,
+            codexDesktopAppPlatform: try container.decodeIfPresent(CodexDesktopAppPlatform.self, forKey: .codexDesktopAppPlatform),
             supportsLinuxUpdates: try container.decodeIfPresent(Bool.self, forKey: .supportsLinuxUpdates) ?? false,
             services: try container.decodeIfPresent([ServiceKind].self, forKey: .services) ?? [],
             routes: try container.decodeIfPresent([SSHRoute].self, forKey: .routes) ?? []
@@ -435,6 +627,7 @@ public struct FleetHost: Identifiable, Hashable, Codable, Sendable {
                 wakeMACAddress: host.wakeMACAddress,
                 wakeBroadcastAddress: host.wakeBroadcastAddress,
                 supportsCodexDesktopApp: host.supportsCodexDesktopApp,
+                codexDesktopAppPlatform: host.codexDesktopAppPlatform,
                 supportsLinuxUpdates: host.supportsLinuxUpdates,
                 services: host.services,
                 routes: isLocal ? [] : remoteRoutes
@@ -504,6 +697,11 @@ public struct HostSnapshot: Sendable, Equatable {
     public var codexVersion: String?
     public var codexDesktopAppVersion: String?
     public var codexDesktopAppBuild: String?
+    public var codexDesktopAppPlatform: CodexDesktopAppPlatform?
+    public var codexDesktopAppUpdateProvider: CodexDesktopAppUpdateProvider?
+    public var codexDesktopAppAvailableVersion: String?
+    public var codexDesktopAppUpdateAvailable: Bool?
+    public var codexDesktopAppReleaseCheckedAt: Date?
     public var diskPercent: Int?
     public var memoryPercent: Int?
     public var loadAverage: Double?
@@ -528,6 +726,11 @@ public struct HostSnapshot: Sendable, Equatable {
         codexVersion: String? = nil,
         codexDesktopAppVersion: String? = nil,
         codexDesktopAppBuild: String? = nil,
+        codexDesktopAppPlatform: CodexDesktopAppPlatform? = nil,
+        codexDesktopAppUpdateProvider: CodexDesktopAppUpdateProvider? = nil,
+        codexDesktopAppAvailableVersion: String? = nil,
+        codexDesktopAppUpdateAvailable: Bool? = nil,
+        codexDesktopAppReleaseCheckedAt: Date? = nil,
         diskPercent: Int? = nil,
         memoryPercent: Int? = nil,
         loadAverage: Double? = nil,
@@ -551,6 +754,11 @@ public struct HostSnapshot: Sendable, Equatable {
         self.codexVersion = codexVersion
         self.codexDesktopAppVersion = codexDesktopAppVersion
         self.codexDesktopAppBuild = codexDesktopAppBuild
+        self.codexDesktopAppPlatform = codexDesktopAppPlatform
+        self.codexDesktopAppUpdateProvider = codexDesktopAppUpdateProvider
+        self.codexDesktopAppAvailableVersion = codexDesktopAppAvailableVersion
+        self.codexDesktopAppUpdateAvailable = codexDesktopAppUpdateAvailable
+        self.codexDesktopAppReleaseCheckedAt = codexDesktopAppReleaseCheckedAt
         self.diskPercent = diskPercent
         self.memoryPercent = memoryPercent
         self.loadAverage = loadAverage
@@ -2012,6 +2220,8 @@ public enum CodexDesktopAppReleaseState: String, Sendable {
 public struct CodexDesktopAppReleaseSummary: Sendable, Equatable {
     public let currentCount: Int
     public let updateAvailableCount: Int
+    public let macOSUpdateAvailableCount: Int
+    public let linuxUpdateAvailableCount: Int
     public let offlineCount: Int
     public let missingCount: Int
     public let unavailableCount: Int
@@ -2019,15 +2229,59 @@ public struct CodexDesktopAppReleaseSummary: Sendable, Equatable {
     public init(
         currentCount: Int,
         updateAvailableCount: Int,
+        macOSUpdateAvailableCount: Int = 0,
+        linuxUpdateAvailableCount: Int = 0,
         offlineCount: Int,
         missingCount: Int,
         unavailableCount: Int
     ) {
         self.currentCount = currentCount
         self.updateAvailableCount = updateAvailableCount
+        self.macOSUpdateAvailableCount = macOSUpdateAvailableCount
+        self.linuxUpdateAvailableCount = linuxUpdateAvailableCount
         self.offlineCount = offlineCount
         self.missingCount = missingCount
         self.unavailableCount = unavailableCount
+    }
+}
+
+public enum CodexDesktopAppSnapshotMerger {
+    public static func preservingReleaseCheck(
+        probed: HostSnapshot,
+        previous: HostSnapshot?
+    ) -> HostSnapshot {
+        var snapshot = probed
+        guard let previous,
+              let releaseCheckedAt = previous.codexDesktopAppReleaseCheckedAt else {
+            return snapshot
+        }
+
+        guard previous.codexDesktopAppVersion == snapshot.codexDesktopAppVersion else {
+            snapshot.codexDesktopAppReleaseCheckedAt = nil
+            snapshot.codexDesktopAppAvailableVersion = nil
+            snapshot.codexDesktopAppUpdateAvailable = nil
+            return snapshot
+        }
+
+        let isLinuxApp = previous.codexDesktopAppPlatform == .linux
+            || snapshot.codexDesktopAppPlatform == .linux
+            || previous.codexDesktopAppUpdateProvider == .linuxAPT
+        if isLinuxApp,
+           snapshot.state == .online,
+           previous.codexDesktopAppUpdateProvider == .linuxAPT,
+           snapshot.codexDesktopAppUpdateProvider != .linuxAPT {
+            snapshot.codexDesktopAppUpdateProvider = nil
+            snapshot.codexDesktopAppAvailableVersion = nil
+            snapshot.codexDesktopAppUpdateAvailable = nil
+            snapshot.codexDesktopAppReleaseCheckedAt = releaseCheckedAt
+            return snapshot
+        }
+
+        snapshot.codexDesktopAppUpdateProvider = previous.codexDesktopAppUpdateProvider
+        snapshot.codexDesktopAppAvailableVersion = previous.codexDesktopAppAvailableVersion
+        snapshot.codexDesktopAppUpdateAvailable = previous.codexDesktopAppUpdateAvailable
+        snapshot.codexDesktopAppReleaseCheckedAt = releaseCheckedAt
+        return snapshot
     }
 }
 
@@ -2050,14 +2304,81 @@ public enum CodexDesktopAppReleaseChecker {
         snapshot: HostSnapshot,
         latestRelease: CodexDesktopAppRelease?
     ) -> CodexDesktopAppReleaseState {
+        state(
+            provider: snapshot.codexDesktopAppUpdateProvider
+                ?? snapshot.codexDesktopAppPlatform?.updateProvider
+                ?? .macOSAppcast,
+            snapshot: snapshot,
+            latestRelease: latestRelease
+        )
+    }
+
+    public static func state(
+        host: FleetHost,
+        snapshot: HostSnapshot,
+        latestRelease: CodexDesktopAppRelease?
+    ) -> CodexDesktopAppReleaseState {
+        state(
+            provider: snapshot.codexDesktopAppUpdateProvider
+                ?? host.codexDesktopAppUpdateProvider
+                ?? .macOSAppcast,
+            snapshot: snapshot,
+            latestRelease: latestRelease
+        )
+    }
+
+    public static func provider(
+        for host: FleetHost,
+        snapshot: HostSnapshot
+    ) -> CodexDesktopAppUpdateProvider? {
+        snapshot.codexDesktopAppUpdateProvider ?? host.codexDesktopAppUpdateProvider
+    }
+
+    public static func availableVersion(
+        for host: FleetHost,
+        snapshot: HostSnapshot,
+        latestRelease: CodexDesktopAppRelease?
+    ) -> String? {
+        switch provider(for: host, snapshot: snapshot) {
+        case .linuxAPT:
+            return snapshot.codexDesktopAppAvailableVersion
+        case .macOSAppcast:
+            return latestRelease?.version
+        case nil:
+            return nil
+        }
+    }
+
+    private static func state(
+        provider: CodexDesktopAppUpdateProvider,
+        snapshot: HostSnapshot,
+        latestRelease: CodexDesktopAppRelease?
+    ) -> CodexDesktopAppReleaseState {
         if snapshot.state == .unreachable { return .offline }
         guard snapshot.state == .online else { return .unavailable }
-        guard snapshot.codexDesktopAppVersion != nil else { return .missing }
-        guard let installedBuild = snapshot.codexDesktopAppBuild.flatMap(Int.init),
-              let latestBuild = latestRelease.flatMap({ Int($0.build) }) else {
+        guard let installedVersion = snapshot.codexDesktopAppVersion else { return .missing }
+
+        switch provider {
+        case .macOSAppcast:
+            guard let installedBuild = snapshot.codexDesktopAppBuild.flatMap(Int.init),
+                  let latestBuild = latestRelease.flatMap({ Int($0.build) }) else {
+                return .unavailable
+            }
+            return installedBuild < latestBuild ? .updateAvailable : .current
+        case .linuxAPT:
+            guard snapshot.codexDesktopAppReleaseCheckedAt != nil else {
+                return .unavailable
+            }
+            if let updateAvailable = snapshot.codexDesktopAppUpdateAvailable {
+                return updateAvailable ? .updateAvailable : .current
+            }
+            if snapshot.codexDesktopAppAvailableVersion == installedVersion {
+                return .current
+            }
+            // Debian package ordering is deliberately delegated to dpkg on the
+            // target. Never compare Linux package versions lexically in Swift.
             return .unavailable
         }
-        return installedBuild < latestBuild ? .updateAvailable : .current
     }
 
     public static func summarize(
@@ -2067,14 +2388,23 @@ public enum CodexDesktopAppReleaseChecker {
     ) -> CodexDesktopAppReleaseSummary {
         var current = 0
         var updates = 0
+        var macUpdates = 0
+        var linuxUpdates = 0
         var offline = 0
         var missing = 0
         var unavailable = 0
 
         for host in hosts where host.supportsCodexDesktopApp {
-            switch state(snapshot: snapshots[host.id] ?? HostSnapshot(), latestRelease: latestRelease) {
+            switch state(host: host, snapshot: snapshots[host.id] ?? HostSnapshot(), latestRelease: latestRelease) {
             case .current: current += 1
-            case .updateAvailable: updates += 1
+            case .updateAvailable:
+                updates += 1
+                let snapshot = snapshots[host.id] ?? HostSnapshot()
+                if provider(for: host, snapshot: snapshot) == .linuxAPT {
+                    linuxUpdates += 1
+                } else {
+                    macUpdates += 1
+                }
             case .offline: offline += 1
             case .missing: missing += 1
             case .unavailable: unavailable += 1
@@ -2084,6 +2414,8 @@ public enum CodexDesktopAppReleaseChecker {
         return CodexDesktopAppReleaseSummary(
             currentCount: current,
             updateAvailableCount: updates,
+            macOSUpdateAvailableCount: macUpdates,
+            linuxUpdateAvailableCount: linuxUpdates,
             offlineCount: offline,
             missingCount: missing,
             unavailableCount: unavailable
@@ -2157,19 +2489,48 @@ public enum CodexUpdateAlertPlanner {
 
     public static func desktopAppAlert(
         latestRelease: CodexDesktopAppRelease?,
-        updateCount: Int,
+        updateCount macUpdateCount: Int,
         lastNotifiedBuild: String?
     ) -> CodexUpdateAlert? {
-        guard updateCount > 0,
+        guard macUpdateCount > 0,
               let latestRelease,
               latestRelease.build != lastNotifiedBuild else { return nil }
-        let macs = updateCount == 1 ? "1 Mac" : "\(updateCount) Macs"
+        let macs = macUpdateCount == 1 ? "1 Mac" : "\(macUpdateCount) Macs"
         return CodexUpdateAlert(
             releaseKey: latestRelease.build,
-            title: "Codex Mac app update available",
+            title: "ChatGPT macOS app update available",
             body: "Version \(latestRelease.version) (build \(latestRelease.build)) is available for \(macs).",
             identifier: "codex-mac-app-update-\(latestRelease.build)"
         )
+    }
+
+    public static func linuxDesktopAppAlert(
+        candidateVersionsByHost: [String: String],
+        lastNotifiedReleaseKey: String?
+    ) -> CodexUpdateAlert? {
+        let candidates = candidateVersionsByHost
+            .filter { !$0.key.isEmpty && !$0.value.isEmpty }
+            .sorted { $0.key < $1.key }
+        guard !candidates.isEmpty else { return nil }
+        let releaseKey = candidates.map { "\($0.key)=\($0.value)" }.joined(separator: "|")
+        guard releaseKey != lastNotifiedReleaseKey else { return nil }
+        let versions = Array(Set(candidates.map(\.value))).sorted().joined(separator: ", ")
+        let machines = candidates.count == 1 ? "1 Linux machine" : "\(candidates.count) Linux machines"
+        return CodexUpdateAlert(
+            releaseKey: releaseKey,
+            title: "ChatGPT Linux app update available",
+            body: "APT update\(candidates.count == 1 ? "" : "s") available for \(machines) · \(versions)",
+            identifier: "codex-linux-app-update-\(stableIdentifier(for: releaseKey))"
+        )
+    }
+
+    private static func stableIdentifier(for value: String) -> String {
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        for byte in value.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 1_099_511_628_211
+        }
+        return String(hash, radix: 16)
     }
 }
 
@@ -2193,7 +2554,7 @@ public struct CodexUpdateCenterSummary: Sendable, Equatable {
             parts.append("\(cliUpdateCount) CLI")
         }
         if desktopAppUpdateCount > 0 {
-            parts.append("\(desktopAppUpdateCount) Mac app")
+            parts.append("\(desktopAppUpdateCount) desktop app")
         }
         return parts.joined(separator: " · ")
     }
@@ -2209,7 +2570,7 @@ public struct CodexUpdateCenterSummary: Sendable, Equatable {
             phases.append("\(cliUpdateCount) CLI update\(cliUpdateCount == 1 ? "" : "s")")
         }
         if desktopAppUpdateCount > 0 {
-            phases.append("\(desktopAppUpdateCount) Mac app update\(desktopAppUpdateCount == 1 ? "" : "s")")
+            phases.append("\(desktopAppUpdateCount) desktop app update\(desktopAppUpdateCount == 1 ? "" : "s")")
         }
         return phases.isEmpty
             ? "There are no available updates to run."
@@ -2260,16 +2621,17 @@ public enum CodexDesktopAppReportBuilder {
         let appHosts = hosts.filter(\.supportsCodexDesktopApp)
         let summary = summarize(hosts: appHosts, snapshots: snapshots)
         var lines = [
-            "Fleetlight Codex Mac app report — \(generatedAt.formatted(date: .abbreviated, time: .standard))",
+            "Fleetlight ChatGPT desktop app report — \(generatedAt.formatted(date: .abbreviated, time: .standard))",
             "Configured \(appHosts.count) · Installed \(summary.installedCount) · Offline \(summary.offlineCount) · Missing \(summary.missingCount) · Checking \(summary.checkingCount)"
         ]
-        if let latestRelease {
+        let macHosts = appHosts.filter { $0.codexDesktopAppUpdateProvider == .macOSAppcast }
+        if let latestRelease, !macHosts.isEmpty {
             let releaseSummary = CodexDesktopAppReleaseChecker.summarize(
-                hosts: appHosts,
+                hosts: macHosts,
                 snapshots: snapshots,
                 latestRelease: latestRelease
             )
-            lines.append("Latest \(latestRelease.version) (build \(latestRelease.build)) · Current \(releaseSummary.currentCount) · Updates \(releaseSummary.updateAvailableCount)")
+            lines.append("macOS latest \(latestRelease.version) (build \(latestRelease.build)) · Current \(releaseSummary.currentCount) · Updates \(releaseSummary.updateAvailableCount)")
         }
 
         for host in appHosts {
@@ -2285,16 +2647,27 @@ public enum CodexDesktopAppReportBuilder {
             case .online:
                 if let version = snapshot.codexDesktopAppVersion {
                     let build = snapshot.codexDesktopAppBuild.map { " (build \($0))" } ?? ""
+                    let platform = (snapshot.codexDesktopAppPlatform ?? host.codexDesktopAppPlatform)?.displayName
                     facts = ["Installed \(version)\(build)"]
+                    if let platform { facts.append(platform) }
                 } else {
                     facts = ["Not installed"]
                 }
             }
             if let checkedAt = snapshot.checkedAt {
-                facts.append("checked \(checkedAt.formatted(date: .abbreviated, time: .standard))")
+                facts.append("installed status checked \(checkedAt.formatted(date: .abbreviated, time: .standard))")
             }
-            if CodexDesktopAppReleaseChecker.state(snapshot: snapshot, latestRelease: latestRelease) == .updateAvailable {
-                facts.append("update available")
+            if let releaseCheckedAt = snapshot.codexDesktopAppReleaseCheckedAt {
+                facts.append("release checked \(releaseCheckedAt.formatted(date: .abbreviated, time: .standard))")
+            } else {
+                facts.append("release not yet checked")
+            }
+            if CodexDesktopAppReleaseChecker.state(host: host, snapshot: snapshot, latestRelease: latestRelease) == .updateAvailable {
+                if let available = CodexDesktopAppReleaseChecker.availableVersion(for: host, snapshot: snapshot, latestRelease: latestRelease) {
+                    facts.append("update available (\(available))")
+                } else {
+                    facts.append("update available")
+                }
             }
             if let route = snapshot.routeName {
                 facts.append("route \(route)")
@@ -3190,6 +3563,18 @@ public enum ProbeParser {
         let codexVersion = preferredCodexVersion(values(after: "CODEX=", in: lines))
         let codexDesktopAppVersion = value(after: "CODEX_APP_VERSION=", in: lines)
         let codexDesktopAppBuild = value(after: "CODEX_APP_BUILD=", in: lines)
+        let codexDesktopAppPlatform = value(after: "CODEX_APP_PLATFORM=", in: lines)
+            .flatMap(CodexDesktopAppPlatform.init(rawValue:))
+        let codexDesktopAppUpdateProvider = value(after: "CODEX_APP_PROVIDER=", in: lines)
+            .flatMap(CodexDesktopAppUpdateProvider.init(rawValue:))
+        let codexDesktopAppAvailableVersion = value(after: "CODEX_APP_AVAILABLE_VERSION=", in: lines)
+        let codexDesktopAppUpdateAvailable = value(after: "CODEX_APP_UPDATE_AVAILABLE=", in: lines).flatMap { value in
+            switch value {
+            case "1", "yes", "true": true
+            case "0", "no", "false": false
+            default: nil
+            }
+        }
         let diskText = value(after: "DISK=", in: lines)?.replacingOccurrences(of: "%", with: "")
         let disk = diskText.flatMap(Int.init)
         let memory = value(after: "MEM=", in: lines).flatMap(Int.init)
@@ -3214,6 +3599,10 @@ public enum ProbeParser {
             codexVersion: codexVersion,
             codexDesktopAppVersion: codexDesktopAppVersion,
             codexDesktopAppBuild: codexDesktopAppBuild,
+            codexDesktopAppPlatform: codexDesktopAppPlatform,
+            codexDesktopAppUpdateProvider: codexDesktopAppUpdateProvider,
+            codexDesktopAppAvailableVersion: codexDesktopAppAvailableVersion,
+            codexDesktopAppUpdateAvailable: codexDesktopAppUpdateAvailable,
             diskPercent: disk,
             memoryPercent: memory,
             loadAverage: load,
@@ -3341,8 +3730,50 @@ public enum RemoteCommandBuilder {
         disk=$(df -Pk / 2>/dev/null | awk 'NR==2 {print $5}')
         if [ "$os" = Linux ]; then
           if [ -f /var/run/reboot-required ]; then printf 'RESTART_REQUIRED=required\n'; else printf 'RESTART_REQUIRED=not-required\n'; fi
+          printf 'CODEX_APP_PLATFORM=linux\n'
+          codex_app_status=$(dpkg-query -W -f='${Status}' chatgpt 2>/dev/null || true)
+          if [ "$codex_app_status" = 'install ok installed' ] && [ -x /usr/lib/chatgpt/ChatGPT ]; then
+            codex_app_version=$(dpkg-query -W -f='${Version}' chatgpt 2>/dev/null)
+            printf 'CODEX_APP_VERSION=%s\n' "$codex_app_version"
+            codex_app_source=/etc/apt/sources.list.d/chatgpt.sources
+            codex_app_keyring=/usr/share/keyrings/chatgpt-archive-keyring.gpg
+            \(CodexDesktopAppLinuxFileTrustPolicy.shellValidationFunction(functionName: "codex_app_secure_root_file"))
+            \(CodexDesktopAppLinuxSourcePolicy.shellValidationAssignment(sourceVariable: "codex_app_source", resultVariable: "codex_app_source_schema"))
+            codex_app_types=$(sed -n 's/^Types:[[:space:]]*//p' "$codex_app_source" 2>/dev/null)
+            codex_app_uri=$(sed -n 's/^URIs:[[:space:]]*//p' "$codex_app_source" 2>/dev/null)
+            codex_app_suites=$(sed -n 's/^Suites:[[:space:]]*//p' "$codex_app_source" 2>/dev/null)
+            codex_app_components=$(sed -n 's/^Components:[[:space:]]*//p' "$codex_app_source" 2>/dev/null)
+            codex_app_architectures=$(sed -n 's/^Architectures:[[:space:]]*//p' "$codex_app_source" 2>/dev/null)
+            codex_app_signed_by=$(sed -n 's/^Signed-By:[[:space:]]*//p' "$codex_app_source" 2>/dev/null)
+            codex_app_primary_fingerprints=$(gpg --batch --no-default-keyring --keyring "$codex_app_keyring" --with-colons --fingerprint 2>/dev/null | awk -F: '$1 == "pub" { primary = 1; next } $1 == "sub" { primary = 0; next } $1 == "fpr" && primary { print $10; primary = 0 }')
+            codex_app_metadata=/usr/lib/chatgpt/resources/linux-package-metadata.json
+            if codex_app_secure_root_file "$codex_app_source" &&
+               codex_app_secure_root_file "$codex_app_keyring" &&
+               [ "$codex_app_source_schema" = valid ] &&
+               [ "$codex_app_types" = deb ] &&
+               [ "$codex_app_uri" = https://persistent.oaistatic.com/codex-app-prod/linux/deb ] &&
+               [ "$codex_app_suites" = stable ] &&
+               [ "$codex_app_components" = main ] &&
+               [ "$codex_app_architectures" = amd64 ] &&
+               [ "$codex_app_signed_by" = "$codex_app_keyring" ] &&
+               [ "$codex_app_primary_fingerprints" = 3BFA0E4AE8B8CC16A2D9BA684A3B4A566C4660E4 ] &&
+               grep -Eq '"codexAppBrand"[[:space:]]*:[[:space:]]*"chatgpt"' "$codex_app_metadata" 2>/dev/null &&
+               grep -Eq '"codexBuildFlavor"[[:space:]]*:[[:space:]]*"prod"' "$codex_app_metadata" 2>/dev/null; then
+              printf 'CODEX_APP_PROVIDER=linux-apt\n'
+              codex_app_candidate=$(apt-cache -o Dir::Etc::sourcelist="$codex_app_source" -o Dir::Etc::sourceparts=- policy chatgpt 2>/dev/null | awk '/Candidate:/ {print $2; exit}')
+              if [ -n "$codex_app_candidate" ] && [ "$codex_app_candidate" != '(none)' ]; then
+                printf 'CODEX_APP_AVAILABLE_VERSION=%s\n' "$codex_app_candidate"
+                if dpkg --compare-versions "$codex_app_version" lt "$codex_app_candidate"; then
+                  printf 'CODEX_APP_UPDATE_AVAILABLE=1\n'
+                else
+                  printf 'CODEX_APP_UPDATE_AVAILABLE=0\n'
+                fi
+              fi
+            fi
+          fi
         fi
         if [ "$os" = Darwin ]; then
+          printf 'CODEX_APP_PLATFORM=macos\nCODEX_APP_PROVIDER=macos-appcast\n'
           codex_app_plist=/Applications/ChatGPT.app/Contents/Info.plist
           if [ -r "$codex_app_plist" ]; then
             codex_app_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$codex_app_plist" 2>/dev/null)
@@ -4282,7 +4713,7 @@ public enum LinuxUpdateCheckCommandBuilder {
 
         if command -v apt-get >/dev/null 2>&1; then
           package_manager=apt
-          if [ "$refresh_metadata" -eq 1 ] && ! run_privileged apt-get update >"$metadata_log" 2>&1; then
+          if [ "$refresh_metadata" -eq 1 ] && ! run_privileged apt-get -o APT::Update::Error-Mode=any update >"$metadata_log" 2>&1; then
             printf 'PKG_MGR:%s\nSTATUS:metadata-failed\nERROR:%s\n' "$package_manager" "$(tail -n 1 "$metadata_log" | tr -d '\r')"
             exit 5
           fi
@@ -4570,7 +5001,7 @@ public enum LinuxUpdateCommandBuilder {
         if command -v apt-get >/dev/null 2>&1; then
           package_manager=apt
           apt_status=0
-          run_privileged apt-get update >"$update_log" 2>&1 \
+          run_privileged apt-get -o APT::Update::Error-Mode=any update >"$update_log" 2>&1 \
             && run_privileged env DEBIAN_FRONTEND=noninteractive apt-get -y -o APT::Get::Always-Include-Phased-Updates=true full-upgrade >>"$update_log" 2>&1 \
             && run_privileged apt-get -y autoremove >>"$update_log" 2>&1 || apt_status=1
           if [ "$apt_status" -ne 0 ]; then
@@ -5248,6 +5679,272 @@ public enum CodexUpdateParser {
     }
 }
 
+public enum CodexDesktopAppReleaseCheckStatus: Equatable, Sendable {
+    case current
+    case updateAvailable
+    case missing
+    case unsupported
+    case offline
+    case failed
+}
+
+public struct CodexDesktopAppReleaseCheckOutcome: Equatable, Sendable {
+    public let status: CodexDesktopAppReleaseCheckStatus
+    public let platform: CodexDesktopAppPlatform?
+    public let provider: CodexDesktopAppUpdateProvider?
+    public let installedVersion: String?
+    public let installedBuild: String?
+    public let availableVersion: String?
+    public let checkedAt: Date
+    public let detail: String
+
+    public var succeeded: Bool {
+        status == .current || status == .updateAvailable || status == .missing
+    }
+
+    public var updateAvailable: Bool { status == .updateAvailable }
+
+    public init(
+        status: CodexDesktopAppReleaseCheckStatus,
+        platform: CodexDesktopAppPlatform? = nil,
+        provider: CodexDesktopAppUpdateProvider? = nil,
+        installedVersion: String? = nil,
+        installedBuild: String? = nil,
+        availableVersion: String? = nil,
+        checkedAt: Date = Date(),
+        detail: String
+    ) {
+        self.status = status
+        self.platform = platform
+        self.provider = provider
+        self.installedVersion = installedVersion
+        self.installedBuild = installedBuild
+        self.availableVersion = availableVersion
+        self.checkedAt = checkedAt
+        self.detail = detail
+    }
+}
+
+public enum CodexDesktopAppReleaseCheckCommandBuilder {
+    public static let linuxPackageID = "chatgpt"
+    public static let linuxRepositoryURL = "https://persistent.oaistatic.com/codex-app-prod/linux/deb"
+    public static let linuxRepositoryKeyFingerprint = "3BFA0E4AE8B8CC16A2D9BA684A3B4A566C4660E4"
+
+    public static func build(refreshMetadata: Bool = true) -> String {
+        let metadataRefresh = refreshMetadata ? """
+        if ! sudo -n true >/dev/null 2>&1; then
+          printf 'CHECK:permission-required\nVERIFY:failed\n'
+          exit 3
+        fi
+        check_log=$(mktemp "${TMPDIR:-/tmp}/fleetlight-chatgpt-check.XXXXXX") || {
+          printf 'CHECK:staging-failed\nVERIFY:failed\n'
+          exit 3
+        }
+        cleanup() { rm -f "$check_log"; }
+        trap cleanup EXIT HUP INT TERM
+        if ! sudo -n env DEBIAN_FRONTEND=noninteractive apt-get -q -o APT::Update::Error-Mode=any update \\
+          -o Dir::Etc::sourcelist="$source_file" \\
+          -o Dir::Etc::sourceparts=- \\
+          -o APT::Get::List-Cleanup=0 \\
+          -o Acquire::Languages=none \\
+          -o Acquire::Retries=2 \\
+          -o Acquire::http::Timeout=15 \\
+          -o Acquire::https::Timeout=15 \\
+          -o DPkg::Lock::Timeout=30 >"$check_log" 2>&1; then
+          tail -n 8 "$check_log" 2>/dev/null || true
+          printf 'CHECK:refresh-failed\nVERIFY:failed\n'
+          exit 3
+        fi
+        printf 'METADATA:refreshed\n'
+        """ : """
+        printf 'METADATA:reused\n'
+        """
+
+        return """
+        printf 'FLEETLIGHT_CODEX_APP_RELEASE_CHECK\n'
+        platform=$(uname -s 2>/dev/null)
+        if [ "$platform" = Darwin ]; then
+          printf 'PLATFORM:macos\nPROVIDER:macos-appcast\nCHECK:external\nVERIFY:delegated\n'
+          exit 0
+        fi
+        if [ "$platform" != Linux ]; then
+          printf 'CHECK:unsupported\nVERIFY:failed\n'
+          exit 2
+        fi
+        printf 'PLATFORM:linux\n'
+
+        package=chatgpt
+        source_file=/etc/apt/sources.list.d/chatgpt.sources
+        keyring=/usr/share/keyrings/chatgpt-archive-keyring.gpg
+        expected_repo=https://persistent.oaistatic.com/codex-app-prod/linux/deb
+        expected_fingerprint=3BFA0E4AE8B8CC16A2D9BA684A3B4A566C4660E4
+
+        package_status=$(dpkg-query -W -f='${Status}' "$package" 2>/dev/null || true)
+        if [ "$package_status" != 'install ok installed' ]; then
+          printf 'CHECK:missing\nVERIFY:ok\n'
+          exit 0
+        fi
+        installed_version=$(dpkg-query -W -f='${Version}' "$package" 2>/dev/null)
+        printf 'INSTALLED_VERSION:%s\n' "$installed_version"
+        \(CodexDesktopAppLinuxInstallationPolicy.shellValidationFunction(functionName: "verify_chatgpt_installation"))
+        if ! verify_chatgpt_installation "$installed_version"; then
+          printf 'CHECK:installation-invalid\nVERIFY:failed\n'
+          exit 3
+        fi
+
+        if [ ! -r "$source_file" ] || [ ! -r "$keyring" ] || ! command -v gpg >/dev/null 2>&1; then
+          printf 'CHECK:source-missing\nVERIFY:failed\n'
+          exit 3
+        fi
+        \(CodexDesktopAppLinuxFileTrustPolicy.shellValidationFunction(functionName: "secure_root_file"))
+        if ! secure_root_file "$source_file" || ! secure_root_file "$keyring"; then
+          printf 'CHECK:source-invalid\nVERIFY:failed\n'
+          exit 3
+        fi
+        \(CodexDesktopAppLinuxSourcePolicy.shellValidationAssignment(sourceVariable: "source_file", resultVariable: "source_schema"))
+        source_types=$(sed -n 's/^Types:[[:space:]]*//p' "$source_file")
+        source_uri=$(sed -n 's/^URIs:[[:space:]]*//p' "$source_file")
+        source_suites=$(sed -n 's/^Suites:[[:space:]]*//p' "$source_file")
+        source_components=$(sed -n 's/^Components:[[:space:]]*//p' "$source_file")
+        source_architectures=$(sed -n 's/^Architectures:[[:space:]]*//p' "$source_file")
+        source_keyring=$(sed -n 's/^Signed-By:[[:space:]]*//p' "$source_file")
+        primary_fingerprints=$(gpg --batch --no-default-keyring --keyring "$keyring" --with-colons --fingerprint 2>/dev/null | awk -F: '$1 == "pub" { primary = 1; next } $1 == "sub" { primary = 0; next } $1 == "fpr" && primary { print $10; primary = 0 }')
+        if [ "$source_schema" != valid ] ||
+           [ "$source_types" != deb ] ||
+           [ "$source_uri" != "$expected_repo" ] ||
+           [ "$source_suites" != stable ] ||
+           [ "$source_components" != main ] ||
+           [ "$source_architectures" != amd64 ] ||
+           [ "$source_keyring" != "$keyring" ] ||
+           [ "$primary_fingerprints" != "$expected_fingerprint" ]; then
+          printf 'CHECK:source-invalid\nVERIFY:failed\n'
+          exit 3
+        fi
+        printf 'PROVIDER:linux-apt\n'
+        \(metadataRefresh)
+
+        available_version=$(apt-cache \
+          -o Dir::Etc::sourcelist="$source_file" \
+          -o Dir::Etc::sourceparts=- \
+          policy "$package" 2>/dev/null | awk '/Candidate:/ {print $2; exit}')
+        if [ -z "$available_version" ] || [ "$available_version" = '(none)' ]; then
+          printf 'CHECK:candidate-missing\nVERIFY:failed\n'
+          exit 3
+        fi
+        printf 'AVAILABLE_VERSION:%s\n' "$available_version"
+        if dpkg --compare-versions "$installed_version" lt "$available_version"; then
+          printf 'UPDATE_AVAILABLE:1\nCHECK:update-available\nVERIFY:ok\n'
+        else
+          printf 'UPDATE_AVAILABLE:0\nCHECK:current\nVERIFY:ok\n'
+        fi
+        """
+    }
+}
+
+public enum CodexDesktopAppReleaseCheckParser {
+    public static func outcome(
+        from result: CommandResult,
+        checkedAt: Date = Date()
+    ) -> CodexDesktopAppReleaseCheckOutcome {
+        let lines = result.stdout
+            .split(whereSeparator: \Character.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let platform = value(after: "PLATFORM:", in: lines).flatMap(CodexDesktopAppPlatform.init(rawValue:))
+        let provider = value(after: "PROVIDER:", in: lines).flatMap(CodexDesktopAppUpdateProvider.init(rawValue:))
+        let installedVersion = value(after: "INSTALLED_VERSION:", in: lines)
+        let installedBuild = value(after: "INSTALLED_BUILD:", in: lines)
+        let availableVersion = value(after: "AVAILABLE_VERSION:", in: lines)
+
+        func make(
+            _ status: CodexDesktopAppReleaseCheckStatus,
+            _ platform: CodexDesktopAppPlatform?,
+            _ provider: CodexDesktopAppUpdateProvider?,
+            _ installedVersion: String?,
+            _ installedBuild: String?,
+            _ availableVersion: String?,
+            _ detail: String
+        ) -> CodexDesktopAppReleaseCheckOutcome {
+            CodexDesktopAppReleaseCheckOutcome(
+                status: status,
+                platform: platform,
+                provider: provider,
+                installedVersion: installedVersion,
+                installedBuild: installedBuild,
+                availableVersion: availableVersion,
+                checkedAt: checkedAt,
+                detail: detail
+            )
+        }
+
+        if result.timedOut {
+            return make(.failed, platform, provider, installedVersion, installedBuild, availableVersion, "Desktop app update check timed out")
+        }
+        if isOfflineFailure(result) {
+            return make(.offline, platform, provider, installedVersion, installedBuild, availableVersion, "Offline — SSH connection unavailable")
+        }
+        guard lines.first == "FLEETLIGHT_CODEX_APP_RELEASE_CHECK" else {
+            return make(.failed, platform, provider, installedVersion, installedBuild, availableVersion, "Desktop app check returned no verification marker")
+        }
+        if result.exitCode == 0, lines.contains("CHECK:external"), lines.contains("VERIFY:delegated") {
+            return make(.unsupported, platform, provider, installedVersion, installedBuild, availableVersion, "macOS release checks use the signed appcast")
+        }
+        if result.exitCode == 0, lines.contains("CHECK:missing"), lines.contains("VERIFY:ok") {
+            return make(.missing, platform, provider, nil, nil, availableVersion, "ChatGPT desktop app is not installed")
+        }
+        if result.exitCode == 0, lines.contains("CHECK:update-available"), lines.contains("VERIFY:ok") {
+            let detail = availableVersion.map { "ChatGPT desktop app \($0) is available" } ?? "ChatGPT desktop app update available"
+            return make(.updateAvailable, platform, provider, installedVersion, installedBuild, availableVersion, detail)
+        }
+        if result.exitCode == 0, lines.contains("CHECK:current"), lines.contains("VERIFY:ok") {
+            let detail = installedVersion.map { "ChatGPT desktop app \($0) is current" } ?? "ChatGPT desktop app is current"
+            return make(.current, platform, provider, installedVersion, installedBuild, availableVersion, detail)
+        }
+        if lines.contains("CHECK:unsupported") {
+            return make(.unsupported, platform, provider, installedVersion, installedBuild, availableVersion, "Desktop app updates are unsupported on this platform")
+        }
+        if lines.contains("CHECK:permission-required") {
+            return make(.failed, platform, provider, installedVersion, installedBuild, availableVersion, "Passwordless sudo is required to check the ChatGPT APT repository")
+        }
+        if lines.contains("CHECK:installation-invalid") {
+            return make(.failed, platform, nil, installedVersion, installedBuild, availableVersion, "The installed ChatGPT package failed executable, official prod metadata, or package-integrity verification")
+        }
+        if lines.contains("CHECK:source-missing") {
+            return make(.failed, platform, nil, installedVersion, installedBuild, availableVersion, "The official ChatGPT APT source or signing key is missing")
+        }
+        if lines.contains("CHECK:source-invalid") {
+            return make(.failed, platform, nil, installedVersion, installedBuild, availableVersion, "The ChatGPT APT source or signing key does not match the official provider")
+        }
+        if lines.contains("CHECK:refresh-failed") {
+            return make(.failed, platform, provider, installedVersion, installedBuild, availableVersion, "Could not refresh the official ChatGPT APT repository")
+        }
+        if lines.contains("CHECK:candidate-missing") {
+            return make(.failed, platform, provider, installedVersion, installedBuild, availableVersion, "The official ChatGPT APT repository returned no candidate version")
+        }
+        return make(.failed, platform, provider, installedVersion, installedBuild, availableVersion, "Desktop app update check did not complete")
+    }
+
+    private static func value(after prefix: String, in lines: [String]) -> String? {
+        guard let line = lines.last(where: { $0.hasPrefix(prefix) }) else { return nil }
+        let value = String(line.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty ? nil : value
+    }
+
+    private static func isOfflineFailure(_ result: CommandResult) -> Bool {
+        if result.exitCode == 255 { return true }
+        let message = (result.stderr + "\n" + result.stdout).lowercased()
+        return message.contains("no ssh route configured")
+            || message.contains("connection refused")
+            || message.contains("connection timed out")
+            || message.contains("operation timed out")
+            || message.contains("no route to host")
+            || message.contains("could not resolve hostname")
+            || message.contains("network is unreachable")
+            || message.contains("connection closed")
+    }
+}
+
+
 public enum CodexDesktopAppUpdateStatus: Equatable, Sendable {
     case current
     case updated
@@ -5260,6 +5957,9 @@ public struct CodexDesktopAppUpdateOutcome: Equatable, Sendable {
     public let activeVersion: String?
     public let activeBuild: String?
     public let detail: String
+    public let platform: CodexDesktopAppPlatform?
+    public let provider: CodexDesktopAppUpdateProvider?
+    public let availableVersion: String?
 
     public var succeeded: Bool { status == .current || status == .updated }
 
@@ -5267,12 +5967,18 @@ public struct CodexDesktopAppUpdateOutcome: Equatable, Sendable {
         status: CodexDesktopAppUpdateStatus,
         activeVersion: String?,
         activeBuild: String?,
-        detail: String
+        detail: String,
+        platform: CodexDesktopAppPlatform? = nil,
+        provider: CodexDesktopAppUpdateProvider? = nil,
+        availableVersion: String? = nil
     ) {
         self.status = status
         self.activeVersion = activeVersion
         self.activeBuild = activeBuild
         self.detail = detail
+        self.platform = platform
+        self.provider = provider
+        self.availableVersion = availableVersion
     }
 }
 
@@ -5280,10 +5986,154 @@ public enum CodexDesktopAppUpdateCommandBuilder {
     public static func build() -> String {
         """
         printf 'FLEETLIGHT_CODEX_APP_UPDATE\n'
-        if [ "$(uname -s)" != Darwin ]; then
+        platform=$(uname -s 2>/dev/null)
+        if [ "$platform" = Linux ]; then
+          printf 'PLATFORM:linux\n'
+          package=chatgpt
+          source_file=/etc/apt/sources.list.d/chatgpt.sources
+          keyring=/usr/share/keyrings/chatgpt-archive-keyring.gpg
+          expected_repo=https://persistent.oaistatic.com/codex-app-prod/linux/deb
+          expected_fingerprint=3BFA0E4AE8B8CC16A2D9BA684A3B4A566C4660E4
+
+          package_status=$(dpkg-query -W -f='${Status}' "$package" 2>/dev/null || true)
+          if [ "$package_status" != 'install ok installed' ]; then
+            printf 'UPDATE:missing\nVERIFY:failed\n'
+            exit 2
+          fi
+          before_version=$(dpkg-query -W -f='${Version}' "$package" 2>/dev/null)
+          printf 'BEFORE_VERSION:%s\n' "$before_version"
+          \(CodexDesktopAppLinuxInstallationPolicy.shellValidationFunction(functionName: "verify_chatgpt_installation"))
+
+          if [ ! -r "$source_file" ] || [ ! -r "$keyring" ] || ! command -v gpg >/dev/null 2>&1; then
+            printf 'UPDATE:source-missing\nVERIFY:failed\n'
+            exit 3
+          fi
+          \(CodexDesktopAppLinuxFileTrustPolicy.shellValidationFunction(functionName: "secure_root_file"))
+          if ! secure_root_file "$source_file" || ! secure_root_file "$keyring"; then
+            printf 'UPDATE:source-invalid\nVERIFY:failed\n'
+            exit 3
+          fi
+          \(CodexDesktopAppLinuxSourcePolicy.shellValidationAssignment(sourceVariable: "source_file", resultVariable: "source_schema"))
+          source_types=$(sed -n 's/^Types:[[:space:]]*//p' "$source_file")
+          source_uri=$(sed -n 's/^URIs:[[:space:]]*//p' "$source_file")
+          source_suites=$(sed -n 's/^Suites:[[:space:]]*//p' "$source_file")
+          source_components=$(sed -n 's/^Components:[[:space:]]*//p' "$source_file")
+          source_architectures=$(sed -n 's/^Architectures:[[:space:]]*//p' "$source_file")
+          source_keyring=$(sed -n 's/^Signed-By:[[:space:]]*//p' "$source_file")
+          primary_fingerprints=$(gpg --batch --no-default-keyring --keyring "$keyring" --with-colons --fingerprint 2>/dev/null | awk -F: '$1 == "pub" { primary = 1; next } $1 == "sub" { primary = 0; next } $1 == "fpr" && primary { print $10; primary = 0 }')
+          if [ "$source_schema" != valid ] ||
+             [ "$source_types" != deb ] ||
+             [ "$source_uri" != "$expected_repo" ] ||
+             [ "$source_suites" != stable ] ||
+             [ "$source_components" != main ] ||
+             [ "$source_architectures" != amd64 ] ||
+             [ "$source_keyring" != "$keyring" ] ||
+             [ "$primary_fingerprints" != "$expected_fingerprint" ]; then
+            printf 'UPDATE:source-invalid\nVERIFY:failed\n'
+            exit 3
+          fi
+          printf 'PROVIDER:linux-apt\n'
+          if ! sudo -n true >/dev/null 2>&1; then
+            printf 'UPDATE:permission-required\nVERIFY:failed\n'
+            exit 3
+          fi
+
+          update_log=$(mktemp "${TMPDIR:-/tmp}/fleetlight-chatgpt-update.XXXXXX") || {
+            printf 'UPDATE:staging-failed\nVERIFY:failed\n'
+            exit 3
+          }
+          cleanup_linux_update() { rm -f "$update_log"; }
+          trap cleanup_linux_update EXIT HUP INT TERM
+          if ! sudo -n env DEBIAN_FRONTEND=noninteractive apt-get -q -o APT::Update::Error-Mode=any update \
+            -o Dir::Etc::sourcelist="$source_file" \
+            -o Dir::Etc::sourceparts=- \
+            -o APT::Get::List-Cleanup=0 \
+            -o Acquire::Languages=none \
+            -o Acquire::Retries=2 \
+            -o Acquire::http::Timeout=15 \
+            -o Acquire::https::Timeout=15 \
+            -o DPkg::Lock::Timeout=30 >"$update_log" 2>&1; then
+            tail -n 10 "$update_log" 2>/dev/null || true
+            printf 'UPDATE:refresh-failed\nVERIFY:failed\n'
+            exit 3
+          fi
+
+          target_version=$(apt-cache \
+            -o Dir::Etc::sourcelist="$source_file" \
+            -o Dir::Etc::sourceparts=- \
+            policy "$package" 2>/dev/null | awk '/Candidate:/ {print $2; exit}')
+          if [ -z "$target_version" ] || [ "$target_version" = '(none)' ]; then
+            printf 'UPDATE:candidate-missing\nVERIFY:failed\n'
+            exit 3
+          fi
+          printf 'TARGET_VERSION:%s\nAVAILABLE_VERSION:%s\n' "$target_version" "$target_version"
+          if ! dpkg --compare-versions "$before_version" lt "$target_version"; then
+            if ! verify_chatgpt_installation "$before_version"; then
+              printf 'AFTER_VERSION:%s\nRELAUNCH:not-needed\nUPDATE:installation-invalid\nVERIFY:failed\n' "$before_version"
+              exit 3
+            fi
+            printf 'AFTER_VERSION:%s\nRELAUNCH:not-needed\nUPDATE:current\nVERIFY:current\n' "$before_version"
+            exit 0
+          fi
+
+          was_running=0
+          if pgrep -f '^/usr/lib/chatgpt/ChatGPT$' >/dev/null 2>&1; then was_running=1; fi
+          if ! sudo -n env DEBIAN_FRONTEND=noninteractive apt-get -y \
+            --only-upgrade \
+            --no-install-recommends \
+            -o Dir::Etc::sourcelist="$source_file" \
+            -o Dir::Etc::sourceparts=- \
+            -o APT::Get::List-Cleanup=0 \
+            -o Acquire::Languages=none \
+            -o DPkg::Lock::Timeout=60 \
+            install "$package=$target_version" >"$update_log" 2>&1; then
+            tail -n 12 "$update_log" 2>/dev/null || true
+            printf 'UPDATE:install-failed\nVERIFY:failed\n'
+            exit 3
+          fi
+
+          after_version=$(dpkg-query -W -f='${Version}' "$package" 2>/dev/null || true)
+          if [ "$after_version" != "$target_version" ] ||
+             ! verify_chatgpt_installation "$target_version"; then
+            printf 'AFTER_VERSION:%s\nUPDATE:post-install-invalid\nVERIFY:failed\n' "$after_version"
+            exit 3
+          fi
+
+          relaunch=not-needed
+          if [ "$was_running" -eq 1 ]; then
+            relaunch=failed
+            main_pids=$(pgrep -f '^/usr/lib/chatgpt/ChatGPT$' 2>/dev/null || true)
+            if [ -n "$main_pids" ]; then kill -TERM $main_pids >/dev/null 2>&1 || true; fi
+            stop_attempt=0
+            while pgrep -f '^/usr/lib/chatgpt/ChatGPT$' >/dev/null 2>&1 && [ "$stop_attempt" -lt 20 ]; do
+              sleep 1
+              stop_attempt=$((stop_attempt + 1))
+            done
+            if ! pgrep -f '^/usr/lib/chatgpt/ChatGPT$' >/dev/null 2>&1 &&
+               command -v systemd-run >/dev/null 2>&1 &&
+               systemctl --user show-environment 2>/dev/null | grep -Eq '^(DISPLAY|WAYLAND_DISPLAY)='; then
+              launch_unit=fleetlight-chatgpt-$(date +%s)-$$
+              if systemd-run --user --collect --no-block --unit="$launch_unit" /usr/bin/chatgpt >/dev/null 2>&1; then
+                launch_attempt=0
+                while [ "$launch_attempt" -lt 15 ]; do
+                  if pgrep -f '^/usr/lib/chatgpt/ChatGPT$' >/dev/null 2>&1; then
+                    relaunch=ok
+                    break
+                  fi
+                  sleep 1
+                  launch_attempt=$((launch_attempt + 1))
+                done
+              fi
+            fi
+          fi
+          printf 'AFTER_VERSION:%s\nRELAUNCH:%s\nUPDATE:ok\nVERIFY:updated\n' "$after_version" "$relaunch"
+          exit 0
+        fi
+        if [ "$platform" != Darwin ]; then
           printf 'UPDATE:unsupported\nVERIFY:failed\n'
           exit 2
         fi
+        printf 'PLATFORM:macos\nPROVIDER:macos-appcast\n'
 
         app=/Applications/ChatGPT.app
         plist="$app/Contents/Info.plist"
@@ -5443,68 +6293,120 @@ public enum CodexDesktopAppUpdateParser {
             ?? value(after: "BEFORE_VERSION:", in: lines)
         let activeBuild = value(after: "AFTER_BUILD:", in: lines)
             ?? value(after: "BEFORE_BUILD:", in: lines)
+        let platform = value(after: "PLATFORM:", in: lines).flatMap(CodexDesktopAppPlatform.init(rawValue:))
+        let provider = value(after: "PROVIDER:", in: lines).flatMap(CodexDesktopAppUpdateProvider.init(rawValue:))
+        let availableVersion = value(after: "AVAILABLE_VERSION:", in: lines)
+            ?? value(after: "TARGET_VERSION:", in: lines)
 
         if result.timedOut {
-            return outcome(.failed, activeVersion, activeBuild, "Codex app update timed out")
+            return outcome(.failed, activeVersion, activeBuild, "Desktop app update timed out", platform, provider, availableVersion)
         }
         if isOfflineFailure(result) {
-            return outcome(.offline, activeVersion, activeBuild, "Offline — SSH connection unavailable")
+            return outcome(.offline, activeVersion, activeBuild, "Offline — SSH connection unavailable", platform, provider, availableVersion)
         }
-        if lines.contains("VERIFY:updated") {
-            var detail = versionDetail(prefix: "Updated Codex app to", version: activeVersion, build: activeBuild)
+        guard lines.first == "FLEETLIGHT_CODEX_APP_UPDATE" else {
+            return outcome(.failed, activeVersion, activeBuild, "Desktop app update returned no verification marker", platform, provider, availableVersion)
+        }
+        if result.exitCode == 0, lines.contains("VERIFY:updated") {
+            let prefix = platform == .linux ? "Updated ChatGPT desktop app to" : "Updated Codex app to"
+            let detail = versionDetail(prefix: prefix, version: activeVersion, build: activeBuild)
             if lines.contains("RELAUNCH:failed") {
-                detail += " · installed, but Codex did not reopen"
+                return outcome(
+                    .failed,
+                    activeVersion,
+                    activeBuild,
+                    detail + " · installed, but the app did not reopen",
+                    platform,
+                    provider,
+                    availableVersion
+                )
             }
-            return outcome(.updated, activeVersion, activeBuild, detail)
+            return outcome(.updated, activeVersion, activeBuild, detail, platform, provider, availableVersion)
         }
-        if lines.contains("VERIFY:current") {
-            return outcome(.current, activeVersion, activeBuild, versionDetail(prefix: "Codex app is current at", version: activeVersion, build: activeBuild))
+        if result.exitCode == 0, lines.contains("VERIFY:current") {
+            let prefix = platform == .linux ? "ChatGPT desktop app is current at" : "Codex app is current at"
+            return outcome(.current, activeVersion, activeBuild, versionDetail(prefix: prefix, version: activeVersion, build: activeBuild), platform, provider, availableVersion)
         }
         if lines.contains("UPDATE:missing") {
-            return outcome(.failed, nil, nil, "Codex desktop app is not installed")
+            return outcome(.failed, nil, nil, "ChatGPT desktop app is not installed", platform, provider, availableVersion)
         }
         if lines.contains("UPDATE:unsupported") {
-            return outcome(.failed, nil, nil, "Codex desktop app updates require macOS")
+            return outcome(.failed, nil, nil, "Desktop app updates are unsupported on this platform", platform, provider, availableVersion)
+        }
+        if lines.contains("UPDATE:permission-required") {
+            return outcome(.failed, activeVersion, activeBuild, "Passwordless sudo is required to update ChatGPT", platform, provider, availableVersion)
+        }
+        if lines.contains("UPDATE:installation-invalid") {
+            return outcome(.failed, activeVersion, activeBuild, "The installed ChatGPT package is current by version but failed executable, official prod metadata, or package-integrity verification", platform, provider, availableVersion)
+        }
+        if lines.contains("UPDATE:source-missing") {
+            return outcome(.failed, activeVersion, activeBuild, "The official ChatGPT APT source or signing key is missing", platform, nil, availableVersion)
+        }
+        if lines.contains("UPDATE:source-invalid") {
+            return outcome(.failed, activeVersion, activeBuild, "The ChatGPT APT source or signing key does not match the official provider", platform, nil, availableVersion)
+        }
+        if lines.contains("UPDATE:refresh-failed") {
+            return outcome(.failed, activeVersion, activeBuild, "Could not refresh the official ChatGPT APT repository", platform, provider, availableVersion)
+        }
+        if lines.contains("UPDATE:candidate-missing") {
+            return outcome(.failed, activeVersion, activeBuild, "The official ChatGPT APT repository returned no candidate version", platform, provider, availableVersion)
+        }
+        if lines.contains("UPDATE:install-failed") {
+            return outcome(.failed, activeVersion, activeBuild, "The ChatGPT package update failed; the installed version was preserved", platform, provider, availableVersion)
         }
         if lines.contains("UPDATE:feed-failed") {
-            return outcome(.failed, activeVersion, activeBuild, "Could not check the official Codex app update feed")
+            return outcome(.failed, activeVersion, activeBuild, "Could not check the official Codex app update feed", platform, provider, availableVersion)
         }
         if lines.contains("UPDATE:download-failed") {
-            return outcome(.failed, activeVersion, activeBuild, "Could not download the Codex app update")
+            return outcome(.failed, activeVersion, activeBuild, "Could not download the Codex app update", platform, provider, availableVersion)
         }
         if lines.contains("UPDATE:signature-invalid") || lines.contains("UPDATE:archive-invalid") || lines.contains("UPDATE:feed-invalid") {
-            return outcome(.failed, activeVersion, activeBuild, "The Codex app update could not be verified")
+            return outcome(.failed, activeVersion, activeBuild, "The Codex app update could not be verified", platform, provider, availableVersion)
         }
         if lines.contains("UPDATE:app-busy") {
-            return outcome(.failed, activeVersion, activeBuild, "Close Codex and try the update again")
+            return outcome(.failed, activeVersion, activeBuild, "Close Codex and try the update again", platform, provider, availableVersion)
         }
         if lines.contains("UPDATE:backup-failed") {
-            return outcome(.failed, activeVersion, activeBuild, "Could not prepare the Codex app for replacement; the installed version was left unchanged")
+            return outcome(.failed, activeVersion, activeBuild, "Could not prepare the Codex app for replacement; the installed version was left unchanged", platform, provider, availableVersion)
         }
         if lines.contains("UPDATE:replace-failed") {
-            return outcome(.failed, activeVersion, activeBuild, "The Codex app update could not be installed; the previous version was preserved")
+            return outcome(.failed, activeVersion, activeBuild, "The Codex app update could not be installed; the previous version was preserved", platform, provider, availableVersion)
         }
         if lines.contains("UPDATE:post-install-invalid") {
-            return outcome(.failed, activeVersion, activeBuild, "The installed Codex app did not pass verification; the previous version was restored")
+            let detail = platform == .linux
+                ? "The installed ChatGPT package did not pass post-update verification"
+                : "The installed Codex app did not pass verification; the previous version was restored"
+            return outcome(.failed, activeVersion, activeBuild, detail, platform, provider, availableVersion)
         }
         if lines.contains("UPDATE:rollback-failed") {
-            return outcome(.failed, activeVersion, activeBuild, "The Codex app update and automatic rollback both failed; reinstall Codex manually")
+            return outcome(.failed, activeVersion, activeBuild, "The Codex app update and automatic rollback both failed; reinstall Codex manually", platform, provider, availableVersion)
         }
         if lines.contains("UPDATE:staging-failed") {
-            return outcome(.failed, activeVersion, activeBuild, "Could not create a secure staging area for the Codex app update")
+            return outcome(.failed, activeVersion, activeBuild, "Could not create a secure staging area for the desktop app update", platform, provider, availableVersion)
         }
 
         let error = value(after: "ERROR:", in: lines)
-        return outcome(.failed, activeVersion, activeBuild, error.map { String($0.prefix(160)) } ?? "Codex app update did not complete")
+        return outcome(.failed, activeVersion, activeBuild, error.map { String($0.prefix(160)) } ?? "Desktop app update did not complete", platform, provider, availableVersion)
     }
 
     private static func outcome(
         _ status: CodexDesktopAppUpdateStatus,
         _ version: String?,
         _ build: String?,
-        _ detail: String
+        _ detail: String,
+        _ platform: CodexDesktopAppPlatform?,
+        _ provider: CodexDesktopAppUpdateProvider?,
+        _ availableVersion: String?
     ) -> CodexDesktopAppUpdateOutcome {
-        CodexDesktopAppUpdateOutcome(status: status, activeVersion: version, activeBuild: build, detail: detail)
+        CodexDesktopAppUpdateOutcome(
+            status: status,
+            activeVersion: version,
+            activeBuild: build,
+            detail: detail,
+            platform: platform,
+            provider: provider,
+            availableVersion: availableVersion
+        )
     }
 
     private static func versionDetail(prefix: String, version: String?, build: String?) -> String {

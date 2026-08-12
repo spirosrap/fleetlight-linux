@@ -99,6 +99,15 @@ public struct MobileFeedHost: Codable, Equatable, Sendable {
     public let memoryPercent: Int?
     public let loadAverage: Double?
     public let codexCliVersion: String?
+    public let codexDesktopAppPlatform: String?
+    public let codexDesktopAppProvider: String?
+    public let codexDesktopAppVersion: String?
+    public let codexDesktopAppBuild: String?
+    public let codexDesktopAppAvailableVersion: String?
+    public let codexDesktopAppUpdateAvailable: Bool?
+    public let codexDesktopAppState: String?
+    public let codexDesktopAppCheckedAt: Date?
+    // Legacy aliases retained for older Android clients.
     public let codexMacAppVersion: String?
     public let codexMacAppBuild: String?
     public let fleetlightVersion: String?
@@ -128,6 +137,14 @@ public struct MobileFeedHost: Codable, Equatable, Sendable {
         memoryPercent: Int? = nil,
         loadAverage: Double? = nil,
         codexCliVersion: String? = nil,
+        codexDesktopAppPlatform: String? = nil,
+        codexDesktopAppProvider: String? = nil,
+        codexDesktopAppVersion: String? = nil,
+        codexDesktopAppBuild: String? = nil,
+        codexDesktopAppAvailableVersion: String? = nil,
+        codexDesktopAppUpdateAvailable: Bool? = nil,
+        codexDesktopAppState: String? = nil,
+        codexDesktopAppCheckedAt: Date? = nil,
         codexMacAppVersion: String? = nil,
         codexMacAppBuild: String? = nil,
         fleetlightVersion: String? = nil,
@@ -156,6 +173,14 @@ public struct MobileFeedHost: Codable, Equatable, Sendable {
         self.memoryPercent = memoryPercent
         self.loadAverage = loadAverage
         self.codexCliVersion = codexCliVersion
+        self.codexDesktopAppPlatform = codexDesktopAppPlatform
+        self.codexDesktopAppProvider = codexDesktopAppProvider
+        self.codexDesktopAppVersion = codexDesktopAppVersion
+        self.codexDesktopAppBuild = codexDesktopAppBuild
+        self.codexDesktopAppAvailableVersion = codexDesktopAppAvailableVersion
+        self.codexDesktopAppUpdateAvailable = codexDesktopAppUpdateAvailable
+        self.codexDesktopAppState = codexDesktopAppState
+        self.codexDesktopAppCheckedAt = codexDesktopAppCheckedAt
         self.codexMacAppVersion = codexMacAppVersion
         self.codexMacAppBuild = codexMacAppBuild
         self.fleetlightVersion = fleetlightVersion

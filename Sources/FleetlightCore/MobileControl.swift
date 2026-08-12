@@ -606,6 +606,13 @@ public struct MobileControlHostCapability: Codable, Equatable, Sendable {
     public let actions: [MobileControlAction]
     public let codexCliUpdateAvailable: Bool
     public let codexMacAppUpdateAvailable: Bool
+    public let codexDesktopAppPlatform: String?
+    public let codexDesktopAppProvider: String?
+    public let codexDesktopAppVersion: String?
+    public let codexDesktopAppAvailableVersion: String?
+    public let codexDesktopAppUpdateAvailable: Bool?
+    public let codexDesktopAppState: String?
+    public let codexDesktopAppCheckedAt: Date?
     public let linuxUpdateAvailable: Bool
     public let restartRequired: Bool
     public let linuxCheckedAt: Date?
@@ -619,7 +626,14 @@ public struct MobileControlHostCapability: Codable, Equatable, Sendable {
         codexMacAppUpdateAvailable: Bool,
         linuxUpdateAvailable: Bool,
         restartRequired: Bool,
-        linuxCheckedAt: Date? = nil
+        linuxCheckedAt: Date? = nil,
+        codexDesktopAppPlatform: String? = nil,
+        codexDesktopAppProvider: String? = nil,
+        codexDesktopAppVersion: String? = nil,
+        codexDesktopAppAvailableVersion: String? = nil,
+        codexDesktopAppUpdateAvailable: Bool? = nil,
+        codexDesktopAppState: String? = nil,
+        codexDesktopAppCheckedAt: Date? = nil
     ) {
         self.hostId = hostId
         self.hostName = hostName
@@ -630,6 +644,13 @@ public struct MobileControlHostCapability: Codable, Equatable, Sendable {
         self.linuxUpdateAvailable = linuxUpdateAvailable
         self.restartRequired = restartRequired
         self.linuxCheckedAt = linuxCheckedAt
+        self.codexDesktopAppPlatform = codexDesktopAppPlatform
+        self.codexDesktopAppProvider = codexDesktopAppProvider
+        self.codexDesktopAppVersion = codexDesktopAppVersion
+        self.codexDesktopAppAvailableVersion = codexDesktopAppAvailableVersion
+        self.codexDesktopAppUpdateAvailable = codexDesktopAppUpdateAvailable
+        self.codexDesktopAppState = codexDesktopAppState
+        self.codexDesktopAppCheckedAt = codexDesktopAppCheckedAt
     }
 }
 
@@ -653,6 +674,10 @@ public struct MobileControlStatus: Codable, Equatable, Sendable {
     public let latestCodexMacAppBuild: String?
     public let codexMacAppCheckedAt: Date?
     public let codexMacAppCheckFailed: Bool
+    public let latestCodexDesktopAppVersion: String?
+    public let latestCodexDesktopAppBuild: String?
+    public let codexDesktopAppCheckedAt: Date?
+    public let codexDesktopAppCheckFailed: Bool?
     public let capabilities: [MobileControlHostCapability]
     public let recentJobs: [MobileControlJob]
 
@@ -675,6 +700,10 @@ public struct MobileControlStatus: Codable, Equatable, Sendable {
         latestCodexMacAppBuild: String? = nil,
         codexMacAppCheckedAt: Date? = nil,
         codexMacAppCheckFailed: Bool = false,
+        latestCodexDesktopAppVersion: String? = nil,
+        latestCodexDesktopAppBuild: String? = nil,
+        codexDesktopAppCheckedAt: Date? = nil,
+        codexDesktopAppCheckFailed: Bool? = nil,
         capabilities: [MobileControlHostCapability],
         recentJobs: [MobileControlJob]
     ) {
@@ -697,6 +726,10 @@ public struct MobileControlStatus: Codable, Equatable, Sendable {
         self.latestCodexMacAppBuild = latestCodexMacAppBuild
         self.codexMacAppCheckedAt = codexMacAppCheckedAt
         self.codexMacAppCheckFailed = codexMacAppCheckFailed
+        self.latestCodexDesktopAppVersion = latestCodexDesktopAppVersion
+        self.latestCodexDesktopAppBuild = latestCodexDesktopAppBuild
+        self.codexDesktopAppCheckedAt = codexDesktopAppCheckedAt
+        self.codexDesktopAppCheckFailed = codexDesktopAppCheckFailed
         self.capabilities = capabilities
         self.recentJobs = recentJobs
     }

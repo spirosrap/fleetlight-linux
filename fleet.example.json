@@ -6,12 +6,15 @@
       "displayName": "This Mac",
       "systemImage": "laptopcomputer",
       "isLocal": true,
-      "codexDesktopApp": true
+      "codexDesktopApp": true,
+      "codexDesktopAppPlatform": "macos"
     },
     {
       "id": "home-server",
       "displayName": "Home Server",
       "systemImage": "server.rack",
+      "codexDesktopApp": true,
+      "codexDesktopAppPlatform": "linux",
       "linuxUpdates": true,
       "services": ["tailscale", "docker"],
       "wakeMACAddress": "00:11:22:33:44:55",

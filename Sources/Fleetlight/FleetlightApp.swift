@@ -84,7 +84,7 @@ private enum CodexFleetUpdateScope {
 }
 
 private enum CodexSubview: String, CaseIterable, Identifiable {
-    case desktopApp = "Mac App"
+    case desktopApp = "Desktop App"
     case cli = "CLI"
     case linux = "Linux"
 
@@ -238,10 +238,13 @@ private struct FleetMenuView: View {
                                 performanceWarnings: model.performanceWarnings(for: host.id),
                                 routeTests: model.routeTests[host.id] ?? [],
                                 isRefreshing: model.refreshingHostIDs.contains(host.id),
+                                isRefreshDisabled: model.isAnyUpdateOperationRunning
+                                    || model.isRefreshing
+                                    || !model.refreshingHostIDs.isEmpty,
                                 isPinned: model.pinnedHostIDs.contains(host.id),
                                 codexUpdate: model.codexUpdates[host.id],
                                 latestCodexVersion: model.latestCodexVersion,
-                                isCodexUpdateBusy: model.isUpdatingCodex,
+                                isCodexUpdateBusy: model.isAnyUpdateOperationRunning || model.isRefreshing,
                                 onTogglePin: { model.togglePinned(host) },
                                 onWake: { Task { await model.wake(host) } },
                                 onSSH: { model.openSSH(host) },
@@ -367,6 +370,7 @@ private struct FleetMenuView: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
+                        .disabled(model.isAnyUpdateOperationRunning || model.isRefreshing)
                     } else if model.codexUpdateProblemCount > 0 {
                         Button("Check Again") {
                             Task { await model.requestRefreshAll() }
@@ -416,9 +420,8 @@ private struct FleetMenuView: View {
                     }
                 }
                 .disabled(
-                    model.isUpdatingCodex
+                    model.isAnyUpdateOperationRunning
                         || model.isRefreshing
-                        || model.isCheckingCodexRelease
                         || model.onlineCodexMachinesAreCurrent
                 )
                 .help(
@@ -430,19 +433,19 @@ private struct FleetMenuView: View {
                     Button("Check Latest Now") {
                         Task { await model.checkCodexReleaseNow() }
                     }
-                    .disabled(model.isCheckingCodexRelease || model.isRefreshing || model.isUpdatingCodex)
+                    .disabled(model.isAnyUpdateOperationRunning || model.isRefreshing)
                     if model.codexUpdateAvailableCount > 0 {
                         Divider()
                         Button("Update \(model.codexUpdateAvailableCount) Available") {
                             pendingCodexFleetUpdate = .available
                         }
-                        .disabled(model.isRefreshing || model.isUpdatingCodex)
+                        .disabled(model.isRefreshing || model.isAnyUpdateOperationRunning)
                     }
                     Divider()
                     Button("Update All \(model.hosts.count) Machines") {
                         pendingCodexFleetUpdate = .all
                     }
-                    .disabled(model.isRefreshing || model.isUpdatingCodex)
+                    .disabled(model.isRefreshing || model.isAnyUpdateOperationRunning)
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
@@ -1500,7 +1503,7 @@ private struct CodexView: View {
             VStack(spacing: 8) {
                 HStack(spacing: 10) {
                     Picker("Update view", selection: $selectedSubview) {
-                        Text("Mac App (\(model.codexDesktopAppHosts.count))").tag(CodexSubview.desktopApp)
+                        Text("Desktop App (\(model.codexDesktopAppHosts.count))").tag(CodexSubview.desktopApp)
                         Text("CLI (\(model.hosts.count))").tag(CodexSubview.cli)
                         Text("Linux (\(model.linuxUpdateHosts.count))").tag(CodexSubview.linux)
                     }
@@ -1713,7 +1716,7 @@ private struct CodexView: View {
             Text(updateCenterConfirmationDetail)
         }
         .confirmationDialog(
-            "Check and update the Codex app on \(pendingDesktopAppHost?.displayName ?? "this Mac")?",
+            "Check and update the ChatGPT desktop app on \(pendingDesktopAppHost?.displayName ?? "this machine")?",
             isPresented: Binding(
                 get: { pendingDesktopAppHost != nil },
                 set: { if !$0 { pendingDesktopAppHost = nil } }
@@ -1728,10 +1731,10 @@ private struct CodexView: View {
             }
             Button("Cancel", role: .cancel) { pendingDesktopAppHost = nil }
         } message: {
-            Text("If OpenAI has an update, Codex will close and reopen automatically. Fleetlight stays open.")
+            Text("If OpenAI has an update, ChatGPT will close and reopen automatically. Fleetlight stays open.")
         }
         .confirmationDialog(
-            "Update Codex on \(model.codexDesktopAppUpdateAvailableHosts.count) Mac\(model.codexDesktopAppUpdateAvailableHosts.count == 1 ? "" : "s")?",
+            "Update ChatGPT on \(model.codexDesktopAppUpdateAvailableHosts.count) machine\(model.codexDesktopAppUpdateAvailableHosts.count == 1 ? "" : "s")?",
             isPresented: $isConfirmingAvailableDesktopApps,
             titleVisibility: .visible
         ) {
@@ -1740,19 +1743,19 @@ private struct CodexView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Only Macs running an older signed Codex build will be updated. Codex restarts automatically after installation.")
+            Text("Only machines with an available ChatGPT desktop update will be changed. ChatGPT restarts automatically after installation.")
         }
         .confirmationDialog(
-            "Check and update Codex on all configured Macs?",
+            "Check and update ChatGPT on all configured desktop machines?",
             isPresented: $isConfirmingAllDesktopApps,
             titleVisibility: .visible
         ) {
-            Button("Check & Update \(model.codexDesktopAppHosts.count) Macs") {
+            Button("Check & Update \(model.codexDesktopAppHosts.count) Machines") {
                 Task { await model.updateCodexDesktopAppsOnAllHosts() }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Each Mac is checked sequentially. Codex restarts only where OpenAI’s updater installs a newer version.")
+            Text("Each machine is checked sequentially. ChatGPT restarts only where its verified update provider installs a newer version.")
         }
     }
 
@@ -1760,13 +1763,14 @@ private struct CodexView: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Codex Mac app")
+                    Text("ChatGPT desktop app")
                         .font(.headline)
                     Text(desktopAppReleaseDetail)
                         .font(.caption)
                         .foregroundStyle(model.codexDesktopAppReleaseCheckFailed ? Color.orange : Color.primary.opacity(0.78))
-                    if !model.isCheckingCodexDesktopAppRelease {
-                        Text(model.codexDesktopAppReleaseFreshnessText)
+                    if !model.isCheckingCodexDesktopAppRelease,
+                       model.codexDesktopAppHosts.contains(where: { $0.codexDesktopAppPlatform == .macOS }) {
+                        Text("macOS feed · \(model.codexDesktopAppReleaseFreshnessText)")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
@@ -1789,7 +1793,7 @@ private struct CodexView: View {
                     Task { await model.checkCodexDesktopAppReleaseNow() }
                 } label: {
                     Label(
-                        model.isCheckingCodexDesktopAppRelease ? "Checking…" : "Check Latest",
+                        model.isCheckingCodexDesktopAppRelease ? "Checking…" : "Check Updates",
                         systemImage: "arrow.clockwise"
                     )
                 }
@@ -1873,7 +1877,11 @@ private struct CodexView: View {
     }
 
     private var updateCenterIcon: String {
-        if model.codexReleaseCheckFailed || model.codexDesktopAppReleaseCheckFailed {
+        if model.codexReleaseCheckFailed
+            || model.codexDesktopAppReleaseCheckFailed
+            || model.codexDesktopAppReleaseSummary.offlineCount > 0
+            || model.codexDesktopAppReleaseSummary.missingCount > 0
+            || model.codexDesktopAppReleaseSummary.unavailableCount > 0 {
             return "exclamationmark.triangle.fill"
         }
         return model.codexUpdateCenterSummary.totalUpdateCount > 0
@@ -1922,13 +1930,17 @@ private struct CodexView: View {
     }
 
     private var updateCenterColor: Color {
-        if model.codexReleaseCheckFailed || model.codexDesktopAppReleaseCheckFailed { return .orange }
+        if model.codexReleaseCheckFailed
+            || model.codexDesktopAppReleaseCheckFailed
+            || model.codexDesktopAppReleaseSummary.offlineCount > 0
+            || model.codexDesktopAppReleaseSummary.missingCount > 0
+            || model.codexDesktopAppReleaseSummary.unavailableCount > 0 { return .orange }
         return model.codexUpdateCenterSummary.totalUpdateCount > 0 ? .blue : .green
     }
 
     private var updateCenterConfirmationDetail: String {
         let restart = model.codexUpdateCenterSummary.desktopAppUpdateCount > 0
-            ? " The Codex Mac app may restart after its signed update."
+            ? " ChatGPT desktop apps may restart after a verified update."
             : ""
         return model.codexUpdateCenterSummary.confirmationDetail + restart
     }
@@ -1949,15 +1961,19 @@ private struct CodexView: View {
 
     private var desktopAppReleaseDetail: String {
         if model.isCheckingCodexDesktopAppRelease {
-            return "Checking OpenAI’s official release feed…"
+            return "Checking the macOS release feed and Linux package candidates…"
         }
+        let hasMacApps = model.codexDesktopAppHosts.contains { $0.codexDesktopAppPlatform == .macOS }
+        let hasLinuxApps = model.codexDesktopAppHosts.contains { $0.codexDesktopAppPlatform == .linux }
+        if hasLinuxApps, !hasMacApps { return "Linux candidates are checked per machine" }
         if let release = model.latestCodexDesktopAppRelease {
             let prefix = model.codexDesktopAppReleaseCheckFailed ? "Last known latest" : "Latest"
-            return "\(prefix) \(release.version) (build \(release.build))"
+            let macDetail = "macOS \(prefix.lowercased()) \(release.version) (build \(release.build))"
+            return hasLinuxApps ? "\(macDetail) · Linux candidates checked per machine" : macDetail
         }
         return model.codexDesktopAppReleaseCheckFailed
-            ? "Latest Codex Mac app release is temporarily unavailable"
-            : "Latest release has not been checked yet"
+            ? "The macOS appcast is temporarily unavailable · Linux candidates are checked per machine"
+            : "The macOS release has not been checked yet"
     }
 
     private var desktopAppVersionDetail: String {
@@ -1972,7 +1988,7 @@ private struct CodexView: View {
         if installed.count == model.codexDesktopAppHosts.count,
            uniqueVersions.count == 1,
            let version = installed.first?.version {
-            return "Version \(version) on \(installed.count) Mac\(installed.count == 1 ? "" : "s")"
+            return "Version \(version) on \(installed.count) machine\(installed.count == 1 ? "" : "s")"
         }
         return installed.map { "\($0.name): \($0.version)" }.joined(separator: " · ")
     }
@@ -2004,6 +2020,17 @@ private struct CodexDesktopAppMachineRow: View {
                     Text(host.id)
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(.tertiary)
+                    Text(platformLabel)
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(Color.primary.opacity(0.07), in: Capsule())
+                    if let providerLabel {
+                        Text(providerLabel)
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(.tertiary)
+                    }
                 }
                 Text(versionDetail)
                     .font(.caption)
@@ -2051,8 +2078,8 @@ private struct CodexDesktopAppMachineRow: View {
     }
 
     private var checkedDetail: String? {
-        guard let checkedAt = snapshot.checkedAt else { return nil }
-        return "Checked \(checkedAt.formatted(date: .abbreviated, time: .shortened))"
+        guard let checkedAt = snapshot.codexDesktopAppReleaseCheckedAt else { return nil }
+        return "Update source checked \(checkedAt.formatted(date: .abbreviated, time: .shortened))"
     }
 
     private var versionDetail: String {
@@ -2062,13 +2089,35 @@ private struct CodexDesktopAppMachineRow: View {
         case .unreachable: return "Could not connect to read the app version"
         case .online:
             guard let version = snapshot.codexDesktopAppVersion else {
-                return "Codex desktop app is not installed"
+                return "ChatGPT desktop app is not installed"
             }
             let build = snapshot.codexDesktopAppBuild.map { " · build \($0)" } ?? ""
-            if releaseState == .updateAvailable, let latestRelease {
-                return "Installed \(version)\(build) · latest \(latestRelease.version) (build \(latestRelease.build))"
+            if releaseState == .updateAvailable {
+                if host.codexDesktopAppPlatform == .linux,
+                   let candidate = snapshot.codexDesktopAppAvailableVersion {
+                    return "Installed \(version)\(build) · available \(candidate)"
+                }
+                if let latestRelease {
+                    return "Installed \(version)\(build) · latest \(latestRelease.version) (build \(latestRelease.build))"
+                }
             }
             return "Installed \(version)\(build)"
+        }
+    }
+
+    private var platformLabel: String {
+        switch host.codexDesktopAppPlatform {
+        case .macOS: "macOS"
+        case .linux: "Linux"
+        case nil: "Desktop"
+        }
+    }
+
+    private var providerLabel: String? {
+        switch snapshot.codexDesktopAppUpdateProvider {
+        case .macOSAppcast: "Signed appcast"
+        case .linuxAPT: "OpenAI APT"
+        case nil: snapshot.state == .online ? "Provider unverified" : nil
         }
     }
 
@@ -3767,7 +3816,7 @@ private struct FleetSettingsView: View {
                     }
                 }
 
-                Text("Enable command authority on one observer only. Android sends allowlisted Codex CLI, Codex Mac app, or Linux OS requests; Fleetlight keeps all SSH and sudo credentials on this Mac and runs selected machines sequentially.")
+                Text("Enable command authority on one observer only. Android sends allowlisted Codex CLI, ChatGPT desktop app, or Linux OS requests; Fleetlight keeps all SSH and sudo credentials on this Mac and runs selected machines sequentially.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -3876,6 +3925,7 @@ private struct HostRow: View {
     let performanceWarnings: [PerformanceWarning]
     let routeTests: [RouteProbeResult]
     let isRefreshing: Bool
+    let isRefreshDisabled: Bool
     let isPinned: Bool
     let codexUpdate: HostCodexUpdateProgress?
     let latestCodexVersion: String?
@@ -3959,7 +4009,7 @@ private struct HostRow: View {
 
                 Menu {
                     Button("Refresh This Machine", action: onRefresh)
-                        .disabled(isRefreshing)
+                        .disabled(isRefreshDisabled)
                     Button("Update Codex", action: onUpdateCodex)
                         .disabled(isCodexUpdateBusy || isRefreshing || snapshot.state != .online)
                     if !host.isLocal {

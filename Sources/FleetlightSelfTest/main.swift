@@ -12,6 +12,31 @@ private final class Harness {
         }
         count += 1
     }
+
+    func requireValidShell(_ script: String, _ message: String) {
+        let process = Process()
+        let input = Pipe()
+        let errors = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-n"]
+        process.standardInput = input
+        process.standardError = errors
+        do {
+            try process.run()
+            input.fileHandleForWriting.write(Data(script.utf8))
+            input.fileHandleForWriting.closeFile()
+            process.waitUntilExit()
+        } catch {
+            fputs("FAIL: \(message) (\(error))\n", stderr)
+            exit(1)
+        }
+        guard process.terminationStatus == 0 else {
+            let detail = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            fputs("FAIL: \(message) (\(detail))\n", stderr)
+            exit(1)
+        }
+        count += 1
+    }
 }
 
 struct LegacyObserverStatusSnapshot: Decodable {
@@ -93,6 +118,10 @@ let verified = CommandResult(
     CODEX=codex-cli 0.144.2
     CODEX_APP_VERSION=26.707.62119
     CODEX_APP_BUILD=5211
+    CODEX_APP_PLATFORM=linux
+    CODEX_APP_PROVIDER=linux-apt
+    CODEX_APP_AVAILABLE_VERSION=26.803.81509
+    CODEX_APP_UPDATE_AVAILABLE=1
     DISK=42%
     LOAD=0.73
     MEM=38
@@ -117,6 +146,10 @@ test.require(verifiedSnapshot.operatingSystem == "Linux", "OS should be parsed")
 test.require(verifiedSnapshot.codexVersion == "0.144.2", "newest Codex CLI version should win when duplicate installs exist")
 test.require(verifiedSnapshot.codexDesktopAppVersion == "26.707.62119", "Codex desktop app version should be parsed separately from the CLI")
 test.require(verifiedSnapshot.codexDesktopAppBuild == "5211", "Codex desktop app build should be retained")
+test.require(verifiedSnapshot.codexDesktopAppPlatform == .linux, "desktop app probes should retain the host platform")
+test.require(verifiedSnapshot.codexDesktopAppUpdateProvider == .linuxAPT, "desktop app probes should retain the verified update provider")
+test.require(verifiedSnapshot.codexDesktopAppAvailableVersion == "26.803.81509", "Linux desktop app probes should retain the scoped APT candidate")
+test.require(verifiedSnapshot.codexDesktopAppUpdateAvailable == true, "Linux desktop app probes should retain dpkg's ordering result")
 test.require(verifiedSnapshot.diskPercent == 42, "disk percentage should be parsed")
 test.require(verifiedSnapshot.memoryPercent == 38, "memory percentage should be parsed")
 test.require(verifiedSnapshot.loadAverage == 0.73, "load average should be parsed")
@@ -203,6 +236,60 @@ let missingAppHost = FleetHost(
     systemImage: "desktopcomputer",
     supportsCodexDesktopApp: true
 )
+let linuxAppHost = FleetHost(
+    id: "example-linux",
+    displayName: "Example Linux",
+    systemImage: "desktopcomputer",
+    supportsCodexDesktopApp: true,
+    supportsLinuxUpdates: true
+)
+test.require(linuxAppHost.codexDesktopAppPlatform == .linux, "Linux desktop app hosts should infer their platform without breaking existing configuration files")
+test.require(linuxAppHost.codexDesktopAppUpdateProvider == .linuxAPT, "Linux desktop app hosts should use the OpenAI APT provider")
+test.require(appHost.codexDesktopAppPlatform == .macOS && appHost.codexDesktopAppUpdateProvider == .macOSAppcast, "existing desktop app hosts should retain the signed macOS provider")
+let expectedLinuxAppKey = CodexDesktopAppLinuxSigningKeyPolicy.expectedPrimaryFingerprint
+test.require(
+    CodexDesktopAppLinuxSigningKeyPolicy.hasExactPrimaryFingerprintSet([expectedLinuxAppKey]),
+    "the exact OpenAI Linux repository primary key should be accepted"
+)
+test.require(
+    !CodexDesktopAppLinuxSigningKeyPolicy.hasExactPrimaryFingerprintSet([expectedLinuxAppKey, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"]),
+    "the expected key plus an extra primary key must be rejected"
+)
+let officialLinuxAppSource = """
+### THIS FILE IS AUTOMATICALLY CONFIGURED ###
+# Benign comments and the official display-name extension are allowed.
+X-Repolib-Name: ChatGPT
+Types: deb
+URIs: https://persistent.oaistatic.com/codex-app-prod/linux/deb
+Suites: stable
+Components: main
+Architectures: amd64
+Signed-By: /usr/share/keyrings/chatgpt-archive-keyring.gpg
+"""
+test.require(CodexDesktopAppLinuxSourcePolicy.validatesDeb822Schema(officialLinuxAppSource), "the official single-stanza ChatGPT source should pass its strict Deb822 allowlist")
+for unsafeField in [
+    "Trusted: yes",
+    "Allow-Insecure: yes",
+    "Allow-Weak: yes",
+    "Allow-Downgrade-To-Insecure: yes",
+    "Enabled: no",
+] {
+    test.require(
+        !CodexDesktopAppLinuxSourcePolicy.validatesDeb822Schema(officialLinuxAppSource + "\n" + unsafeField),
+        "the ChatGPT source must reject the security-affecting field \(unsafeField)"
+    )
+}
+test.require(!CodexDesktopAppLinuxSourcePolicy.validatesDeb822Schema(officialLinuxAppSource + "\n\n" + officialLinuxAppSource), "the ChatGPT source must contain exactly one Deb822 stanza")
+test.require(!CodexDesktopAppLinuxSourcePolicy.validatesDeb822Schema(officialLinuxAppSource + "\n Signed-By: /tmp/other.gpg"), "Deb822 continuation lines must not bypass the canonical field allowlist")
+test.require(!CodexDesktopAppLinuxSourcePolicy.validatesDeb822Schema(officialLinuxAppSource + "\nTypes: deb"), "duplicate canonical Deb822 fields must be rejected")
+test.require(CodexDesktopAppLinuxFileTrustPolicy.isSecure(ownerUID: 0, mode: 0o644, isRegularFile: true, isSymbolicLink: false), "root-owned non-writable regular provider files should be trusted")
+test.require(!CodexDesktopAppLinuxFileTrustPolicy.isSecure(ownerUID: 501, mode: 0o644, isRegularFile: true, isSymbolicLink: false), "non-root-owned provider files must be rejected")
+test.require(!CodexDesktopAppLinuxFileTrustPolicy.isSecure(ownerUID: 0, mode: 0o664, isRegularFile: true, isSymbolicLink: false), "group-writable provider files must be rejected")
+test.require(!CodexDesktopAppLinuxFileTrustPolicy.isSecure(ownerUID: 0, mode: 0o644, isRegularFile: true, isSymbolicLink: true), "symlinked provider files must be rejected")
+let officialLinuxAppMetadata = #"{"codexAppBrand":"chatgpt","codexBuildFlavor":"prod","version":"26.803.81509"}"#
+test.require(CodexDesktopAppLinuxInstallationPolicy.validatesOfficialMetadata(officialLinuxAppMetadata, installedVersion: "26.803.81509"), "matching official prod metadata should verify")
+test.require(!CodexDesktopAppLinuxInstallationPolicy.validatesOfficialMetadata(officialLinuxAppMetadata, installedVersion: "26.900.10000"), "metadata from a different installed version must fail verification")
+test.require(!CodexDesktopAppLinuxInstallationPolicy.validatesOfficialMetadata(#"{"codexAppBrand":"chatgpt","codexBuildFlavor":"dev","version":"26.803.81509"}"#, installedVersion: "26.803.81509"), "non-production desktop metadata must fail verification")
 let appCheckedAt = Date(timeIntervalSince1970: 1_782_900_000)
 let appSnapshot = HostSnapshot(
     state: .online,
@@ -229,8 +316,22 @@ let appReport = CodexDesktopAppReportBuilder.build(
     generatedAt: appCheckedAt
 )
 test.require(appReport.contains("Configured 3 · Installed 1 · Offline 1 · Missing 1"), "Mac app report should summarize fleet state")
+test.require(appReport.contains("Fleetlight ChatGPT desktop app report"), "desktop app reports should use the cross-platform product name")
 test.require(appReport.contains("Example Mac: Installed 26.707.62119 (build 5211)"), "Mac app report should include the signed version and build")
 test.require(appReport.contains("checked"), "Mac app report should include the last check time")
+test.require(appReport.contains("release not yet checked"), "desktop reports must not substitute the host-health timestamp for release freshness")
+var releaseTimedAppSnapshot = appSnapshot
+let appReleaseCheckedAt = appCheckedAt.addingTimeInterval(1_234)
+releaseTimedAppSnapshot.codexDesktopAppReleaseCheckedAt = appReleaseCheckedAt
+let releaseTimedAppReport = CodexDesktopAppReportBuilder.build(
+    hosts: [appHost],
+    snapshots: [appHost.id: releaseTimedAppSnapshot],
+    generatedAt: appReleaseCheckedAt
+)
+test.require(
+    releaseTimedAppReport.contains("release checked \(appReleaseCheckedAt.formatted(date: .abbreviated, time: .standard))"),
+    "desktop reports should use the dedicated desktop release-check timestamp"
+)
 
 let appcastXML = """
 <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
@@ -257,13 +358,94 @@ currentAppSnapshot.codexDesktopAppBuild = "5220"
 test.require(CodexDesktopAppReleaseChecker.state(snapshot: currentAppSnapshot, latestRelease: latestAppRelease) == .current, "matching signed app builds should be current")
 test.require(CodexDesktopAppReleaseChecker.state(snapshot: HostSnapshot(state: .unreachable), latestRelease: latestAppRelease) == .offline, "unreachable Mac app hosts should remain offline")
 test.require(CodexDesktopAppReleaseChecker.state(snapshot: HostSnapshot(state: .online), latestRelease: latestAppRelease) == .missing, "online hosts without the app should be missing")
+let linuxUpdateSnapshot = HostSnapshot(
+    state: .online,
+    codexDesktopAppVersion: "26.803.81509",
+    codexDesktopAppPlatform: .linux,
+    codexDesktopAppUpdateProvider: .linuxAPT,
+    codexDesktopAppAvailableVersion: "26.900.10000",
+    codexDesktopAppUpdateAvailable: true,
+    codexDesktopAppReleaseCheckedAt: appCheckedAt
+)
+test.require(
+    CodexDesktopAppReleaseChecker.state(host: linuxAppHost, snapshot: linuxUpdateSnapshot, latestRelease: latestAppRelease) == .updateAvailable,
+    "Linux desktop app release state should trust dpkg's provider-specific comparison"
+)
+var linuxCachedOnlySnapshot = linuxUpdateSnapshot
+linuxCachedOnlySnapshot.codexDesktopAppReleaseCheckedAt = nil
+test.require(
+    CodexDesktopAppReleaseChecker.state(host: linuxAppHost, snapshot: linuxCachedOnlySnapshot, latestRelease: latestAppRelease) == .unavailable,
+    "cached APT metadata must remain check-required until a dedicated desktop release check succeeds"
+)
+var failedLinuxReleaseSnapshot = linuxUpdateSnapshot
+failedLinuxReleaseSnapshot.codexDesktopAppUpdateProvider = nil
+failedLinuxReleaseSnapshot.codexDesktopAppAvailableVersion = nil
+failedLinuxReleaseSnapshot.codexDesktopAppUpdateAvailable = nil
+let mergedFailedLinuxSnapshot = CodexDesktopAppSnapshotMerger.preservingReleaseCheck(
+    probed: linuxUpdateSnapshot,
+    previous: failedLinuxReleaseSnapshot
+)
+test.require(
+    mergedFailedLinuxSnapshot.codexDesktopAppReleaseCheckedAt == appCheckedAt
+        && mergedFailedLinuxSnapshot.codexDesktopAppUpdateProvider == nil
+        && mergedFailedLinuxSnapshot.codexDesktopAppAvailableVersion == nil
+        && mergedFailedLinuxSnapshot.codexDesktopAppUpdateAvailable == nil,
+    "routine probes must not erase an authoritative Linux desktop release-check failure"
+)
+var unverifiedLinuxProbeSnapshot = linuxUpdateSnapshot
+unverifiedLinuxProbeSnapshot.codexDesktopAppUpdateProvider = nil
+let mergedUnverifiedLinuxSnapshot = CodexDesktopAppSnapshotMerger.preservingReleaseCheck(
+    probed: unverifiedLinuxProbeSnapshot,
+    previous: linuxUpdateSnapshot
+)
+test.require(
+    mergedUnverifiedLinuxSnapshot.codexDesktopAppUpdateProvider == nil
+        && mergedUnverifiedLinuxSnapshot.codexDesktopAppAvailableVersion == nil
+        && mergedUnverifiedLinuxSnapshot.codexDesktopAppUpdateAvailable == nil,
+    "a routine probe that no longer verifies the Linux provider must invalidate a previous success"
+)
+var changedLinuxInstallSnapshot = linuxUpdateSnapshot
+changedLinuxInstallSnapshot.codexDesktopAppVersion = "26.900.10000"
+let mergedChangedLinuxSnapshot = CodexDesktopAppSnapshotMerger.preservingReleaseCheck(
+    probed: changedLinuxInstallSnapshot,
+    previous: failedLinuxReleaseSnapshot
+)
+test.require(
+    mergedChangedLinuxSnapshot.codexDesktopAppReleaseCheckedAt == nil
+        && mergedChangedLinuxSnapshot.codexDesktopAppAvailableVersion == nil
+        && mergedChangedLinuxSnapshot.codexDesktopAppUpdateAvailable == nil,
+    "an installed desktop app version change should invalidate the previous release-check result"
+)
+var linuxCurrentSnapshot = linuxUpdateSnapshot
+linuxCurrentSnapshot.codexDesktopAppUpdateAvailable = false
+test.require(
+    CodexDesktopAppReleaseChecker.state(host: linuxAppHost, snapshot: linuxCurrentSnapshot, latestRelease: latestAppRelease) == .current,
+    "Linux desktop apps marked current by dpkg must not be compared with the macOS appcast"
+)
+var linuxUnverifiedOrderingSnapshot = linuxUpdateSnapshot
+linuxUnverifiedOrderingSnapshot.codexDesktopAppUpdateAvailable = nil
+test.require(
+    CodexDesktopAppReleaseChecker.state(host: linuxAppHost, snapshot: linuxUnverifiedOrderingSnapshot, latestRelease: latestAppRelease) == .unavailable,
+    "Fleetlight should not replace dpkg ordering with a lexical Linux version comparison"
+)
+let mixedReleaseSummary = CodexDesktopAppReleaseChecker.summarize(
+    hosts: [appHost, linuxAppHost],
+    snapshots: [appHost.id: appSnapshot, linuxAppHost.id: linuxUpdateSnapshot],
+    latestRelease: latestAppRelease
+)
+test.require(
+    mixedReleaseSummary.updateAvailableCount == 2
+        && mixedReleaseSummary.macOSUpdateAvailableCount == 1
+        && mixedReleaseSummary.linuxUpdateAvailableCount == 1,
+    "desktop release summaries should separate macOS appcast and Linux APT updates"
+)
 let releaseReport = CodexDesktopAppReportBuilder.build(
     hosts: [appHost],
     snapshots: [appHost.id: appSnapshot],
     latestRelease: latestAppRelease,
     generatedAt: appCheckedAt
 )
-test.require(releaseReport.contains("Latest 26.708.10000 (build 5220)"), "Mac app reports should name the official latest release")
+test.require(releaseReport.contains("macOS latest 26.708.10000 (build 5220)"), "Mac app reports should name the official latest release without applying it to Linux")
 test.require(releaseReport.contains("update available"), "Mac app reports should mark outdated builds")
 
 let freshnessNow = Date(timeIntervalSince1970: 10_000)
@@ -288,14 +470,32 @@ let desktopUpdateAlert = CodexUpdateAlertPlanner.desktopAppAlert(
     lastNotifiedBuild: nil
 )
 test.require(desktopUpdateAlert?.releaseKey == "5220", "Mac app update alerts should deduplicate by signed build")
+test.require(desktopUpdateAlert?.title == "ChatGPT macOS app update available", "macOS alerts should use the current ChatGPT product name")
 test.require(desktopUpdateAlert?.body.contains("1 Mac") == true, "Mac app update alerts should name the affected Mac count")
 test.require(CodexUpdateAlertPlanner.desktopAppAlert(latestRelease: latestAppRelease, updateCount: 1, lastNotifiedBuild: "5220") == nil, "Mac app update alerts should not repeat for the same build")
+let linuxDesktopUpdateAlert = CodexUpdateAlertPlanner.linuxDesktopAppAlert(
+    candidateVersionsByHost: ["second": "26.900.10000", "first": "26.900.10000"],
+    lastNotifiedReleaseKey: nil
+)
+let reorderedLinuxDesktopUpdateAlert = CodexUpdateAlertPlanner.linuxDesktopAppAlert(
+    candidateVersionsByHost: ["first": "26.900.10000", "second": "26.900.10000"],
+    lastNotifiedReleaseKey: nil
+)
+test.require(linuxDesktopUpdateAlert?.releaseKey == reorderedLinuxDesktopUpdateAlert?.releaseKey, "Linux desktop alerts should have deterministic host/version release keys")
+test.require(linuxDesktopUpdateAlert?.body.contains("2 Linux machines") == true, "Linux desktop alerts should identify only Linux targets")
+test.require(
+    CodexUpdateAlertPlanner.linuxDesktopAppAlert(
+        candidateVersionsByHost: ["first": "26.900.10000", "second": "26.900.10000"],
+        lastNotifiedReleaseKey: linuxDesktopUpdateAlert?.releaseKey
+    ) == nil,
+    "Linux desktop alerts should not repeat for the same host candidate set"
+)
 
 let updateCenterSummary = CodexUpdateCenterSummary(cliUpdateCount: 2, desktopAppUpdateCount: 1)
 test.require(updateCenterSummary.totalUpdateCount == 3, "the Update Center should combine CLI and Mac app actions")
-test.require(updateCenterSummary.detail == "2 CLI · 1 Mac app", "the Update Center should keep update types visible")
+test.require(updateCenterSummary.detail == "2 CLI · 1 desktop app", "the Update Center should keep update types visible")
 test.require(updateCenterSummary.confirmationTitle == "Run 3 Codex updates?", "combined updates should use a clear confirmation title")
-test.require(updateCenterSummary.confirmationDetail.contains("2 CLI updates, then 1 Mac app update"), "combined updates should explain their execution order")
+test.require(updateCenterSummary.confirmationDetail.contains("2 CLI updates, then 1 desktop app update"), "combined updates should explain their execution order")
 let emptyUpdateCenter = CodexUpdateCenterSummary(cliUpdateCount: -1, desktopAppUpdateCount: 0)
 test.require(emptyUpdateCenter.totalUpdateCount == 0 && emptyUpdateCenter.detail == "No updates available", "the Update Center should clamp invalid counts and explain an empty plan")
 test.require(CodexUpdateCenterSummary(cliUpdateCount: 1, desktopAppUpdateCount: 0).confirmationTitle == "Run 1 Codex update?", "single combined actions should use singular wording")
@@ -304,6 +504,14 @@ let command = RemoteCommandBuilder.build(services: [.tailscale, .plex, .samba])
 test.require(command.hasPrefix("printf 'FLEETLIGHT_OK"), "remote command should emit the verification marker before metrics")
 test.require(command.contains("CODEX=%s"), "remote command should emit Codex CLI status")
 test.require(command.contains("CODEX_APP_VERSION=%s"), "remote command should emit the signed Codex desktop app version on macOS")
+test.require(command.contains("CODEX_APP_PLATFORM=linux") && command.contains("CODEX_APP_PROVIDER=linux-apt"), "remote commands should identify verified Linux desktop app providers")
+test.require(command.contains("dpkg --compare-versions"), "Linux desktop app probes should delegate Debian version ordering to dpkg")
+test.require(command.contains("3BFA0E4AE8B8CC16A2D9BA684A3B4A566C4660E4"), "routine probes should verify the official Linux repository key before claiming its provider")
+test.require(command.contains("$1 == \"pub\" { primary = 1") && command.contains("$1 == \"sub\" { primary = 0"), "routine probes should inspect every primary key while excluding subkey fingerprints")
+test.require(!command.contains("{print $10; exit}"), "routine probes must not trust only the keyring's first fingerprint")
+test.require(!command.contains("apt-get update"), "normal health probes must not block fleet publication on an APT metadata refresh")
+test.require(command.contains("codex_app_source_schema") && command.contains("allowed[\"x-repolib-name\"]") && command.contains("stanzas == 1"), "routine probes should enforce the single-stanza canonical Deb822 allowlist")
+test.require(command.contains("codex_app_secure_root_file") && command.contains("stat -c %u") && command.contains("0022"), "routine probes should trust only root-owned, non-symlink, non-writable provider files")
 test.require(command.contains("\"$HOME\"/.nvm/versions/node/*/bin/codex"), "remote command should inspect every NVM Codex install with a bounded shallow glob")
 test.require(command.contains("setopt NULL_GLOB"), "remote command should make an unmatched NVM glob safe under zsh")
 test.require(!command.contains("find \"$HOME/.nvm/versions/node\""), "routine probes should not recursively scan the NVM tree")
@@ -593,7 +801,7 @@ test.require(offlineCodexOutcome.detail == "Offline — SSH timed out", "offline
 let linuxCheckCommand = LinuxUpdateCheckCommandBuilder.build()
 test.require(linuxCheckCommand.hasPrefix("printf 'FLEETLIGHT_LINUX_UPDATE_CHECK"), "Linux checks should emit a verification marker")
 test.require(linuxCheckCommand.contains("refresh_metadata=1"), "manual Linux checks should refresh package metadata")
-test.require(linuxCheckCommand.contains("apt-get update"), "Linux checks should refresh apt metadata before reporting availability")
+test.require(linuxCheckCommand.contains("apt-get -o APT::Update::Error-Mode=any update"), "Linux checks should fail closed on every APT metadata download error")
 test.require(linuxCheckCommand.contains("dpkg --audit"), "apt checks should detect incomplete package configuration even when no upgrades remain")
 test.require(linuxCheckCommand.contains("STATUS:package-state-broken"), "broken apt package state should use a distinct structured status")
 test.require(linuxCheckCommand.contains("ERROR:Package configuration is incomplete"), "apt package health failures should emit a concise privacy-safe error")
@@ -611,6 +819,7 @@ test.require(normalizedRecoveredLinuxCheckCommand.contains("if [ \"$refresh_meta
 let linuxUpdateCommand = LinuxUpdateCommandBuilder.build()
 test.require(linuxUpdateCommand.hasPrefix("printf 'FLEETLIGHT_LINUX_UPDATE"), "Linux updates should emit a verification marker")
 test.require(linuxUpdateCommand.contains("full-upgrade"), "apt updates should preserve the trusted fleet full-upgrade behavior")
+test.require(linuxUpdateCommand.contains("APT::Update::Error-Mode=any"), "Linux updates should not continue from partially refreshed APT indexes")
 test.require(linuxUpdateCommand.contains("dnf -y upgrade --refresh"), "Linux updates should support dnf")
 test.require(linuxUpdateCommand.contains("pacman -Syu --noconfirm"), "Linux updates should support pacman")
 test.require(linuxUpdateCommand.contains("snap refresh"), "Linux updates should refresh Snap packages")
@@ -1193,8 +1402,145 @@ let unauthorizedLinuxRestart = CommandResult(
 test.require(LinuxRestartParser.outcome(from: unauthorizedLinuxRestart).detail == "Passwordless sudo is required", "Linux restart failures should explain missing privileges")
 
 
+let desktopReleaseCheckCommand = CodexDesktopAppReleaseCheckCommandBuilder.build()
+test.requireValidShell(desktopReleaseCheckCommand, "desktop app release check command should be valid POSIX shell")
+test.require(desktopReleaseCheckCommand.hasPrefix("printf 'FLEETLIGHT_CODEX_APP_RELEASE_CHECK"), "desktop app release checks should emit a verification marker")
+test.require(desktopReleaseCheckCommand.contains(CodexDesktopAppReleaseCheckCommandBuilder.linuxRepositoryURL), "Linux desktop checks should use only the official OpenAI repository")
+test.require(desktopReleaseCheckCommand.contains(CodexDesktopAppReleaseCheckCommandBuilder.linuxRepositoryKeyFingerprint), "Linux desktop checks should pin the official repository signing key")
+test.require(desktopReleaseCheckCommand.contains("Dir::Etc::sourcelist=\"$source_file\""), "Linux desktop checks should scope APT metadata refreshes to the ChatGPT source")
+test.require(desktopReleaseCheckCommand.contains("dpkg --compare-versions"), "Linux desktop checks should use dpkg's Debian version ordering")
+test.require(!desktopReleaseCheckCommand.contains("full-upgrade"), "desktop app checks should never run a general Linux system update")
+test.require(desktopReleaseCheckCommand.contains("VERIFY:delegated"), "macOS release checks should remain delegated to the signed appcast")
+test.require(desktopReleaseCheckCommand.contains("METADATA:refreshed") && desktopReleaseCheckCommand.contains("APT::Update::Error-Mode=any"), "standalone desktop release checks should fail closed on any scoped metadata download error")
+test.require(desktopReleaseCheckCommand.contains("$1 == \"pub\" { primary = 1") && desktopReleaseCheckCommand.contains("$1 == \"sub\" { primary = 0"), "desktop release checks should validate the complete primary-key set without treating subkeys as extra primary keys")
+test.require(desktopReleaseCheckCommand.contains("source_schema") && desktopReleaseCheckCommand.contains("allowed[\"x-repolib-name\"]") && desktopReleaseCheckCommand.contains("stanzas == 1"), "desktop release checks should reject extra Deb822 stanzas and non-allowlisted fields")
+test.require(desktopReleaseCheckCommand.contains("secure_root_file") && desktopReleaseCheckCommand.contains("[ ! -L \"$secure_path\" ]"), "desktop release checks should reject symlinked or insecure source and keyring files")
+test.require(desktopReleaseCheckCommand.contains("CHECK:installation-invalid") && desktopReleaseCheckCommand.contains("dpkg -V \"$package\""), "desktop release checks should fail closed on broken executable, prod metadata, version, or package integrity")
+test.require(
+    desktopReleaseCheckCommand.range(of: "printf 'PROVIDER:linux-apt")!.lowerBound
+        > desktopReleaseCheckCommand.range(of: "[ \"$primary_fingerprints\" != \"$expected_fingerprint\" ]")!.lowerBound,
+    "Linux release checks must not claim the APT provider before source and key verification"
+)
+let cachedDesktopReleaseCheckCommand = CodexDesktopAppReleaseCheckCommandBuilder.build(refreshMetadata: false)
+test.requireValidShell(cachedDesktopReleaseCheckCommand, "cache-reusing desktop app release checks should be valid POSIX shell")
+test.require(cachedDesktopReleaseCheckCommand.contains("METADATA:reused"), "Check All should be able to declare reuse of the freshly populated system APT cache")
+test.require(!cachedDesktopReleaseCheckCommand.contains("apt-get") && !cachedDesktopReleaseCheckCommand.contains("sudo -n"), "cache-reusing desktop checks must not perform a second APT refresh or require another privileged round trip")
+test.require(cachedDesktopReleaseCheckCommand.contains("apt-cache") && cachedDesktopReleaseCheckCommand.contains("dpkg --compare-versions"), "cache-reusing desktop checks should still query and compare the exact ChatGPT candidate")
+
+let availableLinuxDesktopRelease = CommandResult(
+    exitCode: 0,
+    stdout: "FLEETLIGHT_CODEX_APP_RELEASE_CHECK\nPLATFORM:linux\nPROVIDER:linux-apt\nINSTALLED_VERSION:26.803.81509\nAVAILABLE_VERSION:26.900.10000\nUPDATE_AVAILABLE:1\nCHECK:update-available\nVERIFY:ok\n",
+    stderr: "",
+    elapsedMilliseconds: 900,
+    timedOut: false
+)
+let desktopReleaseCheckedAt = Date(timeIntervalSince1970: 1_784_000_321)
+let availableLinuxDesktopReleaseOutcome = CodexDesktopAppReleaseCheckParser.outcome(
+    from: availableLinuxDesktopRelease,
+    checkedAt: desktopReleaseCheckedAt
+)
+test.require(
+    availableLinuxDesktopReleaseOutcome.status == .updateAvailable
+        && availableLinuxDesktopReleaseOutcome.platform == .linux
+        && availableLinuxDesktopReleaseOutcome.provider == .linuxAPT
+        && availableLinuxDesktopReleaseOutcome.availableVersion == "26.900.10000"
+        && availableLinuxDesktopReleaseOutcome.checkedAt == desktopReleaseCheckedAt,
+    "verified Linux APT candidates should be exposed as desktop app updates"
+)
+
+let currentLinuxDesktopRelease = CommandResult(
+    exitCode: 0,
+    stdout: "FLEETLIGHT_CODEX_APP_RELEASE_CHECK\nPLATFORM:linux\nPROVIDER:linux-apt\nINSTALLED_VERSION:2:26.900-1\nAVAILABLE_VERSION:2:26.900-1\nUPDATE_AVAILABLE:0\nCHECK:current\nVERIFY:ok\n",
+    stderr: "",
+    elapsedMilliseconds: 900,
+    timedOut: false
+)
+test.require(
+    CodexDesktopAppReleaseCheckParser.outcome(from: currentLinuxDesktopRelease).status == .current,
+    "Linux release parsing should accept dpkg's result for Debian epoch and revision versions"
+)
+
+let invalidLinuxDesktopSource = CommandResult(
+    exitCode: 3,
+    stdout: "FLEETLIGHT_CODEX_APP_RELEASE_CHECK\nPLATFORM:linux\nPROVIDER:linux-apt\nINSTALLED_VERSION:26.803.81509\nCHECK:source-invalid\nVERIFY:failed\n",
+    stderr: "",
+    elapsedMilliseconds: 50,
+    timedOut: false
+)
+let invalidLinuxDesktopSourceOutcome = CodexDesktopAppReleaseCheckParser.outcome(from: invalidLinuxDesktopSource)
+test.require(
+    invalidLinuxDesktopSourceOutcome.detail.contains("official provider")
+        && invalidLinuxDesktopSourceOutcome.provider == nil,
+    "mismatched Linux sources should be visible and must not claim the APT provider"
+)
+let invalidLinuxDesktopInstallation = CommandResult(
+    exitCode: 3,
+    stdout: "FLEETLIGHT_CODEX_APP_RELEASE_CHECK\nPLATFORM:linux\nINSTALLED_VERSION:26.803.81509\nCHECK:installation-invalid\nVERIFY:failed\n",
+    stderr: "",
+    elapsedMilliseconds: 50,
+    timedOut: false
+)
+let invalidLinuxDesktopInstallationOutcome = CodexDesktopAppReleaseCheckParser.outcome(from: invalidLinuxDesktopInstallation)
+test.require(
+    invalidLinuxDesktopInstallationOutcome.status == .failed
+        && invalidLinuxDesktopInstallationOutcome.provider == nil
+        && invalidLinuxDesktopInstallationOutcome.detail.contains("package-integrity"),
+    "a broken installed ChatGPT package must never be reported current by its version alone"
+)
+let missingLinuxDesktopSource = CommandResult(
+    exitCode: 3,
+    stdout: "FLEETLIGHT_CODEX_APP_RELEASE_CHECK\nPLATFORM:linux\nPROVIDER:linux-apt\nINSTALLED_VERSION:26.803.81509\nCHECK:source-missing\nVERIFY:failed\n",
+    stderr: "",
+    elapsedMilliseconds: 50,
+    timedOut: false
+)
+test.require(
+    CodexDesktopAppReleaseCheckParser.outcome(from: missingLinuxDesktopSource).provider == nil,
+    "missing Linux source evidence must clear any untrusted provider marker"
+)
+let missingLinuxDesktopApp = CommandResult(
+    exitCode: 0,
+    stdout: "FLEETLIGHT_CODEX_APP_RELEASE_CHECK\nPLATFORM:linux\nPROVIDER:linux-apt\nCHECK:missing\nVERIFY:ok\n",
+    stderr: "",
+    elapsedMilliseconds: 50,
+    timedOut: false
+)
+test.require(CodexDesktopAppReleaseCheckParser.outcome(from: missingLinuxDesktopApp).status == .missing, "missing Linux desktop apps should remain distinct from failed checks")
+let unverifiedDesktopRelease = CommandResult(exitCode: 0, stdout: "CHECK:current\nVERIFY:ok\n", stderr: "", elapsedMilliseconds: 10, timedOut: false)
+test.require(CodexDesktopAppReleaseCheckParser.outcome(from: unverifiedDesktopRelease).status == .failed, "desktop app release checks should require their verification marker")
+for checkStatus in ["missing", "update-available", "current"] {
+    let partialFailedRelease = CommandResult(
+        exitCode: 3,
+        stdout: "FLEETLIGHT_CODEX_APP_RELEASE_CHECK\nPLATFORM:linux\nCHECK:\(checkStatus)\nVERIFY:ok\n",
+        stderr: "local execution failed after partial output",
+        elapsedMilliseconds: 10,
+        timedOut: false
+    )
+    test.require(
+        CodexDesktopAppReleaseCheckParser.outcome(from: partialFailedRelease).status == .failed,
+        "nonzero desktop release checks must not accept partial \(checkStatus) success markers"
+    )
+}
+
 let codexDesktopAppCommand = CodexDesktopAppUpdateCommandBuilder.build()
+test.requireValidShell(codexDesktopAppCommand, "cross-platform desktop app update command should be valid POSIX shell")
 test.require(codexDesktopAppCommand.hasPrefix("printf 'FLEETLIGHT_CODEX_APP_UPDATE"), "Codex app updater should emit a verification marker")
+test.require(codexDesktopAppCommand.contains("if [ \"$platform\" = Linux ]"), "desktop app updates should dispatch to a Linux provider at runtime")
+test.require(codexDesktopAppCommand.contains("Dir::Etc::sourcelist=\"$source_file\""), "Linux app updates should scope both refresh and installation to the official source")
+test.require(codexDesktopAppCommand.contains("$1 == \"pub\" { primary = 1") && codexDesktopAppCommand.contains("$1 == \"sub\" { primary = 0"), "Linux app updates should reject keyrings with extra primary keys while allowing expected subkeys")
+test.require(codexDesktopAppCommand.contains("source_schema") && codexDesktopAppCommand.contains("stanzas == 1"), "Linux app updates should enforce the same strict single-stanza Deb822 schema")
+test.require(codexDesktopAppCommand.contains("APT::Update::Error-Mode=any"), "Linux app updates should not install from a partially refreshed ChatGPT index")
+test.require(codexDesktopAppCommand.contains("secure_root_file") && codexDesktopAppCommand.contains("stat -c %a"), "Linux app updates should reject insecure source and keyring ownership or permissions before sudo APT operations")
+test.require(
+    codexDesktopAppCommand.range(of: "if ! verify_chatgpt_installation \"$before_version\"")!.lowerBound
+        < codexDesktopAppCommand.range(of: "UPDATE:current")!.lowerBound,
+    "the updater's current fast path must run full installation integrity verification before reporting success"
+)
+test.require(codexDesktopAppCommand.contains("install \"$package=$target_version\""), "Linux app updates should request the exact verified ChatGPT candidate")
+test.require(codexDesktopAppCommand.contains("--only-upgrade") && codexDesktopAppCommand.contains("dpkg -V \"$package\""), "Linux app updates should update only an existing package and verify it afterward")
+test.require(codexDesktopAppCommand.contains("systemd-run --user --collect --no-block"), "a previously running Linux app should relaunch through its active user manager")
+test.require(codexDesktopAppCommand.contains("pgrep -f '^/usr/lib/chatgpt/ChatGPT$'"), "Linux relaunch should target only the ChatGPT main process")
+test.require(!codexDesktopAppCommand.contains("pkill -TERM -x codex"), "desktop app updates must not terminate independent Codex CLI processes")
 test.require(codexDesktopAppCommand.contains("com.openai.codex"), "Codex app updater should verify the OpenAI bundle identifier")
 test.require(codexDesktopAppCommand.contains("persistent.oaistatic.com/codex-app-prod/appcast.xml"), "Codex app updater should use the official update feed")
 test.require(codexDesktopAppCommand.contains("TeamIdentifier") && codexDesktopAppCommand.contains("2DC432GLL2"), "Codex app updater should verify OpenAI's signing team")
@@ -1218,6 +1564,22 @@ let currentCodexDesktopOutcome = CodexDesktopAppUpdateParser.outcome(from: curre
 test.require(currentCodexDesktopOutcome.status == .current, "an up-to-date Codex app should be a successful current result")
 test.require(currentCodexDesktopOutcome.activeBuild == "5211", "current Codex app results should retain the verified build")
 
+let currentLinuxDesktopApp = CommandResult(
+    exitCode: 0,
+    stdout: "FLEETLIGHT_CODEX_APP_UPDATE\nPLATFORM:linux\nPROVIDER:linux-apt\nBEFORE_VERSION:26.803.81509\nTARGET_VERSION:26.803.81509\nAVAILABLE_VERSION:26.803.81509\nAFTER_VERSION:26.803.81509\nRELAUNCH:not-needed\nUPDATE:current\nVERIFY:current\n",
+    stderr: "",
+    elapsedMilliseconds: 1_500,
+    timedOut: false
+)
+let currentLinuxDesktopOutcome = CodexDesktopAppUpdateParser.outcome(from: currentLinuxDesktopApp)
+test.require(
+    currentLinuxDesktopOutcome.status == .current
+        && currentLinuxDesktopOutcome.platform == .linux
+        && currentLinuxDesktopOutcome.provider == .linuxAPT
+        && currentLinuxDesktopOutcome.availableVersion == "26.803.81509",
+    "current Linux ChatGPT packages should retain their verified provider and candidate"
+)
+
 let updatedCodexDesktopApp = CommandResult(
     exitCode: 0,
     stdout: "FLEETLIGHT_CODEX_APP_UPDATE\nBEFORE_VERSION:26.707.62119\nBEFORE_BUILD:5211\nAFTER_VERSION:26.708.10000\nAFTER_BUILD:5220\nRELAUNCH:ok\nUPDATE:ok\nVERIFY:updated\n",
@@ -1229,6 +1591,34 @@ let updatedCodexDesktopOutcome = CodexDesktopAppUpdateParser.outcome(from: updat
 test.require(updatedCodexDesktopOutcome.status == .updated, "a changed signed app build should be reported as updated")
 test.require(updatedCodexDesktopOutcome.detail.contains("26.708.10000"), "updated Codex app results should name the installed version")
 
+let updatedLinuxDesktopApp = CommandResult(
+    exitCode: 0,
+    stdout: "FLEETLIGHT_CODEX_APP_UPDATE\nPLATFORM:linux\nPROVIDER:linux-apt\nBEFORE_VERSION:26.803.81509\nTARGET_VERSION:26.900.10000\nAVAILABLE_VERSION:26.900.10000\nAFTER_VERSION:26.900.10000\nRELAUNCH:ok\nUPDATE:ok\nVERIFY:updated\n",
+    stderr: "",
+    elapsedMilliseconds: 48_000,
+    timedOut: false
+)
+let updatedLinuxDesktopOutcome = CodexDesktopAppUpdateParser.outcome(from: updatedLinuxDesktopApp)
+test.require(
+    updatedLinuxDesktopOutcome.status == .updated
+        && updatedLinuxDesktopOutcome.activeVersion == "26.900.10000"
+        && updatedLinuxDesktopOutcome.provider == .linuxAPT,
+    "verified Linux package updates should retain their active version and provider"
+)
+for verification in ["current", "updated"] {
+    let partialFailedUpdate = CommandResult(
+        exitCode: 3,
+        stdout: "FLEETLIGHT_CODEX_APP_UPDATE\nPLATFORM:linux\nAFTER_VERSION:26.900.10000\nVERIFY:\(verification)\n",
+        stderr: "local execution failed after partial output",
+        elapsedMilliseconds: 10,
+        timedOut: false
+    )
+    test.require(
+        CodexDesktopAppUpdateParser.outcome(from: partialFailedUpdate).status == .failed,
+        "nonzero desktop updates must not accept partial \(verification) success markers"
+    )
+}
+
 let updatedWithoutRelaunch = CommandResult(
     exitCode: 0,
     stdout: "FLEETLIGHT_CODEX_APP_UPDATE\nBEFORE_VERSION:26.707.62119\nBEFORE_BUILD:5211\nAFTER_VERSION:26.708.10000\nAFTER_BUILD:5220\nRELAUNCH:failed\nUPDATE:ok\nVERIFY:updated\n",
@@ -1237,8 +1627,36 @@ let updatedWithoutRelaunch = CommandResult(
     timedOut: false
 )
 let updatedWithoutRelaunchOutcome = CodexDesktopAppUpdateParser.outcome(from: updatedWithoutRelaunch)
-test.require(updatedWithoutRelaunchOutcome.status == .updated, "a verified install should remain successful when only relaunch fails")
+test.require(updatedWithoutRelaunchOutcome.status == .failed, "an app that did not reopen should remain visible as an incomplete operation")
+test.require(updatedWithoutRelaunchOutcome.activeVersion == "26.708.10000", "relaunch failures should retain the successfully installed version")
 test.require(updatedWithoutRelaunchOutcome.detail.contains("did not reopen"), "a relaunch failure should be visible instead of silently reported as complete")
+
+let invalidLinuxUpdateSource = CommandResult(
+    exitCode: 3,
+    stdout: "FLEETLIGHT_CODEX_APP_UPDATE\nPLATFORM:linux\nPROVIDER:linux-apt\nBEFORE_VERSION:26.803.81509\nUPDATE:source-invalid\nVERIFY:failed\n",
+    stderr: "",
+    elapsedMilliseconds: 400,
+    timedOut: false
+)
+test.require(
+    CodexDesktopAppUpdateParser.outcome(from: invalidLinuxUpdateSource).detail.contains("official provider")
+        && CodexDesktopAppUpdateParser.outcome(from: invalidLinuxUpdateSource).provider == nil,
+    "Linux desktop updates should explain a source identity mismatch"
+)
+let invalidCurrentLinuxInstallation = CommandResult(
+    exitCode: 3,
+    stdout: "FLEETLIGHT_CODEX_APP_UPDATE\nPLATFORM:linux\nPROVIDER:linux-apt\nBEFORE_VERSION:26.803.81509\nAFTER_VERSION:26.803.81509\nUPDATE:installation-invalid\nVERIFY:failed\n",
+    stderr: "",
+    elapsedMilliseconds: 400,
+    timedOut: false
+)
+let invalidCurrentLinuxInstallationOutcome = CodexDesktopAppUpdateParser.outcome(from: invalidCurrentLinuxInstallation)
+test.require(
+    invalidCurrentLinuxInstallationOutcome.status == .failed
+        && invalidCurrentLinuxInstallationOutcome.activeVersion == "26.803.81509"
+        && invalidCurrentLinuxInstallationOutcome.detail.contains("current by version"),
+    "an updater no-op must expose failed integrity instead of falsely verifying the current version"
+)
 
 let invalidSignatureCodexDesktopApp = CommandResult(
     exitCode: 3,
@@ -1882,6 +2300,27 @@ test.require(!configuredServer.supportsCodexDesktopApp, "remote hosts should opt
 test.require(configuredServer.supportsLinuxUpdates, "configured Linux hosts should opt in to system updates")
 let configurationRoundTrip = try decoder.decode(FleetConfiguration.self, from: encoder.encode(publicConfiguration))
 test.require(configurationRoundTrip == publicConfiguration, "fleet configuration should round-trip through JSON")
+let configuredLinuxDesktop = FleetHost(
+    id: "linux-desktop",
+    displayName: "Linux Desktop",
+    systemImage: "desktopcomputer",
+    supportsCodexDesktopApp: true,
+    supportsLinuxUpdates: true
+)
+let configuredLinuxDesktopRoundTrip = try decoder.decode(FleetHost.self, from: encoder.encode(configuredLinuxDesktop))
+test.require(
+    configuredLinuxDesktopRoundTrip.codexDesktopAppPlatform == .linux
+        && configuredLinuxDesktopRoundTrip.codexDesktopAppUpdateProvider == .linuxAPT,
+    "public configuration should preserve an explicit Linux desktop app provider"
+)
+let legacyDesktopLinuxHost = try decoder.decode(
+    FleetHost.self,
+    from: Data(#"{"id":"legacy-desktop","displayName":"Legacy Desktop","codexDesktopApp":true,"linuxUpdates":true}"#.utf8)
+)
+test.require(
+    legacyDesktopLinuxHost.codexDesktopAppPlatform == .linux,
+    "existing public configurations should infer Linux desktop support without a new required key"
+)
 let legacyLinuxHost = try decoder.decode(
     FleetHost.self,
     from: Data(#"{"id":"legacy","displayName":"Legacy","systemImage":"server.rack"}"#.utf8)
@@ -2182,6 +2621,7 @@ test.require(activeState.hostDownHostIDs.isEmpty, "recovery should clear persist
 test.require(activeState.activeEvents == [activePerformance], "unrelated active warnings should remain after host recovery")
 
 let mobileFeedCheckedAt = Date(timeIntervalSince1970: 1_720_000_000)
+let mobileDesktopAppCheckedAt = mobileFeedCheckedAt.addingTimeInterval(17)
 let mobileFeed = MobileFeedDocument(
     generatedAt: mobileFeedCheckedAt,
     metricsWindowHours: 24,
@@ -2215,6 +2655,8 @@ let mobileFeed = MobileFeedDocument(
             health: 91,
             pingMs: 42,
             jitterMs: 7,
+            codexDesktopAppState: "current",
+            codexDesktopAppCheckedAt: mobileDesktopAppCheckedAt,
             fleetlightVersion: "v1.0 (1)",
             isPinned: true,
             services: [
@@ -2259,6 +2701,7 @@ test.require(decodedMobileFeed.timingComparisons?.first?.currentAverageMs == 40 
 test.require(decodedMobileFeed.timingComparisons?.first?.currentCoverageSeconds == 12_000 && decodedMobileFeed.timingComparisons?.first?.previousCoverageSeconds == 9_000, "mobile feeds should round-trip additive per-period coverage durations")
 test.require(decodedMobileFeed.summary.offline == 1 && decodedMobileFeed.summary.slowConnections == 1 && decodedMobileFeed.summary.alerts == 1, "mobile summaries should preserve simultaneous issue categories")
 test.require(decodedMobileFeed.hosts.first?.fleetlightVersion == "v1.0 (1)" && decodedMobileFeed.hosts.first?.isPinned == true, "mobile feeds should expose observer versions and pinned-machine priority")
+test.require(decodedMobileFeed.hosts.first?.codexDesktopAppCheckedAt == mobileDesktopAppCheckedAt && decodedMobileFeed.hosts.first?.codexDesktopAppState == "current", "mobile feeds should round-trip per-host desktop release freshness and state")
 test.require(!mobileFeedJSON.contains("routeAlias") && !mobileFeedJSON.contains("ipAddress") && !mobileFeedJSON.contains("username") && !mobileFeedJSON.contains("command"), "mobile feeds should omit transport routes and fleet credentials")
 var legacyMobileFeedObject = try JSONSerialization.jsonObject(with: mobileFeedData) as! [String: Any]
 legacyMobileFeedObject.removeValue(forKey: "timingComparisons")
@@ -2271,7 +2714,7 @@ let legacyTimingComparison = try JSONDecoder().decode(MobileFeedTimingComparison
 test.require(legacyTimingComparison.currentCoverageSeconds == nil && legacyTimingComparison.previousCoverageSeconds == nil, "older timing-comparison feeds should decode without coverage-duration fields")
 let legacyMobileHostData = Data(#"{"id":"legacy","name":"Legacy Host","platform":"Linux","state":"online","status":"online","detail":"Online","issueTypes":[],"services":[],"warnings":[]}"#.utf8)
 let legacyMobileHost = try decoder.decode(MobileFeedHost.self, from: legacyMobileHostData)
-test.require(legacyMobileHost.fleetlightVersion == nil && legacyMobileHost.isPinned == nil, "older mobile feeds should decode without observer-version or pinned-priority fields")
+test.require(legacyMobileHost.fleetlightVersion == nil && legacyMobileHost.isPinned == nil && legacyMobileHost.codexDesktopAppCheckedAt == nil, "older mobile feeds should decode without observer-version, pinned-priority, or desktop-check timestamp fields")
 let redactedMobileDetail = MobileFeedSanitizer.redact("ssh failed for admin@example.net at 192.0.2.34; see /Users/example/.ssh/config and https://private.example/path")
 test.require(!redactedMobileDetail.contains("admin@example.net") && !redactedMobileDetail.contains("192.0.2.34") && !redactedMobileDetail.contains("/Users/example") && !redactedMobileDetail.contains("https://"), "mobile feed details should redact addresses, accounts, private paths, and URLs")
 
@@ -2701,7 +3144,9 @@ let restartCapability = MobileControlHostCapability(
     codexMacAppUpdateAvailable: false,
     linuxUpdateAvailable: false,
     restartRequired: true,
-    linuxCheckedAt: mobileFeedCheckedAt
+    linuxCheckedAt: mobileFeedCheckedAt,
+    codexDesktopAppState: "current",
+    codexDesktopAppCheckedAt: mobileDesktopAppCheckedAt
 )
 let restartCapabilityData = try controlEncoder.encode(restartCapability)
 let decodedRestartCapability = try controlDecoder.decode(MobileControlHostCapability.self, from: restartCapabilityData)
@@ -2709,6 +3154,8 @@ test.require(
     decodedRestartCapability == restartCapability
         && decodedRestartCapability.restartRequired
         && decodedRestartCapability.linuxCheckedAt == mobileFeedCheckedAt
+        && decodedRestartCapability.codexDesktopAppCheckedAt == mobileDesktopAppCheckedAt
+        && decodedRestartCapability.codexDesktopAppState == "current"
         && decodedRestartCapability.actions.contains(.refreshHosts)
         && decodedRestartCapability.actions.contains(.restartLinux),
     "mobile capabilities should expose supported actions and restart-required state independently"
@@ -2744,9 +3191,13 @@ test.require(
         && controlStatusJSON.contains(#""codexCliCheckedAt""#)
         && controlStatusJSON.contains(#""latestCodexMacAppVersion":"26.708.10000""#)
         && controlStatusJSON.contains(#""codexMacAppCheckedAt""#)
-        && controlStatusJSON.contains(#""linuxCheckedAt""#),
+        && controlStatusJSON.contains(#""linuxCheckedAt""#)
+        && controlStatusJSON.contains(#""codexDesktopAppCheckedAt""#),
     "mobile status should expose live-check activity, latest releases, and per-Linux-host freshness"
 )
+let legacyControlCapabilityData = Data(#"{"hostId":"legacy","hostName":"Legacy","state":"online","actions":[],"codexCliUpdateAvailable":false,"codexMacAppUpdateAvailable":false,"linuxUpdateAvailable":false,"restartRequired":false}"#.utf8)
+let legacyControlCapability = try controlDecoder.decode(MobileControlHostCapability.self, from: legacyControlCapabilityData)
+test.require(legacyControlCapability.codexDesktopAppCheckedAt == nil && legacyControlCapability.codexDesktopAppState == nil, "older mobile control capabilities should decode without desktop release metadata")
 
 let liveRestartProgress = MobileControlProgressMapper.map(
     hostId: "example-host",
