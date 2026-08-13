@@ -1523,21 +1523,22 @@ private struct CodexView: View {
                 }
 
                 if selectedSubview != .linux {
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 7) {
                         HStack(spacing: 10) {
                             Image(systemName: updateCenterIcon)
                                 .font(.title3)
                                 .foregroundStyle(updateCenterColor)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text("Codex Update Center")
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Update Center")
                                     .font(.subheadline.weight(.semibold))
                                 Text(model.codexUpdateCenterStatusText)
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
+                                    .lineLimit(1)
                             }
-                            Spacer()
+                            Spacer(minLength: 6)
                             if model.codexUpdateCenterSummary.totalUpdateCount > 0 {
-                                Button(model.isUpdatingAllCodex ? "Updating…" : "Update All \(model.codexUpdateCenterSummary.totalUpdateCount)") {
+                                Button(model.isUpdatingAllCodex ? "Updating…" : "Update \(model.codexUpdateCenterSummary.totalUpdateCount)") {
                                     isConfirmingUpdateCenter = true
                                 }
                                 .buttonStyle(.borderedProminent)
@@ -1548,34 +1549,33 @@ private struct CodexView: View {
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
-                            .help("Read-only: refresh installed versions, release sources, Linux packages, and the mobile feed without installing or restarting")
+                            .accessibilityLabel("Run read-only update check")
+                            .help("Refresh versions and update sources without installing or restarting")
                         }
 
                         if let check = model.readOnlyUpdateCheck,
                            let status = model.readOnlyUpdateCheckStatusText {
-                            HStack(spacing: 7) {
+                            HStack(spacing: 5) {
                                 Image(systemName: readOnlyCheckIcon(for: check.state))
-                                    .foregroundStyle(readOnlyCheckColor(for: check.state))
-                                Text("\(readOnlyCheckLabel(for: check.state)) · \(status)")
-                                    .font(.caption)
-                                    .foregroundStyle(check.state == .failed ? Color.red : Color.secondary)
-                                    .lineLimit(2)
-                                Spacer()
-                                if let finishedAt = check.finishedAt {
-                                    Text(finishedAt.formatted(date: .abbreviated, time: .shortened))
-                                        .font(.caption2.monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                } else if let completed = check.completed, let total = check.total {
+                                Text(model.readOnlyUpdateCheckStatusLabel)
+                                    .fontWeight(.semibold)
+                                Text("· \(status)")
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                Spacer(minLength: 4)
+                                if !check.state.isTerminal,
+                                   let completed = check.completed,
+                                   let total = check.total {
                                     Text("\(completed)/\(total)")
-                                        .font(.caption2.monospacedDigit())
+                                        .monospacedDigit()
                                         .foregroundStyle(.secondary)
                                 }
                             }
-                        }
-
-                        Text("Check All is read-only — it never installs updates or restarts a machine.")
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(readOnlyCheckColor(for: check.state))
+                            .help(check.detail)
+                        }
                     }
                     .padding(10)
                     .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))
@@ -1761,60 +1761,69 @@ private struct CodexView: View {
 
     private var desktopAppContent: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("ChatGPT desktop app")
-                        .font(.headline)
-                    Text(desktopAppReleaseDetail)
-                        .font(.caption)
-                        .foregroundStyle(model.codexDesktopAppReleaseCheckFailed ? Color.orange : Color.primary.opacity(0.78))
+            VStack(alignment: .leading, spacing: 7) {
+                Text("ChatGPT desktop app")
+                    .font(.headline)
+                    .lineLimit(1)
+                Text(desktopAppReleaseDetail)
+                    .font(.caption)
+                    .foregroundStyle(model.codexDesktopAppReleaseCheckFailed ? Color.orange : Color.primary.opacity(0.78))
+                    .lineLimit(2)
+                    .help(desktopAppReleaseDetail)
+                Text(desktopAppVersionDetail)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .help(desktopAppVersionDetail)
+
+                HStack(spacing: 6) {
                     if !model.isCheckingCodexDesktopAppRelease,
                        model.codexDesktopAppHosts.contains(where: { $0.codexDesktopAppPlatform == .macOS }) {
-                        Text("macOS feed · \(model.codexDesktopAppReleaseFreshnessText)")
+                        Label(model.codexDesktopAppReleaseFreshnessText, systemImage: "clock")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
-                    Text(desktopAppVersionDetail)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
 
-                Spacer()
+                    Spacer(minLength: 4)
 
-                Button {
-                    model.copyCodexDesktopAppReport()
-                } label: {
-                    Label("Copy Report", systemImage: "doc.on.doc")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-
-                Button {
-                    Task { await model.checkCodexDesktopAppReleaseNow() }
-                } label: {
-                    Label(
-                        model.isCheckingCodexDesktopAppRelease ? "Checking…" : "Check Updates",
-                        systemImage: "arrow.clockwise"
-                    )
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(model.isRefreshing || model.isCheckingCodexDesktopAppRelease || model.isAnyUpdateOperationRunning)
-
-                if model.codexDesktopAppReleaseSummary.updateAvailableCount > 0 {
-                    Button("Update \(model.codexDesktopAppReleaseSummary.updateAvailableCount)") {
-                        isConfirmingAvailableDesktopApps = true
+                    Button {
+                        model.copyCodexDesktopAppReport()
+                    } label: {
+                        Image(systemName: "doc.on.doc")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .disabled(model.isRefreshing || model.isAnyUpdateOperationRunning)
-                } else {
-                    Button("Check & Update All") {
-                        isConfirmingAllDesktopApps = true
+                    .accessibilityLabel("Copy Report")
+                    .help("Copy desktop app report")
+
+                    Button {
+                        Task { await model.checkCodexDesktopAppReleaseNow() }
+                    } label: {
+                        Label(
+                            model.isCheckingCodexDesktopAppRelease ? "Checking…" : "Check",
+                            systemImage: "arrow.clockwise"
+                        )
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .disabled(model.isRefreshing || model.isAnyUpdateOperationRunning)
+                    .disabled(model.isRefreshing || model.isCheckingCodexDesktopAppRelease || model.isAnyUpdateOperationRunning)
+
+                    if model.codexDesktopAppReleaseSummary.updateAvailableCount > 0 {
+                        Button("Update \(model.codexDesktopAppReleaseSummary.updateAvailableCount)") {
+                            isConfirmingAvailableDesktopApps = true
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(model.isRefreshing || model.isAnyUpdateOperationRunning)
+                    } else {
+                        Button("Check & Update") {
+                            isConfirmingAllDesktopApps = true
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(model.isRefreshing || model.isAnyUpdateOperationRunning)
+                    }
                 }
             }
             .padding(12)
@@ -1879,11 +1888,11 @@ private struct CodexView: View {
     private var updateCenterIcon: String {
         if model.codexReleaseCheckFailed
             || model.codexDesktopAppReleaseCheckFailed
-            || model.codexDesktopAppReleaseSummary.offlineCount > 0
             || model.codexDesktopAppReleaseSummary.missingCount > 0
             || model.codexDesktopAppReleaseSummary.unavailableCount > 0 {
             return "exclamationmark.triangle.fill"
         }
+        if !model.hasCheckedUpdateTarget { return "questionmark.circle.fill" }
         return model.codexUpdateCenterSummary.totalUpdateCount > 0
             ? "arrow.down.circle.fill"
             : "checkmark.circle.fill"
@@ -1898,21 +1907,11 @@ private struct CodexView: View {
         }
     }
 
-    private func readOnlyCheckLabel(for state: MobileControlJobState) -> String {
-        switch state {
-        case .queued: "Queued"
-        case .running: "Checking"
-        case .succeeded: "Succeeded"
-        case .partial: "Partial"
-        case .failed: "Failed"
-        }
-    }
-
     private func readOnlyCheckColor(for state: MobileControlJobState) -> Color {
         switch state {
         case .queued, .running: .blue
         case .succeeded: .green
-        case .partial: .orange
+        case .partial: .secondary
         case .failed: .red
         }
     }
@@ -1932,9 +1931,9 @@ private struct CodexView: View {
     private var updateCenterColor: Color {
         if model.codexReleaseCheckFailed
             || model.codexDesktopAppReleaseCheckFailed
-            || model.codexDesktopAppReleaseSummary.offlineCount > 0
             || model.codexDesktopAppReleaseSummary.missingCount > 0
             || model.codexDesktopAppReleaseSummary.unavailableCount > 0 { return .orange }
+        if !model.hasCheckedUpdateTarget { return .secondary }
         return model.codexUpdateCenterSummary.totalUpdateCount > 0 ? .blue : .green
     }
 
@@ -1967,9 +1966,9 @@ private struct CodexView: View {
         let hasLinuxApps = model.codexDesktopAppHosts.contains { $0.codexDesktopAppPlatform == .linux }
         if hasLinuxApps, !hasMacApps { return "Linux candidates are checked per machine" }
         if let release = model.latestCodexDesktopAppRelease {
-            let prefix = model.codexDesktopAppReleaseCheckFailed ? "Last known latest" : "Latest"
-            let macDetail = "macOS \(prefix.lowercased()) \(release.version) (build \(release.build))"
-            return hasLinuxApps ? "\(macDetail) · Linux candidates checked per machine" : macDetail
+            let prefix = model.codexDesktopAppReleaseCheckFailed ? "last known " : ""
+            let macDetail = "macOS \(prefix)\(release.version) · build \(release.build)"
+            return hasLinuxApps ? "\(macDetail) · Linux checked per machine" : macDetail
         }
         return model.codexDesktopAppReleaseCheckFailed
             ? "The macOS appcast is temporarily unavailable · Linux candidates are checked per machine"
@@ -1977,20 +1976,35 @@ private struct CodexView: View {
     }
 
     private var desktopAppVersionDetail: String {
-        let installed = model.codexDesktopAppHosts.compactMap { host -> (name: String, version: String)? in
-            guard let version = model.snapshots[host.id]?.codexDesktopAppVersion else { return nil }
-            let build = model.snapshots[host.id]?.codexDesktopAppBuild.map { " (build \($0))" } ?? ""
-            return (host.displayName, "\(version)\(build)")
+        let installed = model.codexDesktopAppHosts.compactMap { host -> (version: String, build: String?)? in
+            guard let snapshot = model.snapshots[host.id],
+                  snapshot.state == .online,
+                  let version = snapshot.codexDesktopAppVersion else { return nil }
+            return (version, snapshot.codexDesktopAppBuild)
         }
         guard !installed.isEmpty else { return "Installed app version unavailable until the next successful refresh" }
 
         let uniqueVersions = Set(installed.map(\.version))
-        if installed.count == model.codexDesktopAppHosts.count,
-           uniqueVersions.count == 1,
-           let version = installed.first?.version {
-            return "Version \(version) on \(installed.count) machine\(installed.count == 1 ? "" : "s")"
+        if uniqueVersions.count == 1, let version = installed.first?.version {
+            let coverage = installed.count == model.codexDesktopAppHosts.count
+                ? "all \(installed.count) machines"
+                : "\(installed.count) of \(model.codexDesktopAppHosts.count) machines"
+            let reportingMacBuilds = model.codexDesktopAppHosts.compactMap { host -> String? in
+                guard host.codexDesktopAppPlatform == .macOS,
+                      let snapshot = model.snapshots[host.id],
+                      snapshot.state == .online else { return nil }
+                return snapshot.codexDesktopAppBuild
+            }
+            let onlineMacCount = model.codexDesktopAppHosts.filter {
+                $0.codexDesktopAppPlatform == .macOS && model.snapshots[$0.id]?.state == .online
+            }.count
+            let builds = Set(reportingMacBuilds)
+            let buildDetail = onlineMacCount > 0 && reportingMacBuilds.count == onlineMacCount && builds.count == 1
+                ? " · macOS build \(builds.first!)"
+                : ""
+            return "Installed \(version) on \(coverage)\(buildDetail)"
         }
-        return installed.map { "\($0.name): \($0.version)" }.joined(separator: " · ")
+        return "\(installed.count) of \(model.codexDesktopAppHosts.count) machines reporting · \(uniqueVersions.count) installed versions"
     }
 }
 

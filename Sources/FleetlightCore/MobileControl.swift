@@ -378,23 +378,22 @@ public enum MobileControlCheckCompletionPlanner {
             failedComponents: failedSources + (feedPublished ? 0 : 1)
         )
         let unavailable = max(0, failedSources)
-        let sourceDetail = "\(unavailable) source check\(unavailable == 1 ? "" : "s") unavailable"
 
         switch state {
         case .succeeded:
             return MobileControlCheckCompletion(
                 state: state,
-                detail: "Checked installed versions, release feeds, and Linux packages"
+                detail: "Update check complete"
             )
         case .partial where feedPublished:
             return MobileControlCheckCompletion(
                 state: state,
-                detail: "Fresh results published · \(sourceDetail)"
+                detail: "Fresh results published · some checks couldn't complete"
             )
         case .partial:
             let detail = unavailable > 0
-                ? "Check completed with \(sourceDetail) · fresh status could not be published"
-                : "Update sources checked · fresh status could not be published"
+                ? "Some checks couldn't complete · fresh status couldn't be published"
+                : "Checks finished · fresh status couldn't be published"
             return MobileControlCheckCompletion(state: state, detail: detail)
         case .failed where feedPublished:
             return MobileControlCheckCompletion(
@@ -404,7 +403,7 @@ public enum MobileControlCheckCompletionPlanner {
         case .failed:
             return MobileControlCheckCompletion(
                 state: state,
-                detail: "Update check failed · no usable source result and fresh status could not be published"
+                detail: "Update check failed · no usable result and fresh status couldn't be published"
             )
         case .queued, .running:
             return MobileControlCheckCompletion(state: state, detail: "Update check completed")

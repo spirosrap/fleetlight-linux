@@ -407,8 +407,7 @@ final class FleetModel: ObservableObject {
     }
 
     private var codexDesktopAppReleaseSourcesReady: Bool {
-        codexDesktopAppReleaseSummary.offlineCount == 0
-            && codexDesktopAppReleaseSummary.unavailableCount == 0
+        codexDesktopAppReleaseSummary.unavailableCount == 0
             && (macOSCodexDesktopAppHosts.isEmpty || latestCodexDesktopAppRelease != nil)
     }
 
@@ -584,7 +583,25 @@ final class FleetModel: ObservableObject {
            let item = check.progress?.first(where: { $0.state == MobileControlJobState.running.rawValue }) {
             return "\(item.name) · \(item.detail)"
         }
-        return check.detail
+        switch check.state {
+        case .succeeded: return "All checks completed"
+        case .partial: return "Some checks couldn’t complete"
+        case .failed: return "No checks completed"
+        case .queued, .running: return check.detail
+        }
+    }
+
+    var readOnlyUpdateCheckStatusLabel: String {
+        guard let check = readOnlyUpdateCheck else { return "" }
+        let timestamp = check.finishedAt?.formatted(date: .omitted, time: .shortened)
+        switch check.state {
+        case .queued: return "Queued"
+        case .running: return "Checking"
+        case .partial:
+            return timestamp.map { "Checked with gaps · \($0)" } ?? "Checked with gaps"
+        case .succeeded, .failed:
+            return timestamp.map { "Checked \($0)" } ?? "Checked"
+        }
     }
 
     var isAnyUpdateOperationRunning: Bool {
@@ -623,17 +640,16 @@ final class FleetModel: ObservableObject {
         if codexReleaseCheckFailed || codexDesktopAppReleaseCheckFailed {
             return "No known updates · one release feed unavailable"
         }
-        let desktopCheckProblemCount = codexDesktopAppReleaseSummary.offlineCount
-            + codexDesktopAppReleaseSummary.unavailableCount
+        let desktopCheckProblemCount = codexDesktopAppReleaseSummary.unavailableCount
         if desktopCheckProblemCount > 0 {
-            return "\(desktopCheckProblemCount) desktop app check\(desktopCheckProblemCount == 1 ? "" : "s") unavailable"
+            return "\(desktopCheckProblemCount) desktop app\(desktopCheckProblemCount == 1 ? " needs" : "s need") a fresh check"
         }
         if codexDesktopAppReleaseSummary.missingCount > 0 {
             let count = codexDesktopAppReleaseSummary.missingCount
             return "\(count) desktop app\(count == 1 ? " is" : "s are") not installed"
         }
-        if latestCodexVersion != nil, codexDesktopAppReleaseSourcesReady {
-            return "No available updates on online machines"
+        if latestCodexVersion != nil, codexDesktopAppReleaseSourcesReady, hasCheckedUpdateTarget {
+            return "No updates on checked machines"
         }
         return "Check both release feeds"
     }
@@ -661,6 +677,13 @@ final class FleetModel: ObservableObject {
                 && snapshot?.codexVersion != "Not installed"
                 && snapshot?.codexVersion != "Unavailable"
         }
+    }
+
+    var hasCheckedUpdateTarget: Bool {
+        hasComparableOnlineCodexMachine
+            || codexDesktopAppReleaseSummary.currentCount > 0
+            || codexDesktopAppReleaseSummary.updateAvailableCount > 0
+            || codexDesktopAppReleaseSummary.missingCount > 0
     }
 
     var onlineCodexMachinesAreCurrent: Bool {

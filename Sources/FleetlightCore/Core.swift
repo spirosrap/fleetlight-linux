@@ -2256,6 +2256,21 @@ public enum CodexDesktopAppSnapshotMerger {
             return snapshot
         }
 
+        // A failed health probe cannot tell us that an installed desktop app or
+        // its last verified release result changed. Carry those facts through a
+        // transient disconnect so the next successful probe can either preserve
+        // them (same installed version) or invalidate them (changed version).
+        if snapshot.state != .online {
+            snapshot.codexDesktopAppVersion = previous.codexDesktopAppVersion
+            snapshot.codexDesktopAppBuild = previous.codexDesktopAppBuild
+            snapshot.codexDesktopAppPlatform = previous.codexDesktopAppPlatform
+            snapshot.codexDesktopAppUpdateProvider = previous.codexDesktopAppUpdateProvider
+            snapshot.codexDesktopAppAvailableVersion = previous.codexDesktopAppAvailableVersion
+            snapshot.codexDesktopAppUpdateAvailable = previous.codexDesktopAppUpdateAvailable
+            snapshot.codexDesktopAppReleaseCheckedAt = releaseCheckedAt
+            return snapshot
+        }
+
         guard previous.codexDesktopAppVersion == snapshot.codexDesktopAppVersion else {
             snapshot.codexDesktopAppReleaseCheckedAt = nil
             snapshot.codexDesktopAppAvailableVersion = nil

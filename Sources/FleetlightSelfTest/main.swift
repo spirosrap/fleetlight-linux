@@ -404,6 +404,49 @@ test.require(
         && mergedUnverifiedLinuxSnapshot.codexDesktopAppUpdateAvailable == nil,
     "a routine probe that no longer verifies the Linux provider must invalidate a previous success"
 )
+var transientlyOfflineLinuxProbe = HostSnapshot(
+    state: .unreachable,
+    detail: "Timed out"
+)
+transientlyOfflineLinuxProbe.codexDesktopAppPlatform = .linux
+let mergedOfflineLinuxSnapshot = CodexDesktopAppSnapshotMerger.preservingReleaseCheck(
+    probed: transientlyOfflineLinuxProbe,
+    previous: linuxUpdateSnapshot
+)
+test.require(
+    mergedOfflineLinuxSnapshot.state == .unreachable
+        && mergedOfflineLinuxSnapshot.codexDesktopAppVersion == linuxUpdateSnapshot.codexDesktopAppVersion
+        && mergedOfflineLinuxSnapshot.codexDesktopAppUpdateProvider == .linuxAPT
+        && mergedOfflineLinuxSnapshot.codexDesktopAppAvailableVersion == linuxUpdateSnapshot.codexDesktopAppAvailableVersion
+        && mergedOfflineLinuxSnapshot.codexDesktopAppUpdateAvailable == true
+        && mergedOfflineLinuxSnapshot.codexDesktopAppReleaseCheckedAt == appCheckedAt,
+    "a transient disconnect should preserve the last authoritative desktop-app release result"
+)
+var recoveredLinuxProbe = linuxUpdateSnapshot
+recoveredLinuxProbe.codexDesktopAppReleaseCheckedAt = nil
+let mergedRecoveredLinuxSnapshot = CodexDesktopAppSnapshotMerger.preservingReleaseCheck(
+    probed: recoveredLinuxProbe,
+    previous: mergedOfflineLinuxSnapshot
+)
+test.require(
+    mergedRecoveredLinuxSnapshot.state == .online
+        && mergedRecoveredLinuxSnapshot.codexDesktopAppUpdateAvailable == true
+        && mergedRecoveredLinuxSnapshot.codexDesktopAppReleaseCheckedAt == appCheckedAt,
+    "a same-version recovery should retain the release result preserved while offline"
+)
+var upgradedAfterOfflineLinuxProbe = recoveredLinuxProbe
+upgradedAfterOfflineLinuxProbe.codexDesktopAppVersion = "26.900.10000"
+let mergedUpgradedAfterOfflineLinuxSnapshot = CodexDesktopAppSnapshotMerger.preservingReleaseCheck(
+    probed: upgradedAfterOfflineLinuxProbe,
+    previous: mergedOfflineLinuxSnapshot
+)
+test.require(
+    mergedUpgradedAfterOfflineLinuxSnapshot.codexDesktopAppVersion == "26.900.10000"
+        && mergedUpgradedAfterOfflineLinuxSnapshot.codexDesktopAppReleaseCheckedAt == nil
+        && mergedUpgradedAfterOfflineLinuxSnapshot.codexDesktopAppAvailableVersion == nil
+        && mergedUpgradedAfterOfflineLinuxSnapshot.codexDesktopAppUpdateAvailable == nil,
+    "a version change discovered after recovery should invalidate the release result preserved while offline"
+)
 var changedLinuxInstallSnapshot = linuxUpdateSnapshot
 changedLinuxInstallSnapshot.codexDesktopAppVersion = "26.900.10000"
 let mergedChangedLinuxSnapshot = CodexDesktopAppSnapshotMerger.preservingReleaseCheck(
@@ -2982,10 +3025,10 @@ test.require(
     publishedFailure.state == .failed
         && publishedFailure.detail.contains("Failure results published")
         && unpublishedPartial.state == .partial
-        && unpublishedPartial.detail.contains("could not be published")
+        && unpublishedPartial.detail.contains("couldn't be published")
         && !unpublishedPartial.detail.contains("Fresh results published")
         && publishedPartial.state == .partial
-        && publishedPartial.detail.contains("Fresh results published"),
+        && publishedPartial.detail == "Fresh results published · some checks couldn't complete",
     "mobile check completion should keep source success separate from truthful feed publication"
 )
 let refreshOwnerID = UUID(uuidString: "00000000-0000-0000-0000-000000000021")!
