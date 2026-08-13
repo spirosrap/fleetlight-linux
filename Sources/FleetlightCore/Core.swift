@@ -4317,7 +4317,7 @@ public enum ObserverStatusRefreshPolicy {
         let linuxHostCounts = Set(snapshots.map(\.linuxHostCount))
         let requiredCounts = Set(snapshots.map(\.restartRequiredCount))
         let coverage = Set(snapshots.map {
-            "\($0.recentVerificationCount):\($0.staleVerificationCount):\($0.unverifiedCount)"
+            "\($0.recentVerificationCount):\($0.staleVerificationCount + $0.unverifiedCount)"
         })
         let allObserversAgree = appVersions.count == 1
             && linuxHostCounts.count == 1
@@ -4567,7 +4567,7 @@ public enum ObserverConsistencyAnalyzer {
         }
 
         let coverage = Set(available.map {
-            "\($0.recentVerificationCount):\($0.staleVerificationCount):\($0.unverifiedCount)"
+            "\($0.recentVerificationCount):\($0.staleVerificationCount + $0.unverifiedCount)"
         })
         if coverage.count > 1 {
             return ObserverConsistencySummary(
@@ -4578,12 +4578,17 @@ public enum ObserverConsistencyAnalyzer {
             )
         }
 
-        let required = available.first?.restartRequiredCount ?? 0
+        let reference = available[0]
+        let required = reference.restartRequiredCount
+        let nonRecent = reference.staleVerificationCount + reference.unverifiedCount
+        let coverageDetail = nonRecent == 0 && reference.recentVerificationCount == reference.linuxHostCount
+            ? ""
+            : " · \(reference.recentVerificationCount) of \(reference.linuxHostCount) restart checks recent"
         return ObserverConsistencySummary(
             state: .consistent,
             expectedCount: expectedCount,
             availableCount: available.count,
-            detail: "\(available.count) observers agree · \(required) restart required"
+            detail: "\(available.count) observers agree\(coverageDetail) · \(required) restart required"
         )
     }
 }

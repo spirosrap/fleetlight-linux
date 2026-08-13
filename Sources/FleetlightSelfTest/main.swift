@@ -1197,6 +1197,80 @@ test.require(
     ) == 45,
     "observer disagreements should use the recovery cache interval so rolling upgrades clear promptly"
 )
+let splitStaleObserver = ObserverStatusSnapshot(
+    generatedAt: observerGeneratedAt.addingTimeInterval(20),
+    appVersion: observerStatus.appVersion,
+    linuxHostCount: 6,
+    restartRequiredCount: 0,
+    recentVerificationCount: 5,
+    staleVerificationCount: 1,
+    unverifiedCount: 0
+)
+let splitUnverifiedObserver = ObserverStatusSnapshot(
+    generatedAt: observerGeneratedAt.addingTimeInterval(25),
+    appVersion: observerStatus.appVersion,
+    linuxHostCount: 6,
+    restartRequiredCount: 0,
+    recentVerificationCount: 5,
+    staleVerificationCount: 0,
+    unverifiedCount: 1
+)
+let splitCoverageOutcomes = [
+    "first": ObserverStatusFetchOutcome(state: .available, snapshot: splitStaleObserver, detail: "Available"),
+    "second": ObserverStatusFetchOutcome(state: .available, snapshot: splitUnverifiedObserver, detail: "Available"),
+]
+test.require(
+    ObserverStatusRefreshPolicy.remoteCacheInterval(
+        expectedCount: 2,
+        outcomes: splitCoverageOutcomes,
+        now: observerGeneratedAt.addingTimeInterval(30),
+        freshnessInterval: 300
+    ) == 240,
+    "observers should use the healthy cache interval when only stale versus unverified classification differs"
+)
+let splitCoverageConsistency = ObserverConsistencyAnalyzer.summarize(
+    expectedObserverIDs: ["first", "second"],
+    outcomes: splitCoverageOutcomes,
+    now: observerGeneratedAt.addingTimeInterval(30),
+    freshnessInterval: 300
+)
+test.require(
+    splitCoverageConsistency.state == .consistent
+        && splitCoverageConsistency.detail.contains("5 of 6 restart checks recent")
+        && splitCoverageConsistency.detail.contains("0 restart required"),
+    "equivalent recent coverage should agree while truthfully describing the non-recent check"
+)
+let lowerRecentCoverageObserver = ObserverStatusSnapshot(
+    generatedAt: observerGeneratedAt.addingTimeInterval(25),
+    appVersion: observerStatus.appVersion,
+    linuxHostCount: 6,
+    restartRequiredCount: 0,
+    recentVerificationCount: 4,
+    staleVerificationCount: 1,
+    unverifiedCount: 1
+)
+let recentCoverageDisagreementOutcomes = [
+    "first": splitCoverageOutcomes["first"]!,
+    "second": ObserverStatusFetchOutcome(state: .available, snapshot: lowerRecentCoverageObserver, detail: "Available"),
+]
+test.require(
+    ObserverStatusRefreshPolicy.remoteCacheInterval(
+        expectedCount: 2,
+        outcomes: recentCoverageDisagreementOutcomes,
+        now: observerGeneratedAt.addingTimeInterval(30),
+        freshnessInterval: 300
+    ) == 45,
+    "a genuine recent-verification coverage difference should use the recovery cache interval"
+)
+test.require(
+    ObserverConsistencyAnalyzer.summarize(
+        expectedObserverIDs: ["first", "second"],
+        outcomes: recentCoverageDisagreementOutcomes,
+        now: observerGeneratedAt.addingTimeInterval(30),
+        freshnessInterval: 300
+    ).state == .disagreement,
+    "a genuine recent-verification coverage difference should remain a disagreement"
+)
 let observerConsistency = ObserverConsistencyAnalyzer.summarize(
     expectedObserverIDs: ["first", "second"],
     outcomes: observerOutcomes,
