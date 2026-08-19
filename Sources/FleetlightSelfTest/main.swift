@@ -543,6 +543,47 @@ let emptyUpdateCenter = CodexUpdateCenterSummary(cliUpdateCount: -1, desktopAppU
 test.require(emptyUpdateCenter.totalUpdateCount == 0 && emptyUpdateCenter.detail == "No updates available", "the Update Center should clamp invalid counts and explain an empty plan")
 test.require(CodexUpdateCenterSummary(cliUpdateCount: 1, desktopAppUpdateCount: 0).confirmationTitle == "Run 1 Codex update?", "single combined actions should use singular wording")
 
+test.require(
+    UpdateMachineFilter.allCases.map(\.displayName) == ["All", "Current", "Updates", "Offline", "Unknown", "Missing", "Restart"],
+    "update filters should expose stable user-facing labels"
+)
+test.require(
+    UpdateMachineFilterMatcher.matches(codexCLIState: .current, filter: .current)
+        && UpdateMachineFilterMatcher.matches(codexCLIState: .updateAvailable, filter: .updates)
+        && UpdateMachineFilterMatcher.matches(codexCLIState: .offline, filter: .offline)
+        && UpdateMachineFilterMatcher.matches(codexCLIState: .unavailable, filter: .unknown)
+        && !UpdateMachineFilterMatcher.matches(codexCLIState: .current, filter: .updates)
+        && !UpdateMachineFilterMatcher.matches(codexCLIState: .offline, filter: .missing),
+    "CLI filters should match the same mutually exclusive states shown by their counters"
+)
+test.require(
+    UpdateMachineFilterMatcher.matches(desktopAppState: .current, filter: .current)
+        && UpdateMachineFilterMatcher.matches(desktopAppState: .updateAvailable, filter: .updates)
+        && UpdateMachineFilterMatcher.matches(desktopAppState: .offline, filter: .offline)
+        && UpdateMachineFilterMatcher.matches(desktopAppState: .missing, filter: .missing)
+        && UpdateMachineFilterMatcher.matches(desktopAppState: .unavailable, filter: .unknown)
+        && !UpdateMachineFilterMatcher.matches(desktopAppState: .missing, filter: .unknown),
+    "desktop app filters should preserve missing and unknown as distinct states"
+)
+let restartReadyCurrentLinux = LinuxUpdateSnapshot(state: .current, rebootRequired: true)
+let unknownLinuxStates: [LinuxUpdateState] = [.notChecked, .checking, .unsupported, .failed]
+test.require(
+    UpdateMachineFilterMatcher.matches(linuxSnapshot: restartReadyCurrentLinux, filter: .current)
+        && UpdateMachineFilterMatcher.matches(linuxSnapshot: restartReadyCurrentLinux, filter: .restart)
+        && unknownLinuxStates.allSatisfy {
+            UpdateMachineFilterMatcher.matches(
+                linuxSnapshot: LinuxUpdateSnapshot(state: $0),
+                filter: .unknown
+            )
+        }
+        && UpdateMachineFilterMatcher.matches(
+            linuxSnapshot: LinuxUpdateSnapshot(state: .updateAvailable),
+            filter: .updates
+        )
+        && !UpdateMachineFilterMatcher.matches(linuxSnapshot: restartReadyCurrentLinux, filter: .missing),
+    "Linux filters should match summary states while allowing restart to overlap package currency"
+)
+
 let command = RemoteCommandBuilder.build(services: [.tailscale, .plex, .samba])
 test.require(command.hasPrefix("printf 'FLEETLIGHT_OK"), "remote command should emit the verification marker before metrics")
 test.require(command.contains("CODEX=%s"), "remote command should emit Codex CLI status")

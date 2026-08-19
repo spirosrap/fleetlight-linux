@@ -808,6 +808,16 @@ private struct LinuxUpdatesView: View {
     @ObservedObject var model: FleetModel
     @State private var pendingConfirmation: LinuxConfirmation?
     @State private var observerDetailsExpanded = false
+    @State private var selectedFilter: UpdateMachineFilter = .all
+
+    private var filteredHosts: [FleetHost] {
+        model.linuxUpdateHosts.filter { host in
+            UpdateMachineFilterMatcher.matches(
+                linuxSnapshot: model.linuxUpdateSnapshots[host.id] ?? LinuxUpdateSnapshot(),
+                filter: selectedFilter
+            )
+        }
+    }
 
     private var isBusy: Bool {
         model.isAnyUpdateOperationRunning || model.isRefreshing
@@ -887,30 +897,35 @@ private struct LinuxUpdatesView: View {
                 .padding(12)
 
                 HStack(spacing: 6) {
-                SummaryPill(label: "Current", value: "\(model.linuxUpdateSummary.currentCount)", color: .green, isSelected: false)
-                SummaryPill(
-                    label: "Updates",
-                    value: "\(model.linuxUpdateSummary.updateAvailableCount)",
+                UpdateFilterButton(
+                    filter: .current,
+                    value: model.linuxUpdateSummary.currentCount,
+                    color: .green,
+                    selection: $selectedFilter
+                )
+                UpdateFilterButton(
+                    filter: .updates,
+                    value: model.linuxUpdateSummary.updateAvailableCount,
                     color: model.linuxUpdateSummary.updateAvailableCount > 0 ? .blue : .secondary,
-                    isSelected: false
+                    selection: $selectedFilter
                 )
-                SummaryPill(
-                    label: "Offline",
-                    value: "\(model.linuxUpdateSummary.offlineCount)",
+                UpdateFilterButton(
+                    filter: .offline,
+                    value: model.linuxUpdateSummary.offlineCount,
                     color: model.linuxUpdateSummary.offlineCount > 0 ? .red : .secondary,
-                    isSelected: false
+                    selection: $selectedFilter
                 )
-                SummaryPill(
-                    label: "Unknown",
-                    value: "\(model.linuxUpdateSummary.unavailableCount)",
+                UpdateFilterButton(
+                    filter: .unknown,
+                    value: model.linuxUpdateSummary.unavailableCount,
                     color: model.linuxUpdateSummary.unavailableCount > 0 ? .orange : .secondary,
-                    isSelected: false
+                    selection: $selectedFilter
                 )
-                SummaryPill(
-                    label: "Restart",
-                    value: "\(model.linuxRestartRequiredHosts.count)",
+                UpdateFilterButton(
+                    filter: .restart,
+                    value: model.linuxRestartRequiredHosts.count,
                     color: model.linuxRestartRequiredHosts.isEmpty ? .secondary : .orange,
-                    isSelected: false
+                    selection: $selectedFilter
                 )
                 Spacer(minLength: 0)
                 }
@@ -995,10 +1010,14 @@ private struct LinuxUpdatesView: View {
                         systemImage: "terminal",
                         description: Text("Linux machines appear here after detection or when Linux updates are enabled in fleet configuration.")
                     )
+                } else if filteredHosts.isEmpty {
+                    EmptyUpdateFilterView(filter: selectedFilter) {
+                        selectedFilter = .all
+                    }
                 } else {
                     ScrollView {
                         LazyVStack(spacing: 8) {
-                            ForEach(model.linuxUpdateHosts) { host in
+                            ForEach(filteredHosts) { host in
                                 LinuxMachineUpdateRow(
                                     host: host,
                                     snapshot: model.linuxUpdateSnapshots[host.id] ?? LinuxUpdateSnapshot(),
@@ -1497,6 +1516,26 @@ private struct CodexView: View {
     @State private var isConfirmingAvailableDesktopApps = false
     @State private var isConfirmingUpdateCenter = false
     @State private var selectedSubview: CodexSubview = .desktopApp
+    @State private var cliFilter: UpdateMachineFilter = .all
+    @State private var desktopAppFilter: UpdateMachineFilter = .all
+
+    private var filteredCLIHosts: [FleetHost] {
+        model.hosts.filter { host in
+            UpdateMachineFilterMatcher.matches(
+                codexCLIState: model.codexFleetVersionState(for: host),
+                filter: cliFilter
+            )
+        }
+    }
+
+    private var filteredDesktopAppHosts: [FleetHost] {
+        model.codexDesktopAppHosts.filter { host in
+            UpdateMachineFilterMatcher.matches(
+                desktopAppState: model.codexDesktopAppReleaseState(for: host),
+                filter: desktopAppFilter
+            )
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1630,29 +1669,29 @@ private struct CodexView: View {
             .padding(12)
 
             HStack(spacing: 6) {
-                SummaryPill(
-                    label: "Current",
-                    value: "\(model.codexFleetVersionSummary.currentCount)",
+                UpdateFilterButton(
+                    filter: .current,
+                    value: model.codexFleetVersionSummary.currentCount,
                     color: .green,
-                    isSelected: false
+                    selection: $cliFilter
                 )
-                SummaryPill(
-                    label: "Updates",
-                    value: "\(model.codexFleetVersionSummary.updateAvailableCount)",
+                UpdateFilterButton(
+                    filter: .updates,
+                    value: model.codexFleetVersionSummary.updateAvailableCount,
                     color: model.codexFleetVersionSummary.updateAvailableCount > 0 ? .blue : .secondary,
-                    isSelected: false
+                    selection: $cliFilter
                 )
-                SummaryPill(
-                    label: "Offline",
-                    value: "\(model.codexFleetVersionSummary.offlineCount)",
+                UpdateFilterButton(
+                    filter: .offline,
+                    value: model.codexFleetVersionSummary.offlineCount,
                     color: model.codexFleetVersionSummary.offlineCount > 0 ? .red : .secondary,
-                    isSelected: false
+                    selection: $cliFilter
                 )
-                SummaryPill(
-                    label: "Unknown",
-                    value: "\(model.codexFleetVersionSummary.unavailableCount)",
+                UpdateFilterButton(
+                    filter: .unknown,
+                    value: model.codexFleetVersionSummary.unavailableCount,
                     color: model.codexFleetVersionSummary.unavailableCount > 0 ? .orange : .secondary,
-                    isSelected: false
+                    selection: $cliFilter
                 )
                 Spacer(minLength: 0)
             }
@@ -1683,9 +1722,14 @@ private struct CodexView: View {
 
             Divider()
 
+            if filteredCLIHosts.isEmpty {
+                EmptyUpdateFilterView(filter: cliFilter) {
+                    cliFilter = .all
+                }
+            } else {
             ScrollView {
                 LazyVStack(spacing: 8) {
-                    ForEach(model.hosts) { host in
+                    ForEach(filteredCLIHosts) { host in
                         CodexMachineRow(
                             host: host,
                             snapshot: model.snapshots[host.id] ?? HostSnapshot(),
@@ -1700,6 +1744,7 @@ private struct CodexView: View {
 
                 }
                 .padding(12)
+            }
             }
             }
         }
@@ -1829,35 +1874,35 @@ private struct CodexView: View {
             .padding(12)
 
             HStack(spacing: 6) {
-                SummaryPill(
-                    label: "Current",
-                    value: "\(model.codexDesktopAppReleaseSummary.currentCount)",
+                UpdateFilterButton(
+                    filter: .current,
+                    value: model.codexDesktopAppReleaseSummary.currentCount,
                     color: .green,
-                    isSelected: false
+                    selection: $desktopAppFilter
                 )
-                SummaryPill(
-                    label: "Updates",
-                    value: "\(model.codexDesktopAppReleaseSummary.updateAvailableCount)",
+                UpdateFilterButton(
+                    filter: .updates,
+                    value: model.codexDesktopAppReleaseSummary.updateAvailableCount,
                     color: model.codexDesktopAppReleaseSummary.updateAvailableCount > 0 ? .blue : .secondary,
-                    isSelected: false
+                    selection: $desktopAppFilter
                 )
-                SummaryPill(
-                    label: "Offline",
-                    value: "\(model.codexDesktopAppReleaseSummary.offlineCount)",
+                UpdateFilterButton(
+                    filter: .offline,
+                    value: model.codexDesktopAppReleaseSummary.offlineCount,
                     color: model.codexDesktopAppReleaseSummary.offlineCount > 0 ? .red : .secondary,
-                    isSelected: false
+                    selection: $desktopAppFilter
                 )
-                SummaryPill(
-                    label: "Missing",
-                    value: "\(model.codexDesktopAppReleaseSummary.missingCount)",
+                UpdateFilterButton(
+                    filter: .missing,
+                    value: model.codexDesktopAppReleaseSummary.missingCount,
                     color: model.codexDesktopAppReleaseSummary.missingCount > 0 ? .orange : .secondary,
-                    isSelected: false
+                    selection: $desktopAppFilter
                 )
-                SummaryPill(
-                    label: "Unknown",
-                    value: "\(model.codexDesktopAppReleaseSummary.unavailableCount)",
+                UpdateFilterButton(
+                    filter: .unknown,
+                    value: model.codexDesktopAppReleaseSummary.unavailableCount,
                     color: model.codexDesktopAppReleaseSummary.unavailableCount > 0 ? .orange : .secondary,
-                    isSelected: false
+                    selection: $desktopAppFilter
                 )
                 Spacer(minLength: 0)
             }
@@ -1866,9 +1911,14 @@ private struct CodexView: View {
 
             Divider()
 
+            if filteredDesktopAppHosts.isEmpty {
+                EmptyUpdateFilterView(filter: desktopAppFilter) {
+                    desktopAppFilter = .all
+                }
+            } else {
             ScrollView {
                 LazyVStack(spacing: 8) {
-                    ForEach(model.codexDesktopAppHosts) { host in
+                    ForEach(filteredDesktopAppHosts) { host in
                         CodexDesktopAppMachineRow(
                             host: host,
                             snapshot: model.snapshots[host.id] ?? HostSnapshot(),
@@ -1881,6 +1931,7 @@ private struct CodexView: View {
                     }
                 }
                 .padding(12)
+            }
             }
         }
     }
@@ -4309,6 +4360,63 @@ private struct RouteResultRow: View {
         case .checking: .orange
         case .reachable: .green
         case .unreachable: .red
+        }
+    }
+}
+
+private struct UpdateFilterButton: View {
+    let filter: UpdateMachineFilter
+    let value: Int
+    let color: Color
+    @Binding var selection: UpdateMachineFilter
+
+    var body: some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.15)) {
+                selection = selection == filter ? .all : filter
+            }
+        } label: {
+            SummaryPill(
+                label: filter.displayName,
+                value: "\(value)",
+                color: color,
+                isSelected: selection == filter
+            )
+        }
+        .buttonStyle(.plain)
+        .help(selection == filter ? "Show all machines" : "Filter visible machines by \(filter.displayName.lowercased())")
+        .accessibilityLabel(selection == filter ? "Clear \(filter.displayName) filter" : "Filter by \(filter.displayName)")
+        .accessibilityValue("\(value) machines")
+        .accessibilityAddTraits(selection == filter ? .isSelected : [])
+    }
+}
+
+private struct EmptyUpdateFilterView: View {
+    let filter: UpdateMachineFilter
+    let onReset: () -> Void
+
+    var body: some View {
+        ContentUnavailableView {
+            Label(filter.emptyTitle, systemImage: "line.3.horizontal.decrease.circle")
+        } description: {
+            Text("Choose another status filter to see the remaining machines.")
+        } actions: {
+            Button("Show All Machines", action: onReset)
+                .buttonStyle(.bordered)
+        }
+    }
+}
+
+private extension UpdateMachineFilter {
+    var emptyTitle: String {
+        switch self {
+        case .all: "No machines"
+        case .current: "No current machines"
+        case .updates: "No machines with updates"
+        case .offline: "No offline machines"
+        case .unknown: "No machines with unknown status"
+        case .missing: "No machines missing the app"
+        case .restart: "No machines need a restart"
         }
     }
 }

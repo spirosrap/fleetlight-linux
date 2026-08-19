@@ -4645,6 +4645,85 @@ public enum LinuxUpdateAnalyzer {
     }
 }
 
+public enum UpdateMachineFilter: String, CaseIterable, Identifiable, Equatable, Sendable {
+    case all
+    case current
+    case updates
+    case offline
+    case unknown
+    case missing
+    case restart
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .all: "All"
+        case .current: "Current"
+        case .updates: "Updates"
+        case .offline: "Offline"
+        case .unknown: "Unknown"
+        case .missing: "Missing"
+        case .restart: "Restart"
+        }
+    }
+}
+
+public enum UpdateMachineFilterMatcher {
+    public static func matches(
+        codexCLIState state: CodexFleetVersionState,
+        filter: UpdateMachineFilter
+    ) -> Bool {
+        switch (filter, state) {
+        case (.all, _), (.current, .current), (.updates, .updateAvailable),
+             (.offline, .offline), (.unknown, .unavailable):
+            true
+        default:
+            false
+        }
+    }
+
+    public static func matches(
+        desktopAppState state: CodexDesktopAppReleaseState,
+        filter: UpdateMachineFilter
+    ) -> Bool {
+        switch (filter, state) {
+        case (.all, _), (.current, .current), (.updates, .updateAvailable),
+             (.offline, .offline), (.unknown, .unavailable), (.missing, .missing):
+            true
+        default:
+            false
+        }
+    }
+
+    public static func matches(
+        linuxSnapshot snapshot: LinuxUpdateSnapshot,
+        filter: UpdateMachineFilter
+    ) -> Bool {
+        switch filter {
+        case .all:
+            return true
+        case .current:
+            return snapshot.state == .current
+        case .updates:
+            return snapshot.state == .updateAvailable
+        case .offline:
+            return snapshot.state == .offline
+        case .unknown:
+            switch snapshot.state {
+            case .notChecked, .checking, .unsupported, .failed:
+                return true
+            case .current, .updateAvailable, .offline:
+                return false
+            }
+        case .missing:
+            return false
+        case .restart:
+            return snapshot.rebootRequired
+        }
+    }
+}
+
 public enum LinuxUpdateRecoveryPlanner {
     public static func hostsToRecheck(
         hosts: [FleetHost],

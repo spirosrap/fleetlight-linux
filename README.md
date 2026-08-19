@@ -101,6 +101,7 @@ Supported machine fields:
 - Cached checks of OpenAI’s official macOS appcast plus per-machine Linux APT candidates, with targeted updates for outdated machines only
 - Optional one-time alerts when a new Codex CLI or ChatGPT desktop app release affects an online machine, with visible check freshness and per-release deduplication
 - Unified Codex Update Center with an explicitly read-only **Check All** action that refreshes installed versions, release sources, Linux package metadata, and the mobile feed with visible progress and a timestamped result; its separate confirmed update action still runs outdated CLI machines first and desktop apps second
+- Clickable Current, Updates, Offline, Unknown, Missing, and Restart counters that filter visible update rows without narrowing fleet-wide maintenance actions
 - Linux System Update Center with distro and kernel versions, pending system/Snap/Flatpak counts, and installed-to-available package versions
 - Package-health checks that detect incomplete `dpkg` configuration even when no upgrades remain, plus actionable DKMS, package, lock, and disk failure details
 - Confirmed per-machine updates or restart-safe sequential fleet updates through apt, dnf, yum, pacman, zypper, or apk, followed by availability verification
