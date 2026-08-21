@@ -3725,6 +3725,42 @@ public enum ProbeParser {
     }
 }
 
+public enum TailscaleServiceProbe {
+    public static func shellCommand() -> String {
+        #"""
+        if command -v tailscale >/dev/null 2>&1; then
+          tailscale_json=$(tailscale status --json --peers=false 2>/dev/null)
+          tailscale_rc=$?
+          tailscale_backend=$(printf '%s\n' "$tailscale_json" | sed -n 's/.*"BackendState"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | sed -n '1p')
+          tailscale_expiry=$(printf '%s\n' "$tailscale_json" | sed -n 's/.*"KeyExpiry"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | sed -n '1p')
+          tailscale_expiry_state=none
+          case "$tailscale_expiry" in
+            ''|0001-01-01T00:00:00*) ;;
+            *)
+              tailscale_expiry_normalized=$(printf '%s' "$tailscale_expiry" | sed 's/\.[0-9][0-9]*Z$/Z/')
+              tailscale_expiry_epoch=$(date -u -d "$tailscale_expiry_normalized" +%s 2>/dev/null || date -j -u -f '%Y-%m-%dT%H:%M:%SZ' "$tailscale_expiry_normalized" +%s 2>/dev/null)
+              tailscale_now_epoch=$(date -u +%s)
+              if [ -z "$tailscale_expiry_epoch" ]; then tailscale_expiry_state=invalid
+              elif [ "$tailscale_expiry_epoch" -le "$tailscale_now_epoch" ]; then tailscale_expiry_state=expired
+              elif [ "$tailscale_expiry_epoch" -le "$((tailscale_now_epoch + 604800))" ]; then tailscale_expiry_state=soon
+              else tailscale_expiry_state=future
+              fi
+              ;;
+          esac
+          if [ "$tailscale_expiry_state" = expired ]; then printf 'SERVICE=tailscale|stopped|Login expired\n'
+          elif [ "$tailscale_expiry_state" = soon ]; then printf 'SERVICE=tailscale|degraded|Login expires within 7 days\n'
+          elif [ "$tailscale_expiry_state" = invalid ]; then printf 'SERVICE=tailscale|degraded|Key expiry unreadable\n'
+          elif [ "$tailscale_backend" = Running ]; then printf 'SERVICE=tailscale|healthy|Connected\n'
+          elif [ "$tailscale_backend" = NeedsLogin ]; then printf 'SERVICE=tailscale|stopped|Sign in required\n'
+          elif [ "$tailscale_backend" = Starting ]; then printf 'SERVICE=tailscale|degraded|Starting\n'
+          elif [ "$tailscale_backend" = Stopped ] || [ "$tailscale_backend" = NoState ]; then printf 'SERVICE=tailscale|stopped|Backend stopped\n'
+          elif [ "$tailscale_rc" -ne 0 ]; then printf 'SERVICE=tailscale|stopped|Backend unavailable\n'
+          else printf 'SERVICE=tailscale|degraded|Status unreadable\n'; fi
+        else printf 'SERVICE=tailscale|unavailable|CLI missing\n'; fi
+        """#
+    }
+}
+
 public enum RemoteCommandBuilder {
     public static func build(services: [ServiceKind]) -> String {
         let marker = """
@@ -3833,11 +3869,7 @@ public enum RemoteCommandBuilder {
     private static func serviceCommand(_ service: ServiceKind) -> String {
         switch service {
         case .tailscale:
-            return """
-            if command -v tailscale >/dev/null 2>&1; then
-              if tailscale status --json >/dev/null 2>&1; then printf 'SERVICE=tailscale|healthy|Connected\n'; else printf 'SERVICE=tailscale|stopped|Backend unavailable\n'; fi
-            else printf 'SERVICE=tailscale|unavailable|CLI missing\n'; fi
-            """
+            return TailscaleServiceProbe.shellCommand()
         case .docker:
             return """
             if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet docker 2>/dev/null; then printf 'SERVICE=docker|healthy|Daemon active\n'

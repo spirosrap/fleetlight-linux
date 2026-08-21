@@ -37,6 +37,30 @@ private final class Harness {
         }
         count += 1
     }
+
+    func shellOutput(_ script: String, _ message: String) -> String {
+        let process = Process()
+        let output = Pipe()
+        let errors = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", script]
+        process.standardOutput = output
+        process.standardError = errors
+        do {
+            try process.run()
+            process.waitUntilExit()
+        } catch {
+            fputs("FAIL: \(message) (\(error))\n", stderr)
+            exit(1)
+        }
+        guard process.terminationStatus == 0 else {
+            let detail = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            fputs("FAIL: \(message) (\(detail))\n", stderr)
+            exit(1)
+        }
+        count += 1
+        return String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    }
 }
 
 struct LegacyObserverStatusSnapshot: Decodable {
@@ -601,11 +625,42 @@ test.require(command.contains("setopt NULL_GLOB"), "remote command should make a
 test.require(!command.contains("find \"$HOME/.nvm/versions/node\""), "routine probes should not recursively scan the NVM tree")
 test.require(command.contains("!seen[$0]++"), "remote command should avoid probing duplicate Codex paths")
 test.require(command.contains("SERVICE=tailscale"), "remote command should include Tailscale")
+test.require(command.contains("BackendState") && command.contains("KeyExpiry"), "Tailscale checks should inspect backend login state and key expiry")
 test.require(command.contains("SERVICE=plex"), "remote command should include Plex")
 test.require(command.contains("SERVICE=samba"), "remote command should include Samba")
 test.require(!command.contains("SERVICE=docker"), "remote command should exclude unconfigured services")
 test.require(command.range(of: "SERVICE=tailscale")!.lowerBound < command.range(of: "os=$(uname -s)")!.lowerBound, "service checks should launch before slower platform facts")
 test.require(command.hasSuffix("wait"), "remote command should wait for all concurrent fact and service checks")
+let tailscaleCommand = TailscaleServiceProbe.shellCommand()
+test.requireValidShell(tailscaleCommand, "Tailscale health checks should remain valid POSIX shell")
+@MainActor
+func tailscaleProbeOutput(json: String, exitCode: Int = 0) -> String {
+    test.shellOutput(
+        """
+        tailscale() {
+          cat <<'FLEETLIGHT_TAILSCALE_JSON'
+        \(json)
+        FLEETLIGHT_TAILSCALE_JSON
+          return \(exitCode)
+        }
+        \(tailscaleCommand)
+        """,
+        "Tailscale health probe should execute"
+    )
+}
+let tailscaleNeedsLogin = tailscaleProbeOutput(json: #"{"BackendState":"NeedsLogin","Self":{"KeyExpiry":null}}"#)
+test.require(
+    tailscaleNeedsLogin.contains("SERVICE=tailscale|stopped|Sign in required")
+        && !tailscaleNeedsLogin.contains("|healthy|"),
+    "a successful Tailscale status command must not report NeedsLogin as healthy"
+)
+let tailscaleExpired = tailscaleProbeOutput(json: #"{"BackendState":"Running","Self":{"KeyExpiry":"2020-01-01T00:00:00Z"}}"#)
+test.require(tailscaleExpired.contains("SERVICE=tailscale|stopped|Login expired"), "an expired Tailscale key should require attention even before the backend changes state")
+let tailscaleSoonDate = ISO8601DateFormatter().string(from: Date().addingTimeInterval(24 * 60 * 60))
+let tailscaleSoon = tailscaleProbeOutput(json: "{\"BackendState\":\"Running\",\"Self\":{\"KeyExpiry\":\"\(tailscaleSoonDate)\"}}")
+test.require(tailscaleSoon.contains("SERVICE=tailscale|degraded|Login expires within 7 days"), "an imminent Tailscale key expiry should warn before connectivity is lost")
+let tailscaleHealthy = tailscaleProbeOutput(json: #"{"BackendState":"Running","Self":{"KeyExpiry":"2099-01-01T00:00:00Z"}}"#)
+test.require(tailscaleHealthy.contains("SERVICE=tailscale|healthy|Connected"), "a running Tailscale backend with a valid key should remain healthy")
 
 let sshArguments = SSHCommandArguments.build(
     routeAlias: "example-route",
