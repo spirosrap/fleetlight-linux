@@ -488,16 +488,29 @@ final class FleetModel: ObservableObject {
         }
     }
 
+    func linuxUpdatePresentation(for host: FleetHost) -> LinuxUpdatePresentation {
+        LinuxUpdatePresentationResolver.resolve(
+            hostSnapshot: snapshots[host.id],
+            packageSnapshot: linuxUpdateSnapshots[host.id] ?? LinuxUpdateSnapshot()
+        )
+    }
+
+    private var effectiveLinuxUpdateSnapshots: [String: LinuxUpdateSnapshot] {
+        Dictionary(uniqueKeysWithValues: linuxUpdateHosts.map { host in
+            (host.id, linuxUpdatePresentation(for: host).effectiveSnapshot)
+        })
+    }
+
     var linuxUpdateSummary: LinuxUpdateSummary {
-        LinuxUpdateAnalyzer.summarize(hosts: linuxUpdateHosts, snapshots: linuxUpdateSnapshots)
+        LinuxUpdateAnalyzer.summarize(hosts: linuxUpdateHosts, snapshots: effectiveLinuxUpdateSnapshots)
     }
 
     var linuxUpdateAvailableHosts: [FleetHost] {
-        LinuxUpdateAnalyzer.availableHosts(hosts: linuxUpdateHosts, snapshots: linuxUpdateSnapshots)
+        linuxUpdateHosts.filter { linuxUpdatePresentation(for: $0).canUpdate }
     }
 
     var linuxRestartRequiredHosts: [FleetHost] {
-        LinuxUpdateAnalyzer.restartRequiredHosts(hosts: linuxUpdateHosts, snapshots: linuxUpdateSnapshots)
+        linuxUpdateHosts.filter { linuxUpdatePresentation(for: $0).canRestart }
     }
 
     var linuxRestartVerificationSummary: LinuxRestartVerificationSummary {
@@ -1602,10 +1615,14 @@ final class FleetModel: ObservableObject {
     private func publishMobileFeed() -> Bool {
         let feedHosts = visibleHosts
         let hostsByID = Dictionary(uniqueKeysWithValues: feedHosts.map { ($0.id, $0) })
+        let linuxPresentationsByID = Dictionary(uniqueKeysWithValues: feedHosts.compactMap { host in
+            host.supportsLinuxUpdates ? (host.id, linuxUpdatePresentation(for: host)) : nil
+        })
 
         let mobileHosts = feedHosts.map { host -> MobileFeedHost in
             let snapshot = snapshots[host.id] ?? HostSnapshot()
             let connection = FleetConnectionClassifier.status(for: snapshot)
+            let linuxPresentation = linuxPresentationsByID[host.id]
             let warnings = PerformanceEvaluator.warnings(
                 snapshot: snapshot,
                 thresholds: performanceThresholds
@@ -1620,8 +1637,8 @@ final class FleetModel: ObservableObject {
             }
             if !warnings.isEmpty { issueTypes.append("slow") }
             if hasAlerts { issueTypes.append("alerts") }
-            if linuxUpdateSnapshots[host.id]?.rebootRequired == true { issueTypes.append("restart") }
-            if linuxUpdateSnapshots[host.id]?.state == .updateAvailable { issueTypes.append("updates") }
+            if linuxPresentation?.canRestart == true { issueTypes.append("restart") }
+            if linuxPresentation?.canUpdate == true { issueTypes.append("updates") }
 
             let state: String
             switch connection {
@@ -1683,7 +1700,7 @@ final class FleetModel: ObservableObject {
                 codexMacAppBuild: isMacDesktopApp ? snapshot.codexDesktopAppBuild : nil,
                 fleetlightVersion: fleetlightVersion,
                 isPinned: pinnedHostIDs.contains(host.id),
-                restartRequired: linuxUpdateSnapshots[host.id]?.rebootRequired ?? snapshot.linuxRestartRequired,
+                restartRequired: linuxPresentation?.canRestart ?? snapshot.linuxRestartRequired,
                 services: snapshot.services.map {
                     MobileFeedService(
                         kind: $0.kind.rawValue,
@@ -1704,18 +1721,20 @@ final class FleetModel: ObservableObject {
 
         let linuxUpdates = feedHosts.compactMap { host -> MobileFeedLinuxUpdate? in
             guard host.supportsLinuxUpdates else { return nil }
-            let snapshot = linuxUpdateSnapshots[host.id] ?? LinuxUpdateSnapshot()
+            let presentation = linuxPresentationsByID[host.id]
+                ?? linuxUpdatePresentation(for: host)
+            let snapshot = presentation.packageSnapshot
             return MobileFeedLinuxUpdate(
                 hostId: host.id,
                 hostName: host.displayName,
-                state: snapshot.state.rawValue,
-                detail: MobileFeedSanitizer.redact(snapshot.detail),
+                state: presentation.wireState,
+                detail: MobileFeedSanitizer.redact(presentation.displayDetail),
                 packageManager: snapshot.packageManager,
-                availableCount: snapshot.totalUpdateCount,
+                availableCount: presentation.activeUpdateCount,
                 securityCount: snapshot.securityUpdateCount,
                 snapCount: snapshot.snapUpdateCount,
                 flatpakCount: snapshot.flatpakUpdateCount,
-                restartRequired: snapshot.rebootRequired,
+                restartRequired: presentation.canRestart,
                 checkedAt: snapshot.checkedAt
             )
         }
@@ -2531,14 +2550,17 @@ final class FleetModel: ObservableObject {
         reconcileClearedRestartDetails()
         await reconcileLinuxUpdateFailuresVerifiedCurrent(for: Set(targets.map(\.id)))
         let summary = linuxUpdateSummary
-        notice = summary.updateAvailableCount > 0
-            ? "\(summary.totalPendingUpdates) Linux update\(summary.totalPendingUpdates == 1 ? "" : "s") available on \(summary.updateAvailableCount) machine\(summary.updateAvailableCount == 1 ? "" : "s")"
-            : "Linux update check complete · no known updates"
+        notice = LinuxUpdateSummaryText.checkCompletion(for: summary)
     }
 
     func updateLinux(on host: FleetHost) async {
         guard linuxUpdateHosts.contains(where: { $0.id == host.id }) else {
             notice = "Linux updates are not enabled for \(host.displayName)"
+            return
+        }
+        let presentation = linuxUpdatePresentation(for: host)
+        guard presentation.canUpdate else {
+            notice = "Linux update not started for \(host.displayName) · \(presentation.displayDetail)"
             return
         }
         await performLinuxUpdates(on: [host])
@@ -2556,7 +2578,7 @@ final class FleetModel: ObservableObject {
         }
         let targets = linuxUpdateAvailableHosts
         guard !targets.isEmpty else {
-            notice = "No Linux package updates are available"
+            notice = LinuxUpdateSummaryText.noAvailableAction(for: linuxUpdateSummary)
             return
         }
         await performLinuxUpdates(on: targets)
@@ -2753,8 +2775,9 @@ final class FleetModel: ObservableObject {
     }
 
     private func restartLinux(on host: FleetHost, mobileControlJobID: UUID?) async {
-        guard linuxUpdateSnapshots[host.id]?.rebootRequired == true else {
-            notice = "Linux does not currently report a required restart for \(host.displayName)"
+        let presentation = linuxUpdatePresentation(for: host)
+        guard presentation.canRestart else {
+            notice = "Linux restart not started for \(host.displayName) · \(presentation.displayDetail)"
             return
         }
         await performLinuxRestarts(on: [host], mobileControlJobID: mobileControlJobID)
@@ -3875,6 +3898,7 @@ final class FleetModel: ObservableObject {
 
         for host in targets {
             let supportsLinuxMaintenance = linuxUpdateHosts.contains(where: { $0.id == host.id })
+            let linuxPresentation = linuxUpdatePresentation(for: host)
             let eligible = MobileControlActionPolicy.isEligible(
                 action: request.action,
                 hostIsOnline: snapshots[host.id]?.state == .online,
@@ -3882,9 +3906,8 @@ final class FleetModel: ObservableObject {
                 supportsLinuxUpdates: supportsLinuxMaintenance,
                 codexCliUpdateAvailable: codexFleetVersionState(for: host) == .updateAvailable,
                 codexMacAppUpdateAvailable: codexDesktopAppUpdateAvailableHosts.contains(where: { $0.id == host.id }),
-                linuxUpdateAvailable: linuxUpdateHosts.contains(where: { $0.id == host.id })
-                    && linuxUpdateSnapshots[host.id]?.state == .updateAvailable,
-                restartRequired: linuxUpdateSnapshots[host.id]?.rebootRequired == true
+                linuxUpdateAvailable: supportsLinuxMaintenance && linuxPresentation.canUpdate,
+                restartRequired: supportsLinuxMaintenance && linuxPresentation.canRestart
             )
             guard eligible else {
                 return .failure(MobileControlTargetError(
@@ -4198,7 +4221,7 @@ final class FleetModel: ObservableObject {
             let supportsLinuxMaintenance = linuxMaintenanceHosts.contains(host.id)
             let linuxUpdateAvailable = supportsLinuxMaintenance && linuxAvailable.contains(host.id)
             let restartRequired = supportsLinuxMaintenance
-                && linuxUpdateSnapshots[host.id]?.rebootRequired == true
+                && linuxUpdatePresentation(for: host).canRestart
             let desktopAppPlatform = snapshot.codexDesktopAppPlatform ?? host.codexDesktopAppPlatform
             let desktopAppProvider = snapshot.codexDesktopAppUpdateProvider
             let desktopAppAvailableVersion = CodexDesktopAppReleaseChecker.availableVersion(
@@ -4665,7 +4688,10 @@ final class FleetModel: ObservableObject {
         let historyBatch = await MetricHistoryStore.shared.append(snapshots: [host.id: snapshot])
         appendHistoryBatch(historyBatch)
         await logProbe(hostID: host.id, snapshot: snapshot)
-        notice = "\(host.displayName) refreshed"
+        let feedPublished = publishMobileFeed()
+        notice = feedPublished
+            ? "\(host.displayName) refreshed"
+            : "\(host.displayName) refreshed · mobile feed publication failed"
     }
 
     func testRoutes(for host: FleetHost) async {

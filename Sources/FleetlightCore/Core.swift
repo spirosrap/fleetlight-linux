@@ -4167,6 +4167,102 @@ public struct LinuxUpdateSnapshot: Codable, Equatable, Sendable {
     }
 }
 
+public struct LinuxUpdatePresentation: Equatable, Sendable {
+    public let connectionStatus: FleetConnectionStatus
+    public let packageSnapshot: LinuxUpdateSnapshot
+
+    public init(connectionStatus: FleetConnectionStatus, packageSnapshot: LinuxUpdateSnapshot) {
+        self.connectionStatus = connectionStatus
+        self.packageSnapshot = packageSnapshot
+    }
+
+    public var effectiveState: LinuxUpdateState {
+        switch connectionStatus {
+        case .online:
+            packageSnapshot.state == .offline ? .failed : packageSnapshot.state
+        case .offline:
+            .offline
+        case .accessIssue:
+            .failed
+        case .pending:
+            .checking
+        }
+    }
+
+    public var canUpdate: Bool {
+        connectionStatus == .online && packageSnapshot.state == .updateAvailable
+    }
+
+    public var canRestart: Bool {
+        connectionStatus == .online && packageSnapshot.rebootRequired
+    }
+
+    public var activeUpdateCount: Int {
+        canUpdate ? packageSnapshot.totalUpdateCount : 0
+    }
+
+    public var displayDetail: String {
+        switch connectionStatus {
+        case .online:
+            packageSnapshot.detail
+        case .offline:
+            "Machine offline · showing the last package check"
+        case .accessIssue:
+            "Monitoring access issue · showing the last package check"
+        case .pending:
+            "Checking machine connection · showing the last package check"
+        }
+    }
+
+    public var wireState: String {
+        switch connectionStatus {
+        case .online:
+            switch packageSnapshot.state {
+            case .offline: "packageStale"
+            case .checking: "packageChecking"
+            default: packageSnapshot.state.rawValue
+            }
+        case .offline:
+            "offline"
+        case .accessIssue:
+            "accessIssue"
+        case .pending:
+            "connectionChecking"
+        }
+    }
+
+    public var effectiveSnapshot: LinuxUpdateSnapshot {
+        LinuxUpdateSnapshot(
+            state: effectiveState,
+            distribution: packageSnapshot.distribution,
+            kernelVersion: packageSnapshot.kernelVersion,
+            packageManager: packageSnapshot.packageManager,
+            packageUpdateCount: packageSnapshot.packageUpdateCount,
+            securityUpdateCount: packageSnapshot.securityUpdateCount,
+            snapUpdateCount: packageSnapshot.snapUpdateCount,
+            flatpakUpdateCount: packageSnapshot.flatpakUpdateCount,
+            availablePackages: packageSnapshot.availablePackages,
+            rebootRequired: canRestart,
+            restartCheckedAt: packageSnapshot.restartCheckedAt,
+            checkedAt: packageSnapshot.checkedAt,
+            detail: displayDetail
+        )
+    }
+}
+
+public enum LinuxUpdatePresentationResolver {
+    public static func resolve(
+        hostSnapshot: HostSnapshot?,
+        packageSnapshot: LinuxUpdateSnapshot
+    ) -> LinuxUpdatePresentation {
+        let connectionStatus = hostSnapshot.map(FleetConnectionClassifier.status(for:)) ?? .pending
+        return LinuxUpdatePresentation(
+            connectionStatus: connectionStatus,
+            packageSnapshot: packageSnapshot
+        )
+    }
+}
+
 public struct LinuxUpdateSummary: Equatable, Sendable {
     public let currentCount: Int
     public let updateAvailableCount: Int
@@ -4180,6 +4276,60 @@ public struct LinuxUpdateSummary: Equatable, Sendable {
         self.offlineCount = offlineCount
         self.unavailableCount = unavailableCount
         self.totalPendingUpdates = totalPendingUpdates
+    }
+}
+
+public enum LinuxUpdateSummaryText {
+    public static func header(for summary: LinuxUpdateSummary) -> String {
+        if summary.updateAvailableCount > 0 {
+            return appendingCoverage(
+                to: "\(summary.totalPendingUpdates) package update\(summary.totalPendingUpdates == 1 ? "" : "s") available",
+                summary: summary
+            )
+        }
+        if let coverage = coverageDetail(for: summary) {
+            return "Update status incomplete · \(coverage)"
+        }
+        return "No known package updates"
+    }
+
+    public static func checkCompletion(for summary: LinuxUpdateSummary) -> String {
+        if summary.updateAvailableCount > 0 {
+            return appendingCoverage(
+                to: "\(summary.totalPendingUpdates) Linux update\(summary.totalPendingUpdates == 1 ? "" : "s") available on \(summary.updateAvailableCount) machine\(summary.updateAvailableCount == 1 ? "" : "s")",
+                summary: summary
+            )
+        }
+        if let coverage = coverageDetail(for: summary) {
+            return "Linux update check incomplete · \(coverage)"
+        }
+        return "Linux update check complete · no known updates"
+    }
+
+    public static func noAvailableAction(for summary: LinuxUpdateSummary) -> String {
+        if summary.updateAvailableCount > 0 {
+            return checkCompletion(for: summary)
+        }
+        if let coverage = coverageDetail(for: summary) {
+            return "Linux update status incomplete · \(coverage)"
+        }
+        return "No Linux package updates are available"
+    }
+
+    private static func appendingCoverage(to message: String, summary: LinuxUpdateSummary) -> String {
+        guard let coverage = coverageDetail(for: summary) else { return message }
+        return "\(message) · \(coverage)"
+    }
+
+    private static func coverageDetail(for summary: LinuxUpdateSummary) -> String? {
+        var parts: [String] = []
+        if summary.offlineCount > 0 {
+            parts.append("\(summary.offlineCount) machine\(summary.offlineCount == 1 ? "" : "s") offline")
+        }
+        if summary.unavailableCount > 0 {
+            parts.append("\(summary.unavailableCount) machine\(summary.unavailableCount == 1 ? "" : "s") not verified")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }
 
@@ -4650,10 +4800,11 @@ public enum LinuxUpdateAnalyzer {
 
         for host in hosts {
             let snapshot = snapshots[host.id] ?? LinuxUpdateSnapshot()
-            totalPendingUpdates += snapshot.totalUpdateCount
             switch snapshot.state {
             case .current: currentCount += 1
-            case .updateAvailable: updateAvailableCount += 1
+            case .updateAvailable:
+                updateAvailableCount += 1
+                totalPendingUpdates += snapshot.totalUpdateCount
             case .offline: offlineCount += 1
             case .notChecked, .checking, .unsupported, .failed: unavailableCount += 1
             }

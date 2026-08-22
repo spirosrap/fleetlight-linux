@@ -813,7 +813,7 @@ private struct LinuxUpdatesView: View {
     private var filteredHosts: [FleetHost] {
         model.linuxUpdateHosts.filter { host in
             UpdateMachineFilterMatcher.matches(
-                linuxSnapshot: model.linuxUpdateSnapshots[host.id] ?? LinuxUpdateSnapshot(),
+                linuxSnapshot: model.linuxUpdatePresentation(for: host).effectiveSnapshot,
                 filter: selectedFilter
             )
         }
@@ -1020,7 +1020,7 @@ private struct LinuxUpdatesView: View {
                             ForEach(filteredHosts) { host in
                                 LinuxMachineUpdateRow(
                                     host: host,
-                                    snapshot: model.linuxUpdateSnapshots[host.id] ?? LinuxUpdateSnapshot(),
+                                    presentation: model.linuxUpdatePresentation(for: host),
                                     progress: model.linuxUpdates[host.id],
                                     restartProgress: model.linuxRestarts[host.id],
                                     isBusy: isBusy,
@@ -1163,13 +1163,7 @@ private struct LinuxUpdatesView: View {
         if model.isCheckingLinuxUpdates {
             return "Refreshing package metadata across the Linux fleet…"
         }
-        if model.linuxUpdateSummary.totalPendingUpdates > 0 {
-            return "\(model.linuxUpdateSummary.totalPendingUpdates) package update\(model.linuxUpdateSummary.totalPendingUpdates == 1 ? "" : "s") available"
-        }
-        if model.linuxUpdateSummary.unavailableCount == model.linuxUpdateHosts.count {
-            return "Check for available system, Snap, and Flatpak versions"
-        }
-        return "No known package updates"
+        return LinuxUpdateSummaryText.header(for: model.linuxUpdateSummary)
     }
 }
 
@@ -1255,13 +1249,17 @@ private struct ObserverStatusDetailRow: View {
 
 private struct LinuxMachineUpdateRow: View {
     let host: FleetHost
-    let snapshot: LinuxUpdateSnapshot
+    let presentation: LinuxUpdatePresentation
     let progress: HostLinuxUpdateProgress?
     let restartProgress: HostLinuxRestartProgress?
     let isBusy: Bool
     let isRestartBusy: Bool
     let onUpdate: () -> Void
     let onRestart: () -> Void
+
+    private var snapshot: LinuxUpdateSnapshot {
+        presentation.packageSnapshot
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -1301,7 +1299,7 @@ private struct LinuxMachineUpdateRow: View {
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(statusColor)
                         .lineLimit(1)
-                    if snapshot.state == .updateAvailable {
+                    if presentation.canUpdate {
                         Button("Update", action: onUpdate)
                             .buttonStyle(.bordered)
                             .controlSize(.small)
@@ -1312,7 +1310,12 @@ private struct LinuxMachineUpdateRow: View {
                             .buttonStyle(.bordered)
                             .tint(.orange)
                             .controlSize(.small)
-                            .disabled(isRestartBusy)
+                            .disabled(isRestartBusy || !presentation.canRestart)
+                            .help(
+                                presentation.canRestart
+                                    ? "Restart this machine and verify it returns"
+                                    : "Restart is unavailable until the machine is online"
+                            )
                     }
                 }
             }
@@ -1350,7 +1353,7 @@ private struct LinuxMachineUpdateRow: View {
 
             if let checkedAt = snapshot.checkedAt {
                 Label(
-                    "Checked \(checkedAt.formatted(date: .abbreviated, time: .shortened))",
+                    "Packages checked \(checkedAt.formatted(date: .abbreviated, time: .shortened))",
                     systemImage: "clock"
                 )
                 .font(.caption2)
@@ -1380,7 +1383,15 @@ private struct LinuxMachineUpdateRow: View {
     }
 
     private var updateDetail: String {
-        if snapshot.state == .notChecked { return snapshot.detail }
+        guard presentation.connectionStatus == .online else {
+            return presentation.displayDetail
+        }
+        switch snapshot.state {
+        case .notChecked, .checking, .offline, .unsupported, .failed:
+            return snapshot.detail
+        case .current, .updateAvailable:
+            break
+        }
         let manager = snapshot.packageManager?.uppercased() ?? "Packages"
         return "\(manager) · \(snapshot.packageUpdateCount) system · \(snapshot.snapUpdateCount) Snap · \(snapshot.flatpakUpdateCount) Flatpak"
     }
@@ -1388,20 +1399,32 @@ private struct LinuxMachineUpdateRow: View {
     private var statusTitle: String {
         if let restartProgress, !restartProgress.phase.isTerminal { return restartStatusTitle }
         if progress?.phase == .updating { return "Updating" }
+        switch presentation.connectionStatus {
+        case .offline: return "Offline"
+        case .accessIssue: return "Access issue"
+        case .pending: return "Checking connection"
+        case .online: break
+        }
         return switch snapshot.state {
-        case .notChecked: "Not checked"
-        case .checking: "Checking"
-        case .current: "Current"
-        case .updateAvailable: "\(snapshot.totalUpdateCount) available"
-        case .offline: "Offline"
-        case .unsupported: "Unsupported"
-        case .failed: "Check failed"
+        case .notChecked: "Online · not checked"
+        case .checking: "Online · checking"
+        case .current: "Online · packages current"
+        case .updateAvailable: "Online · \(snapshot.totalUpdateCount) available"
+        case .offline: "Online · package check stale"
+        case .unsupported: "Online · unsupported"
+        case .failed: "Online · check failed"
         }
     }
 
     private var statusImage: String {
         if let restartProgress, !restartProgress.phase.isTerminal { return "arrow.clockwise.circle" }
         if progress?.phase == .updating { return "arrow.triangle.2.circlepath" }
+        switch presentation.connectionStatus {
+        case .offline: return "wifi.slash"
+        case .accessIssue: return "person.crop.circle.badge.exclamationmark"
+        case .pending: return "arrow.clockwise"
+        case .online: break
+        }
         return switch snapshot.state {
         case .notChecked: "questionmark.circle"
         case .checking: "arrow.clockwise"
@@ -1416,6 +1439,12 @@ private struct LinuxMachineUpdateRow: View {
     private var statusColor: Color {
         if let restartProgress, !restartProgress.phase.isTerminal { return .orange }
         if progress?.phase == .updating { return .blue }
+        switch presentation.connectionStatus {
+        case .offline: return .red
+        case .accessIssue: return .orange
+        case .pending: return .blue
+        case .online: break
+        }
         return switch snapshot.state {
         case .notChecked: .secondary
         case .checking: .blue

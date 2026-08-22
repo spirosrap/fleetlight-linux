@@ -1109,6 +1109,145 @@ test.require(linuxSummary == LinuxUpdateSummary(currentCount: 1, updateAvailable
 test.require(LinuxUpdateAnalyzer.availableHosts(hosts: linuxUpdateHosts, snapshots: ["updates": availableLinuxSnapshot]).map(\.id) == ["updates"], "sequential Linux updates should target only machines with known updates")
 test.require(LinuxUpdateAnalyzer.restartRequiredHosts(hosts: linuxUpdateHosts, snapshots: ["updates": availableLinuxSnapshot, "current-linux": currentLinuxSnapshot]).map(\.id) == ["updates"], "Linux restarts should target only machines reporting restart required")
 
+let offlineLinuxPresentation = LinuxUpdatePresentationResolver.resolve(
+    hostSnapshot: HostSnapshot(state: .unreachable, packetLossPercent: 100),
+    packageSnapshot: availableLinuxSnapshot
+)
+test.require(
+    offlineLinuxPresentation.connectionStatus == .offline
+        && offlineLinuxPresentation.effectiveState == .offline
+        && offlineLinuxPresentation.wireState == "offline"
+        && offlineLinuxPresentation.activeUpdateCount == 0
+        && !offlineLinuxPresentation.canUpdate
+        && !offlineLinuxPresentation.canRestart
+        && !offlineLinuxPresentation.effectiveSnapshot.rebootRequired,
+    "live offline state should override cached package currency and disable Linux maintenance actions"
+)
+let accessIssueLinuxPresentation = LinuxUpdatePresentationResolver.resolve(
+    hostSnapshot: HostSnapshot(state: .unreachable, pingMilliseconds: 12, packetLossPercent: 0),
+    packageSnapshot: currentLinuxSnapshot
+)
+test.require(
+    accessIssueLinuxPresentation.connectionStatus == .accessIssue
+        && accessIssueLinuxPresentation.effectiveState == .failed
+        && accessIssueLinuxPresentation.wireState == "accessIssue"
+        && !accessIssueLinuxPresentation.canUpdate
+        && !accessIssueLinuxPresentation.canRestart
+        && accessIssueLinuxPresentation.displayDetail.contains("access issue"),
+    "ping-reachable SSH failures should remain access issues instead of looking current or offline"
+)
+let pendingLinuxPresentation = LinuxUpdatePresentationResolver.resolve(
+    hostSnapshot: HostSnapshot(state: .waking),
+    packageSnapshot: currentLinuxSnapshot
+)
+test.require(
+    pendingLinuxPresentation.effectiveState == .checking
+        && pendingLinuxPresentation.wireState == "connectionChecking"
+        && !pendingLinuxPresentation.canUpdate
+        && !pendingLinuxPresentation.canRestart,
+    "checking and waking machines should not expose cached Linux actions"
+)
+let packageCheckingLinuxPresentation = LinuxUpdatePresentationResolver.resolve(
+    hostSnapshot: HostSnapshot(state: .online),
+    packageSnapshot: LinuxUpdateSnapshot(
+        state: .checking,
+        checkedAt: Date(timeIntervalSince1970: 1_720_000_000),
+        detail: "Refreshing package metadata…"
+    )
+)
+test.require(
+    packageCheckingLinuxPresentation.connectionStatus == .online
+        && packageCheckingLinuxPresentation.effectiveState == .checking
+        && packageCheckingLinuxPresentation.wireState == "packageChecking",
+    "online package checks should remain distinct from connection checks"
+)
+let recoveredStaleLinuxPresentation = LinuxUpdatePresentationResolver.resolve(
+    hostSnapshot: HostSnapshot(state: .online),
+    packageSnapshot: offlineLinuxSnapshot
+)
+test.require(
+    recoveredStaleLinuxPresentation.connectionStatus == .online
+        && recoveredStaleLinuxPresentation.effectiveState == .failed
+        && recoveredStaleLinuxPresentation.wireState == "packageStale"
+        && recoveredStaleLinuxPresentation.effectiveSnapshot.state == .failed
+        && recoveredStaleLinuxPresentation.effectiveSnapshot.checkedAt == offlineLinuxSnapshot.checkedAt
+        && !recoveredStaleLinuxPresentation.canUpdate
+        && !recoveredStaleLinuxPresentation.canRestart
+        && !UpdateMachineFilterMatcher.matches(
+            linuxSnapshot: recoveredStaleLinuxPresentation.effectiveSnapshot,
+            filter: .offline
+        )
+        && UpdateMachineFilterMatcher.matches(
+            linuxSnapshot: recoveredStaleLinuxPresentation.effectiveSnapshot,
+            filter: .unknown
+        ),
+    "a recovered online machine should expose a stale package check without remaining connectivity-offline"
+)
+let onlineLinuxPresentation = LinuxUpdatePresentationResolver.resolve(
+    hostSnapshot: HostSnapshot(state: .online),
+    packageSnapshot: availableLinuxSnapshot
+)
+test.require(
+    onlineLinuxPresentation.effectiveState == .updateAvailable
+        && onlineLinuxPresentation.activeUpdateCount == availableLinuxSnapshot.totalUpdateCount
+        && onlineLinuxPresentation.canUpdate
+        && onlineLinuxPresentation.canRestart,
+    "online machines should preserve verified package and restart state"
+)
+let offlineCachedUpdateSummary = LinuxUpdateAnalyzer.summarize(
+    hosts: [linuxUpdateHosts[0]],
+    snapshots: ["updates": offlineLinuxPresentation.effectiveSnapshot]
+)
+test.require(
+    offlineCachedUpdateSummary == LinuxUpdateSummary(
+        currentCount: 0,
+        updateAvailableCount: 0,
+        offlineCount: 1,
+        unavailableCount: 0,
+        totalPendingUpdates: 0
+    )
+        && UpdateMachineFilterMatcher.matches(
+            linuxSnapshot: offlineLinuxPresentation.effectiveSnapshot,
+            filter: .offline
+        ),
+    "offline Linux rows should count and filter as offline without advertising cached pending packages"
+)
+let verifiedCurrentLinuxSummary = LinuxUpdateSummary(
+    currentCount: 3,
+    updateAvailableCount: 0,
+    offlineCount: 0,
+    unavailableCount: 0,
+    totalPendingUpdates: 0
+)
+test.require(
+    LinuxUpdateSummaryText.header(for: verifiedCurrentLinuxSummary) == "No known package updates"
+        && LinuxUpdateSummaryText.checkCompletion(for: verifiedCurrentLinuxSummary) == "Linux update check complete · no known updates"
+        && LinuxUpdateSummaryText.noAvailableAction(for: verifiedCurrentLinuxSummary) == "No Linux package updates are available",
+    "fully verified current Linux fleets may report that no updates are known"
+)
+let incompleteLinuxSummary = LinuxUpdateSummary(
+    currentCount: 2,
+    updateAvailableCount: 0,
+    offlineCount: 1,
+    unavailableCount: 2,
+    totalPendingUpdates: 0
+)
+let incompleteLinuxHeader = LinuxUpdateSummaryText.header(for: incompleteLinuxSummary)
+let incompleteLinuxCompletion = LinuxUpdateSummaryText.checkCompletion(for: incompleteLinuxSummary)
+test.require(
+    incompleteLinuxHeader == "Update status incomplete · 1 machine offline · 2 machines not verified"
+        && incompleteLinuxCompletion == "Linux update check incomplete · 1 machine offline · 2 machines not verified"
+        && LinuxUpdateSummaryText.noAvailableAction(for: incompleteLinuxSummary) == "Linux update status incomplete · 1 machine offline · 2 machines not verified"
+        && !incompleteLinuxHeader.lowercased().contains("no known updates")
+        && !incompleteLinuxCompletion.lowercased().contains("no known updates"),
+    "offline, access-issue, and pending Linux machines must prevent no-update claims"
+)
+test.require(
+    LinuxUpdateSummaryText.header(for: linuxSummary) == "4 package updates available · 1 machine offline"
+        && LinuxUpdateSummaryText.checkCompletion(for: linuxSummary) == "4 Linux updates available on 1 machine · 1 machine offline",
+    "Linux update notices should retain coverage gaps alongside known updates"
+)
+
 var refreshRequestQueue = RefreshRequestQueue()
 test.require(!refreshRequestQueue.isQueued, "refresh requests should not start queued")
 test.require(refreshRequestQueue.request(isBlocked: false) == .startNow, "unblocked refresh requests should start immediately")
