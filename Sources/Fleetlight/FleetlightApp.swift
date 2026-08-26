@@ -23,10 +23,6 @@ struct FleetlightApp: App {
             .task { await model.start() }
         }
         .menuBarExtraStyle(.window)
-
-        Settings {
-            FleetSettingsView(model: model)
-        }
     }
 }
 
@@ -461,10 +457,14 @@ private struct FleetMenuView: View {
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
-                SettingsLink {
-                    Image(systemName: "gearshape")
+                Button {
+                    SettingsWindowPresenter.shared.present(model: model)
+                } label: {
+                    Label("Settings", systemImage: "gearshape")
                 }
+                .accessibilityIdentifier("fleetlight.settings")
                 .help("Fleetlight Settings")
+                .fixedSize()
                 Spacer()
                 Button("Quit") { NSApplication.shared.terminate(nil) }
             }
@@ -3816,7 +3816,7 @@ private struct IncidentRow: View {
     }
 }
 
-private struct FleetSettingsView: View {
+struct FleetSettingsView: View {
     @ObservedObject var model: FleetModel
     @State private var machineEditor: MachineEditorContext?
     @State private var accessSetupHost: FleetHost?
@@ -4017,7 +4017,14 @@ private struct FleetSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 520, height: 780)
+        .frame(
+            minWidth: 536,
+            idealWidth: 696,
+            maxWidth: .infinity,
+            minHeight: 596,
+            idealHeight: 736,
+            maxHeight: .infinity
+        )
         .padding(12)
         .sheet(item: $machineEditor) { context in
             MachineEditorView(

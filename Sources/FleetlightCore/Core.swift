@@ -33,6 +33,28 @@ public enum FleetlightVersion {
     }
 }
 
+public enum SettingsWindowPresentationStep: Equatable, Sendable {
+    case createWindow
+    case showWindow
+    case activateApplication
+    case orderFront
+    case repeatAfterCurrentEvent
+}
+
+public enum SettingsWindowPresentationPolicy {
+    /// Menu-bar-only apps need to own and activate their auxiliary windows.
+    /// Repeating the front-ordering work on the next main-loop turn prevents
+    /// the closing MenuBarExtra panel from reclaiming focus after the click.
+    public static func steps(hasReusableWindow: Bool) -> [SettingsWindowPresentationStep] {
+        (hasReusableWindow ? [] : [.createWindow]) + [
+            .showWindow,
+            .activateApplication,
+            .orderFront,
+            .repeatAfterCurrentEvent,
+        ]
+    }
+}
+
 public enum LaunchAtLoginRegistrationStatus: Equatable, Sendable {
     case enabled
     case notRegistered

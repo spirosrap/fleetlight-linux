@@ -53,7 +53,7 @@ On first launch Fleetlight creates:
 ~/Library/Application Support/Fleetlight Public/fleet.json
 ```
 
-Open Settings → Machines to add, edit, test, hide, or remove machines with validation and a confirmation before destructive changes. The Advanced buttons still let you open or reload `fleet.json` directly, and a documented generic template is included as [`fleet.example.json`](fleet.example.json).
+Click the labeled **Settings** button in Fleetlight's footer, then use **Machines on this observer** to add, edit, test, hide, or remove machines with validation and a confirmation before destructive changes. The Advanced buttons still let you open or reload `fleet.json` directly, and a documented generic template is included as [`fleet.example.json`](fleet.example.json).
 
 Each observer Mac keeps its own machine configuration. Apply the same changes on every observer to keep their reports and the Android companion consistent.
 
@@ -70,7 +70,7 @@ Host home-server
   IdentityFile ~/.ssh/id_ed25519
 ```
 
-For a new machine, Settings → Machines → Set Up Access can create a private SSH alias, generate a dedicated per-observer key, and open Terminal for any key-passphrase, remote-password, and host-fingerprint prompts. The optional Full Administrator step installs a validated passwordless-sudo rule for unattended updates and restarts only after a separate warning and confirmation. Fleetlight never enables operating-system auto-login, root login, or relaxed host-key checking.
+For a new machine, **Settings → Machines on this observer → Set Up Access** can create a private SSH alias, generate a dedicated per-observer key, and open Terminal for any key-passphrase, remote-password, and host-fingerprint prompts. The optional Full Administrator step installs a validated passwordless-sudo rule for unattended updates and restarts only after a separate warning and confirmation. Fleetlight never enables operating-system auto-login, root login, or relaxed host-key checking.
 
 Supported machine fields:
 

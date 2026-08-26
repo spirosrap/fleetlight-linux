@@ -74,6 +74,25 @@ test.require(FleetlightVersion.displayLabel(version: "1.32", build: "36") == "v1
 test.require(FleetlightVersion.displayLabel(version: "1.32", build: nil) == "v1.32", "app version labels should support a missing build")
 test.require(FleetlightVersion.displayLabel(version: nil, build: "36") == "Build 36", "app version labels should support a build-only bundle")
 test.require(FleetlightVersion.displayLabel(version: "  ", build: nil) == "Development", "app version labels should identify unbundled development runs")
+test.require(
+    SettingsWindowPresentationPolicy.steps(hasReusableWindow: false) == [
+        .createWindow,
+        .showWindow,
+        .activateApplication,
+        .orderFront,
+        .repeatAfterCurrentEvent,
+    ],
+    "the first Settings click should create, activate, and front a retained window after the menu event"
+)
+test.require(
+    SettingsWindowPresentationPolicy.steps(hasReusableWindow: true) == [
+        .showWindow,
+        .activateApplication,
+        .orderFront,
+        .repeatAfterCurrentEvent,
+    ],
+    "later Settings clicks should reopen the retained window instead of creating duplicates"
+)
 test.require(LaunchAtLoginPolicy.desiredEnabled(storedPreference: nil), "existing installs without a stored login preference should default to enabled")
 test.require(!LaunchAtLoginPolicy.desiredEnabled(storedPreference: false), "an explicit launch-at-login opt-out should persist")
 test.require(
