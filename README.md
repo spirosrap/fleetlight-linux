@@ -10,7 +10,7 @@ The public edition starts with one safe entry—This Mac. It contains no bundled
 - Swift 6 / Xcode command-line tools
 - Key-based SSH aliases in `~/.ssh/config` for remote machines
 
-Fleetlight runs SSH non-interactively with strict timeouts. It never stores SSH passwords or private keys.
+Fleetlight runs SSH non-interactively with strict timeouts. It never stores SSH passwords or reads/exports private keys; OpenSSH keeps the dedicated key in `~/.ssh` and macOS Keychain protects its passphrase.
 
 ## Build and run
 
@@ -50,10 +50,14 @@ The optional panel smoke test uses System Events and therefore needs Accessibili
 On first launch Fleetlight creates:
 
 ```text
-~/Library/Application Support/Fleetlight/fleet.json
+~/Library/Application Support/Fleetlight Public/fleet.json
 ```
 
-Open Settings → Fleet configuration → Open `fleet.json`, edit it, then choose Reload Configuration. A documented generic template is included as [`fleet.example.json`](fleet.example.json).
+Open Settings → Machines to add, edit, test, hide, or remove machines with validation and a confirmation before destructive changes. The Advanced buttons still let you open or reload `fleet.json` directly, and a documented generic template is included as [`fleet.example.json`](fleet.example.json).
+
+Each observer Mac keeps its own machine configuration. Apply the same changes on every observer to keep their reports and the Android companion consistent.
+
+Version 1.64 moves all public-edition state into `Fleetlight Public` so it cannot read or overwrite a private Fleetlight installation. Legacy `Fleetlight` data is deliberately not imported automatically because that folder may contain a private fleet; review and copy only the configuration you intend to use.
 
 When a configured machine ID matches the current Mac's localized computer name or hostname, Fleetlight automatically treats that entry as This Mac and moves the previously local entry back to its SSH route. This DNS-resistant check lets one fleet configuration travel between Macs without making either machine SSH into itself.
 
@@ -66,6 +70,8 @@ Host home-server
   IdentityFile ~/.ssh/id_ed25519
 ```
 
+For a new machine, Settings → Machines → Set Up Access can create a private SSH alias, generate a dedicated per-observer key, and open Terminal for any key-passphrase, remote-password, and host-fingerprint prompts. The optional Full Administrator step installs a validated passwordless-sudo rule for unattended updates and restarts only after a separate warning and confirmation. Fleetlight never enables operating-system auto-login, root login, or relaxed host-key checking.
+
 Supported machine fields:
 
 - `id`: stable unique identifier
@@ -74,6 +80,7 @@ Supported machine fields:
 - `isLocal`: use a local process instead of SSH; at most one entry may be local
 - `codexDesktopApp`: set to `true` to opt a machine into ChatGPT desktop version checks and verified updates
 - `codexDesktopAppPlatform`: for an opted-in machine, set to `macos` or `linux` to select its platform-specific provider; existing configurations without this field keep their inferred platform
+- `fleetlightObserver`: set to `true` only when that Mac also runs Fleetlight and should participate in observer-agreement checks
 - `linuxUpdates`: set to `true` on Linux hosts to keep them visible in the Linux Update Center even while offline
 - `services`: optional checks for `tailscale`, `docker`, `plex`, or `samba`
 - `routes`: one or more SSH aliases tried in order
@@ -151,7 +158,7 @@ Supported machine fields:
 
 ## Android companion feed
 
-After each reconciled refresh, Fleetlight atomically writes a read-only mobile snapshot to `~/Library/Application Support/Fleetlight/mobile/mobile-feed.json`. A loopback-only server exposes that file at `http://127.0.0.1:8787/mobile-feed.json`; it contains display-ready fleet health but no SSH keys, credentials, commands, usernames, or IP addresses.
+After each reconciled refresh, Fleetlight atomically writes a read-only mobile snapshot to `~/Library/Application Support/Fleetlight Public/mobile/mobile-feed.json`. A loopback-only server exposes that file at `http://127.0.0.1:8797/mobile-feed.json`; it contains display-ready fleet health but no SSH keys, credentials, commands, usernames, or IP addresses.
 
 To expose that directory only to devices already authorized on the same Tailscale network:
 
@@ -165,7 +172,7 @@ Android update control is disabled by default. In Fleetlight Settings, enable **
 
 ## Privacy
 
-Fleetlight has no analytics, telemetry, account system, or hosted backend. Configuration and monitoring history remain under `~/Library/Application Support/Fleetlight/`. Routine refreshes cache HTTPS requests to npm's public `@openai/codex` metadata and OpenAI’s public macOS appcast for up to 15 minutes; configured Linux machines query their signed package sources for ChatGPT candidates. A local or authenticated Android **Check All** intentionally refreshes those sources, checks configured machines, and republishes the local mobile feed. It never installs or restarts anything. Fleetlight sends no fleet configuration or machine measurements to release sources. Exported diagnostics can contain your machine labels and network measurements, so review them before sharing.
+Fleetlight has no analytics, telemetry, account system, or hosted backend. Configuration and monitoring history remain under `~/Library/Application Support/Fleetlight Public/`, isolated from the private edition. Routine refreshes cache HTTPS requests to npm's public `@openai/codex` metadata and OpenAI’s public macOS appcast for up to 15 minutes; configured Linux machines query their signed package sources for ChatGPT candidates. A local or authenticated Android **Check All** intentionally refreshes those sources, checks configured machines, and republishes the local mobile feed. It never installs or restarts anything. Fleetlight sends no fleet configuration or machine measurements to release sources. Exported diagnostics can contain your machine labels and network measurements, so review them before sharing.
 
 ChatGPT desktop app updates keep platform trust boundaries intact. On macOS, Fleetlight uses OpenAI's official appcast and verifies the bundle identifier, version, Developer ID team, and complete code signature before an atomic replacement and relaunch. On Linux, it targets only the configured `chatgpt` APT package from its signed repository, compares installed and candidate versions, verifies the active version after installation, and relaunches the desktop app. It never substitutes a generic download URL. No Automation or Accessibility permission is required.
 

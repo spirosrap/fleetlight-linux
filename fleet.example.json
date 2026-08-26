@@ -6,6 +6,7 @@
       "displayName": "This Mac",
       "systemImage": "laptopcomputer",
       "isLocal": true,
+      "fleetlightObserver": true,
       "codexDesktopApp": true,
       "codexDesktopAppPlatform": "macos"
     },

@@ -228,6 +228,7 @@ final class FleetModel: ObservableObject {
     @Published private(set) var readOnlyUpdateCheck: MobileControlCheck?
     @Published private(set) var lastRefresh: Date?
     @Published private(set) var hiddenHostIDs: Set<String>
+    @Published private(set) var fleetConfiguration: FleetConfiguration
     @Published private(set) var hosts: [FleetHost]
     @Published var refreshInterval: TimeInterval
     @Published var fleetStatusFilter: FleetStatusFilter
@@ -290,6 +291,7 @@ final class FleetModel: ObservableObject {
     private var mobileControlActiveJobID: UUID?
     private var mobileControlChecks: [MobileControlCheck] = []
     private var mobileControlActiveCheckID: UUID?
+    private var retiredMachineIDs: Set<String>
 
     private static let codexReleaseCheckInterval: TimeInterval = 15 * 60
     private static let failedCodexReleaseRetryInterval: TimeInterval = 5 * 60
@@ -297,8 +299,20 @@ final class FleetModel: ObservableObject {
     private static let failedLinuxUpdateRecheckInterval: TimeInterval = 15 * 60
 
     init() {
+        let storedRetiredIDs = Set(UserDefaults.standard.stringArray(forKey: "retiredMachineIDs") ?? [])
+        retiredMachineIDs = storedRetiredIDs
         let configurationResult = FleetConfigurationStore.loadOrCreate()
-        let resolvedHosts = FleetHost.resolvingLocalHost(in: configurationResult.configuration.hosts)
+        let retiredIDsInFile = Set(configurationResult.configuration.hosts.map(\.id))
+            .intersection(storedRetiredIDs)
+        let filteredConfiguration = FleetConfiguration(
+            version: configurationResult.configuration.version,
+            hosts: configurationResult.configuration.hosts.filter { !storedRetiredIDs.contains($0.id) }
+        )
+        let safeConfiguration = filteredConfiguration.validationErrors.isEmpty
+            ? filteredConfiguration
+            : FleetConfiguration.default
+        fleetConfiguration = safeConfiguration
+        let resolvedHosts = FleetHost.resolvingLocalHost(in: safeConfiguration.hosts)
         hosts = resolvedHosts
         snapshots = Dictionary(uniqueKeysWithValues: resolvedHosts.map { ($0.id, HostSnapshot()) })
         let mobileControlJournal = MobileControlJobStore.load()
@@ -338,7 +352,13 @@ final class FleetModel: ObservableObject {
         }
         codexDesktopAppReleaseCheckedAt = UserDefaults.standard.object(forKey: "codexDesktopAppReleaseCheckedAt") as? Date
         codexDesktopAppReleaseCheckFailed = UserDefaults.standard.bool(forKey: "codexDesktopAppReleaseCheckFailed")
-        notice = configurationResult.notice
+        let retiredNotice = retiredIDsInFile.isEmpty
+            ? nil
+            : "Ignored retired machine IDs in fleet.json: \(retiredIDsInFile.sorted().joined(separator: ", "))"
+        notice = [configurationResult.notice, retiredNotice]
+            .compactMap { $0 }
+            .joined(separator: " ")
+        if notice?.isEmpty == true { notice = nil }
         restoreCodexUpdateBatch()
         restoreLinuxUpdateBatch()
         reconcileInterruptedMobileControlJobs()
@@ -546,7 +566,7 @@ final class FleetModel: ObservableObject {
     }
 
     var observerHosts: [FleetHost] {
-        hosts.filter { $0.codexDesktopAppPlatform == .macOS }
+        hosts.filter(\.isFleetlightObserver)
     }
 
     var observerConsistencySummary: ObserverConsistencySummary {
@@ -941,7 +961,10 @@ final class FleetModel: ObservableObject {
         async let loadedIncidents = IncidentStore.shared.recent(limit: 500)
         incidents = await loadedIncidents
         let incidentsReadyMilliseconds = Self.elapsedMilliseconds(since: startupStartedAt)
-        activeIncidentState = ActiveIncidentState(events: incidents)
+        let configuredHostIDs = Set(hosts.map(\.id))
+        activeIncidentState = ActiveIncidentState(
+            events: incidents.filter { configuredHostIDs.contains($0.hostID) }
+        )
         activeIncidents = activeIncidentState.activeEvents
         for hostID in activeIncidentState.hostDownHostIDs {
             failureCounts[hostID] = 2
@@ -1739,25 +1762,29 @@ final class FleetModel: ObservableObject {
             )
         }
 
-        let recentIncidents = incidents.prefix(30).map { incident in
-            let severity: String
-            switch incident.kind {
-            case .hostDown, .serviceAttention, .diskWarning, .wakeUnverified, .performanceAttention:
-                severity = "warning"
-            case .hostRecovered, .serviceRecovered, .routeChanged, .wakeVerified, .performanceRecovered:
-                severity = "info"
-            }
-            return MobileFeedIncident(
-                id: incident.id.uuidString,
-                hostId: incident.hostID,
-                hostName: hostsByID[incident.hostID]?.displayName ?? incident.hostID,
-                kind: incident.kind.rawValue,
-                severity: severity,
-                title: incident.title,
-                detail: MobileFeedSanitizer.redact(incident.detail),
-                startedAt: incident.timestamp
-            )
-        }
+        let feedHostIDs = Set(feedHosts.map(\.id))
+        let recentIncidents = Array(incidents.lazy
+            .filter { feedHostIDs.contains($0.hostID) }
+            .prefix(30)
+            .map { incident in
+                let severity: String
+                switch incident.kind {
+                case .hostDown, .serviceAttention, .diskWarning, .wakeUnverified, .performanceAttention:
+                    severity = "warning"
+                case .hostRecovered, .serviceRecovered, .routeChanged, .wakeVerified, .performanceRecovered:
+                    severity = "info"
+                }
+                return MobileFeedIncident(
+                    id: incident.id.uuidString,
+                    hostId: incident.hostID,
+                    hostName: hostsByID[incident.hostID]?.displayName ?? incident.hostID,
+                    kind: incident.kind.rawValue,
+                    severity: severity,
+                    title: incident.title,
+                    detail: MobileFeedSanitizer.redact(incident.detail),
+                    startedAt: incident.timestamp
+                )
+            })
 
         let metrics = feedHosts.flatMap { host in
             chartSamples(for: host.id, hours: 24, maxPoints: 48).map { sample in
@@ -2735,13 +2762,22 @@ final class FleetModel: ObservableObject {
     private func restoreLinuxUpdateBatch() {
         guard var batch = LinuxUpdateStore.loadBatch() else { return }
         let knownHostIDs = Set(hosts.map(\.id))
+        let retainedTargetIDs = batch.targetHostIDs.filter(knownHostIDs.contains)
+        if retainedTargetIDs.count != batch.targetHostIDs.count {
+            guard batch.finishedAt == nil, !retainedTargetIDs.isEmpty else {
+                LinuxUpdateStore.clearBatch()
+                return
+            }
+            batch = PersistedLinuxUpdateBatch(
+                id: batch.id,
+                targetHostIDs: retainedTargetIDs,
+                startedAt: batch.startedAt,
+                progress: batch.progress.filter { retainedTargetIDs.contains($0.key) },
+                finishedAt: batch.finishedAt
+            )
+        }
         for hostID in batch.targetHostIDs {
-            if !knownHostIDs.contains(hostID) {
-                batch.progress[hostID] = HostLinuxUpdateProgress(
-                    phase: .failed,
-                    detail: "Failed — machine is no longer configured"
-                )
-            } else if batch.progress[hostID]?.phase == .updating {
+            if batch.progress[hostID]?.phase == .updating {
                 batch.progress[hostID] = HostLinuxUpdateProgress(
                     phase: .notAttempted,
                     detail: "Not completed — retrying after restart"
@@ -3250,13 +3286,22 @@ final class FleetModel: ObservableObject {
     private func restoreCodexUpdateBatch() {
         guard var batch = CodexUpdateBatchStore.load() else { return }
         let knownHostIDs = Set(hosts.map(\.id))
+        let retainedTargetIDs = batch.targetHostIDs.filter(knownHostIDs.contains)
+        if retainedTargetIDs.count != batch.targetHostIDs.count {
+            guard batch.finishedAt == nil, !retainedTargetIDs.isEmpty else {
+                CodexUpdateBatchStore.clear()
+                return
+            }
+            batch = PersistedCodexUpdateBatch(
+                id: batch.id,
+                targetHostIDs: retainedTargetIDs,
+                startedAt: batch.startedAt,
+                progress: batch.progress.filter { retainedTargetIDs.contains($0.key) },
+                finishedAt: batch.finishedAt
+            )
+        }
         for hostID in batch.targetHostIDs {
-            if !knownHostIDs.contains(hostID) {
-                batch.progress[hostID] = HostCodexUpdateProgress(
-                    phase: .failed,
-                    detail: "Failed — machine is no longer configured"
-                )
-            } else if batch.progress[hostID]?.phase == .updating {
+            if batch.progress[hostID]?.phase == .updating {
                 batch.progress[hostID] = HostCodexUpdateProgress(
                     phase: .notAttempted,
                     detail: "Not completed — retrying after restart"
@@ -4699,7 +4744,32 @@ final class FleetModel: ObservableObject {
             RouteProbeResult(route: $0, state: .checking, detail: "Checking…")
         }
 
-        let results = await withTaskGroup(of: RouteProbeResult.self, returning: [RouteProbeResult].self) { group in
+        let results = await testMachineDraft(host)
+        routeTests[host.id] = results
+        let reachable = results.filter { $0.state == .reachable }.count
+        notice = "\(host.displayName): \(reachable)/\(results.count) routes reachable"
+        await ActivityLogger.shared.append(
+            event: "route-test",
+            host: host.id,
+            detail: results.map { "\($0.route.alias)=\($0.state.rawValue)" }.joined(separator: ",")
+        )
+    }
+
+    func testMachineDraft(_ host: FleetHost) async -> [RouteProbeResult] {
+        guard canModifyMachineConfiguration else {
+            notice = "Wait for the current fleet operation to finish"
+            return []
+        }
+        isValidatingRoutes = true
+        defer {
+            isValidatingRoutes = false
+            scheduleQueuedRefreshIfNeeded()
+        }
+        return await Self.routeProbeResults(for: host)
+    }
+
+    nonisolated private static func routeProbeResults(for host: FleetHost) async -> [RouteProbeResult] {
+        await withTaskGroup(of: RouteProbeResult.self, returning: [RouteProbeResult].self) { group in
             for route in host.routes {
                 group.addTask {
                     let snapshot = await Self.probe(host: host, route: route, includeServices: false, multiplex: false)
@@ -4721,15 +4791,6 @@ final class FleetModel: ObservableObject {
                 return leftIndex < rightIndex
             }
         }
-
-        routeTests[host.id] = results
-        let reachable = results.filter { $0.state == .reachable }.count
-        notice = "\(host.displayName): \(reachable)/\(results.count) routes reachable"
-        await ActivityLogger.shared.append(
-            event: "route-test",
-            host: host.id,
-            detail: results.map { "\($0.route.alias)=\($0.state.rawValue)" }.joined(separator: ",")
-        )
     }
 
     func exportHistoryCSV() {
@@ -4757,8 +4818,260 @@ final class FleetModel: ObservableObject {
 
     func revealDataFolder() {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let folder = base.appendingPathComponent("Fleetlight", isDirectory: true)
+        let folder = base.appendingPathComponent("Fleetlight Public", isDirectory: true)
         NSWorkspace.shared.open(folder)
+    }
+
+    var canModifyMachineConfiguration: Bool {
+        !isRefreshing
+            && refreshingHostIDs.isEmpty
+            && !isRefreshQueued
+            && !isAnyUpdateOperationRunning
+    }
+
+    func configuredHost(id: String) -> FleetHost? {
+        fleetConfiguration.hosts.first { $0.id == id }
+    }
+
+    @discardableResult
+    func addMachine(_ host: FleetHost) -> String? {
+        guard canModifyMachineConfiguration else {
+            return "Wait for the current refresh or maintenance operation to finish"
+        }
+        guard configuredHost(id: host.id) == nil else {
+            return "A machine with ID \(host.id) already exists"
+        }
+        guard !retiredMachineIDs.contains(host.id) else {
+            return "Machine ID \(host.id) belongs to retained history from a removed machine. Choose a new stable ID."
+        }
+        return saveAndApplyMachineConfiguration(
+            FleetConfiguration(version: fleetConfiguration.version, hosts: fleetConfiguration.hosts + [host]),
+            successNotice: "Added \(host.displayName)"
+        )
+    }
+
+    @discardableResult
+    func updateMachine(_ host: FleetHost) -> String? {
+        guard canModifyMachineConfiguration else {
+            return "Wait for the current refresh or maintenance operation to finish"
+        }
+        guard let index = fleetConfiguration.hosts.firstIndex(where: { $0.id == host.id }) else {
+            return "Machine \(host.id) is no longer configured"
+        }
+        if hosts.first(where: { $0.id == host.id })?.isLocal == true {
+            return "This observer’s local machine configuration is protected"
+        }
+        var updatedHosts = fleetConfiguration.hosts
+        updatedHosts[index] = host
+        return saveAndApplyMachineConfiguration(
+            FleetConfiguration(version: fleetConfiguration.version, hosts: updatedHosts),
+            successNotice: "Updated \(host.displayName)"
+        )
+    }
+
+    @discardableResult
+    func removeMachine(id: String) -> String? {
+        guard canModifyMachineConfiguration else {
+            return "Wait for the current refresh or maintenance operation to finish"
+        }
+        guard let existing = configuredHost(id: id) else {
+            return "Machine \(id) is no longer configured"
+        }
+        guard hosts.first(where: { $0.id == id })?.isLocal != true else {
+            return "This Mac cannot be removed from its own fleet"
+        }
+        let remaining = fleetConfiguration.hosts.filter { $0.id != id }
+        let result = saveAndApplyMachineConfiguration(
+            FleetConfiguration(version: fleetConfiguration.version, hosts: remaining),
+            successNotice: "Removed \(existing.displayName)"
+        )
+        if result == nil {
+            retiredMachineIDs.insert(id)
+            UserDefaults.standard.set(Array(retiredMachineIDs).sorted(), forKey: "retiredMachineIDs")
+        }
+        return result
+    }
+
+    private func saveAndApplyMachineConfiguration(
+        _ configuration: FleetConfiguration,
+        successNotice: String
+    ) -> String? {
+        let validationErrors = configuration.validationErrors
+        guard validationErrors.isEmpty else {
+            return validationErrors.joined(separator: "\n")
+        }
+        let reusedIDs = Set(configuration.hosts.map(\.id)).intersection(retiredMachineIDs)
+        guard reusedIDs.isEmpty else {
+            return "Retired machine IDs cannot be reused while their history is retained: \(reusedIDs.sorted().joined(separator: ", "))"
+        }
+        do {
+            try FleetConfigurationStore.save(configuration)
+            applyFleetConfiguration(configuration)
+            notice = successNotice
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    private func applyFleetConfiguration(_ configuration: FleetConfiguration) {
+        let previousConfiguration = fleetConfiguration
+        let previousHostsByID = Dictionary(uniqueKeysWithValues: previousConfiguration.hosts.map { ($0.id, $0) })
+        let nextHostsByID = Dictionary(uniqueKeysWithValues: configuration.hosts.map { ($0.id, $0) })
+        let changedOrAddedIDs = Set(configuration.hosts.compactMap { host in
+            previousHostsByID[host.id] == host ? nil : host.id
+        })
+        let removedIDs = Set(previousConfiguration.hosts.compactMap { host in
+            nextHostsByID[host.id] == nil ? host.id : nil
+        })
+        let affectedIDs = changedOrAddedIDs.union(removedIDs)
+        let activeIDs = Set(configuration.hosts.map(\.id))
+        let retainedLiveIDs = activeIDs.subtracting(affectedIDs)
+        let aliasesToRetire = Set(previousConfiguration.hosts
+            .filter { affectedIDs.contains($0.id) }
+            .flatMap(\.routes)
+            .map(\.alias)
+            .filter { $0 != "local" })
+
+        fleetConfiguration = configuration
+        hosts = FleetHost.resolvingLocalHost(in: configuration.hosts)
+        snapshots = Dictionary(uniqueKeysWithValues: hosts.map { host in
+            if changedOrAddedIDs.contains(host.id) {
+                return (
+                    host.id,
+                    HostSnapshot(state: .checking, detail: "Machine configuration changed; waiting for refresh")
+                )
+            }
+            return (host.id, snapshots[host.id] ?? HostSnapshot())
+        })
+
+        routeTests = routeTests.filter { retainedLiveIDs.contains($0.key) }
+        refreshingHostIDs.formIntersection(activeIDs)
+        failureCounts = failureCounts.filter { retainedLiveIDs.contains($0.key) }
+        performanceFailureCounts = performanceFailureCounts.filter { retainedLiveIDs.contains($0.key) }
+        codexUpdates = codexUpdates.filter { retainedLiveIDs.contains($0.key) }
+        codexDesktopAppUpdates = codexDesktopAppUpdates.filter { retainedLiveIDs.contains($0.key) }
+        linuxUpdateSnapshots = linuxUpdateSnapshots.filter { retainedLiveIDs.contains($0.key) }
+        observerStatusOutcomes = observerStatusOutcomes.filter { retainedLiveIDs.contains($0.key) }
+        linuxUpdates = linuxUpdates.filter { retainedLiveIDs.contains($0.key) }
+        linuxRestarts = linuxRestarts.filter { retainedLiveIDs.contains($0.key) }
+        LinuxUpdateStore.saveSnapshots(linuxUpdateSnapshots)
+
+        hiddenHostIDs.formIntersection(activeIDs)
+        pinnedHostIDs.formIntersection(activeIDs)
+        UserDefaults.standard.set(Array(hiddenHostIDs).sorted(), forKey: "hiddenHostIDs")
+        UserDefaults.standard.set(Array(pinnedHostIDs).sorted(), forKey: "pinnedHostIDs")
+
+        activeIncidentState = ActiveIncidentState(
+            events: incidents.filter { retainedLiveIDs.contains($0.hostID) }
+        )
+        activeIncidents = activeIncidentState.activeEvents
+        lastObserverConsistencyDetail = nil
+        observerStatusCheckedAt = nil
+        lastFreshSSHValidationAt = .distantPast
+
+        reconcileUpdateBatches(activeIDs: activeIDs, affectedIDs: affectedIDs)
+        codexUpdateTotalCount = codexUpdateBatch?.targetHostIDs.count ?? codexUpdates.count
+        codexUpdateCompletedCount = codexUpdates.values.filter { $0.phase.isTerminal }.count
+        linuxUpdateTotalCount = linuxUpdateBatch?.targetHostIDs.count ?? linuxUpdates.count
+        linuxUpdateCompletedCount = linuxUpdates.values.filter { $0.phase.isTerminal }.count
+        linuxRestartTotalCount = linuxRestarts.count
+        linuxRestartCompletedCount = linuxRestarts.values.filter { $0.phase.isTerminal }.count
+
+        _ = publishMobileFeed()
+
+        guard !affectedIDs.isEmpty else { return }
+        pollTask?.cancel()
+        let refreshIDs = configuration.hosts.map(\.id).filter { changedOrAddedIDs.contains($0) }
+        Task { [weak self] in
+            await Self.retireSSHPools(aliases: aliasesToRetire)
+            guard let self else { return }
+            await ActivityLogger.shared.append(
+                event: "fleet-configuration-applied",
+                detail: "added-or-changed=\(changedOrAddedIDs.count); removed=\(removedIDs.count)"
+            )
+            guard self.started else { return }
+            for hostID in refreshIDs {
+                guard let host = self.hosts.first(where: { $0.id == hostID }) else { continue }
+                await self.refresh(host)
+            }
+            self.schedulePolling()
+        }
+    }
+
+    private func reconcileUpdateBatches(activeIDs: Set<String>, affectedIDs: Set<String>) {
+        if let batch = codexUpdateBatch,
+           !affectedIDs.isDisjoint(with: Set(batch.targetHostIDs)) {
+            if batch.finishedAt != nil {
+                codexUpdateBatch = nil
+                codexUpdates = [:]
+                CodexUpdateBatchStore.clear()
+            } else {
+                let retainedTargets = batch.targetHostIDs.filter {
+                    activeIDs.contains($0) && !affectedIDs.contains($0)
+                }
+                if retainedTargets.isEmpty {
+                    codexUpdateBatch = nil
+                    codexUpdates = [:]
+                    CodexUpdateBatchStore.clear()
+                } else {
+                    let retainedProgress = codexUpdates.filter { retainedTargets.contains($0.key) }
+                    let retainedBatch = PersistedCodexUpdateBatch(
+                        id: batch.id,
+                        targetHostIDs: retainedTargets,
+                        startedAt: batch.startedAt,
+                        progress: retainedProgress,
+                        finishedAt: batch.finishedAt
+                    )
+                    codexUpdateBatch = retainedBatch
+                    CodexUpdateBatchStore.save(retainedBatch)
+                }
+            }
+        }
+
+        if let batch = linuxUpdateBatch,
+           !affectedIDs.isDisjoint(with: Set(batch.targetHostIDs)) {
+            if batch.finishedAt != nil {
+                linuxUpdateBatch = nil
+                linuxUpdates = [:]
+                LinuxUpdateStore.clearBatch()
+            } else {
+                let retainedTargets = batch.targetHostIDs.filter {
+                    activeIDs.contains($0) && !affectedIDs.contains($0)
+                }
+                if retainedTargets.isEmpty {
+                    linuxUpdateBatch = nil
+                    linuxUpdates = [:]
+                    LinuxUpdateStore.clearBatch()
+                } else {
+                    let retainedProgress = linuxUpdates.filter { retainedTargets.contains($0.key) }
+                    let retainedBatch = PersistedLinuxUpdateBatch(
+                        id: batch.id,
+                        targetHostIDs: retainedTargets,
+                        startedAt: batch.startedAt,
+                        progress: retainedProgress,
+                        finishedAt: batch.finishedAt
+                    )
+                    linuxUpdateBatch = retainedBatch
+                    LinuxUpdateStore.saveBatch(retainedBatch)
+                }
+            }
+        }
+    }
+
+    nonisolated private static func retireSSHPools(aliases: Set<String>) async {
+        await withTaskGroup(of: Void.self) { group in
+            for alias in aliases {
+                group.addTask {
+                    guard let arguments = SSHMultiplexing.retireArguments(routeAlias: alias) else { return }
+                    _ = await CommandRunner.runBufferedAsync(
+                        executable: "/usr/bin/ssh",
+                        arguments: arguments,
+                        timeout: 2
+                    )
+                }
+            }
+        }
     }
 
     func openFleetConfiguration() {
@@ -4770,24 +5083,19 @@ final class FleetModel: ObservableObject {
     }
 
     func reloadFleetConfiguration() {
-        guard !isRefreshing, !isAnyUpdateOperationRunning else {
+        guard canModifyMachineConfiguration else {
             notice = "Wait for the current refresh or maintenance operation before reloading fleet.json"
             return
         }
         do {
             let configuration = try FleetConfigurationStore.load()
-            let previousSnapshots = snapshots
-            hosts = FleetHost.resolvingLocalHost(in: configuration.hosts)
-            snapshots = Dictionary(uniqueKeysWithValues: hosts.map {
-                ($0.id, previousSnapshots[$0.id] ?? HostSnapshot())
-            })
-            hiddenHostIDs.formIntersection(Set(hosts.map(\.id)))
-            pinnedHostIDs.formIntersection(Set(hosts.map(\.id)))
-            UserDefaults.standard.set(Array(hiddenHostIDs).sorted(), forKey: "hiddenHostIDs")
-            UserDefaults.standard.set(Array(pinnedHostIDs).sorted(), forKey: "pinnedHostIDs")
-            lastFreshSSHValidationAt = .distantPast
+            let reusedIDs = Set(configuration.hosts.map(\.id)).intersection(retiredMachineIDs)
+            guard reusedIDs.isEmpty else {
+                notice = "fleet.json reuses retired machine IDs with retained history: \(reusedIDs.sorted().joined(separator: ", "))"
+                return
+            }
+            applyFleetConfiguration(configuration)
             notice = "Loaded \(hosts.count) machine\(hosts.count == 1 ? "" : "s") from fleet.json"
-            if started { Task { await refreshAll() } }
         } catch {
             notice = "fleet.json was not reloaded: \(error.localizedDescription)"
         }
@@ -4863,7 +5171,13 @@ final class FleetModel: ObservableObject {
             notice = "This Mac is monitored locally"
             return
         }
-        let alias = snapshots[host.id]?.routeAlias ?? host.id
+        let alias = snapshots[host.id]?.routeAlias.flatMap { selectedAlias in
+            host.routes.contains(where: { $0.alias == selectedAlias }) ? selectedAlias : nil
+        } ?? host.routes.first?.alias
+        guard let alias else {
+            notice = "No SSH route is configured for \(host.displayName)"
+            return
+        }
         guard let url = URL(string: "ssh://\(alias)") else { return }
         NSWorkspace.shared.open(url)
         Task { await ActivityLogger.shared.append(event: "ssh-opened", host: host.id, detail: "route=\(alias)") }

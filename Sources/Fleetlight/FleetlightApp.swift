@@ -3818,16 +3818,52 @@ private struct IncidentRow: View {
 
 private struct FleetSettingsView: View {
     @ObservedObject var model: FleetModel
+    @State private var machineEditor: MachineEditorContext?
+    @State private var accessSetupHost: FleetHost?
+    @State private var removalCandidate: FleetHost?
 
     var body: some View {
         Form {
-            Section("Fleet configuration") {
-                LabeledContent("Machines loaded", value: "\(model.hosts.count)")
+            Section("Machines on this observer") {
+                ForEach(model.hosts) { host in
+                    MachineSettingsRow(
+                        host: host,
+                        snapshot: model.snapshots[host.id] ?? HostSnapshot(),
+                        isVisible: model.isHostVisible(host),
+                        canModify: model.canModifyMachineConfiguration,
+                        onVisibilityChanged: { model.setHostVisible(host, visible: $0) },
+                        onEdit: {
+                            machineEditor = MachineEditorContext(
+                                host: model.configuredHost(id: host.id) ?? host
+                            )
+                        },
+                        onTest: { Task { await model.testRoutes(for: host) } },
+                        onAccess: { accessSetupHost = host },
+                        onRemove: { removalCandidate = host }
+                    )
+                }
+
                 HStack {
+                    Button {
+                        machineEditor = MachineEditorContext(host: nil)
+                    } label: {
+                        Label("Add Machine", systemImage: "plus")
+                    }
+                    .disabled(!model.canModifyMachineConfiguration)
+
+                    Spacer()
+
                     Button("Open fleet.json") { model.openFleetConfiguration() }
                     Button("Reload Configuration") { model.reloadFleetConfiguration() }
                 }
-                Text("Remote machines use aliases from ~/.ssh/config. Fleetlight stores no SSH passwords or private keys.")
+
+                if !model.canModifyMachineConfiguration {
+                    Label("Machine changes are available when the current operation finishes", systemImage: "clock")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Text("Machine lists are stored on this observer. Repeat add/remove changes on every Fleetlight observer. Removing a machine stops monitoring and removes it from this observer’s Android feed; retained history and SSH access stay intact. Automatic SSH and administrator access are also set up separately on each observer Mac.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -3915,18 +3951,6 @@ private struct FleetSettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
-            Section("Visible machines") {
-                ForEach(model.hosts) { host in
-                    Toggle(host.displayName, isOn: Binding(
-                        get: { model.isHostVisible(host) },
-                        set: { model.setHostVisible(host, visible: $0) }
-                    ))
-                }
-                Text("Hidden machines continue to be monitored and retained in history.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
             Section("Performance warnings") {
                 Stepper(
                     value: thresholdBinding(\.pingWarningMilliseconds),
@@ -3986,7 +4010,7 @@ private struct FleetSettingsView: View {
                     Button("Export CSV…") { model.exportHistoryCSV() }
                     Button("Reveal Data Folder") { model.revealDataFolder() }
                 }
-                Text("Metrics stay locally in ~/Library/Application Support/Fleetlight/metrics.jsonl")
+                Text("Metrics stay locally in ~/Library/Application Support/Fleetlight Public/metrics.jsonl")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
@@ -3995,6 +4019,39 @@ private struct FleetSettingsView: View {
         .formStyle(.grouped)
         .frame(width: 520, height: 780)
         .padding(12)
+        .sheet(item: $machineEditor) { context in
+            MachineEditorView(
+                existingHost: context.host,
+                existingIDs: Set(model.hosts.map(\.id)),
+                onSave: { host in
+                    context.host == nil ? model.addMachine(host) : model.updateMachine(host)
+                },
+                onTest: { host in await model.testMachineDraft(host) }
+            )
+        }
+        .sheet(item: $accessSetupHost) { host in
+            MachineAccessSetupView(
+                host: host,
+                canModify: model.canModifyMachineConfiguration,
+                onVerify: { await model.testMachineDraft(host) }
+            )
+        }
+        .alert(
+            "Remove \(removalCandidate?.displayName ?? "machine")?",
+            isPresented: Binding(
+                get: { removalCandidate != nil },
+                set: { if !$0 { removalCandidate = nil } }
+            ),
+            presenting: removalCandidate
+        ) { host in
+            Button("Remove Machine", role: .destructive) {
+                _ = model.removeMachine(id: host.id)
+                removalCandidate = nil
+            }
+            Button("Cancel", role: .cancel) { removalCandidate = nil }
+        } message: { host in
+            Text("Fleetlight will stop monitoring \(host.displayName) and remove it from Android. SSH configuration, access keys, and retained history will remain.")
+        }
     }
 
     private func thresholdBinding<Value>(

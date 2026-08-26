@@ -496,6 +496,7 @@ public struct FleetHost: Identifiable, Hashable, Codable, Sendable {
     public let displayName: String
     public let systemImage: String
     public let isLocal: Bool
+    public let isFleetlightObserver: Bool
     public let wakeMACAddress: String?
     public let wakeBroadcastAddress: String?
     public let supportsCodexDesktopApp: Bool
@@ -509,6 +510,7 @@ public struct FleetHost: Identifiable, Hashable, Codable, Sendable {
         displayName: String,
         systemImage: String,
         isLocal: Bool = false,
+        isFleetlightObserver: Bool = false,
         wakeMACAddress: String? = nil,
         wakeBroadcastAddress: String? = nil,
         supportsCodexDesktopApp: Bool = false,
@@ -521,6 +523,7 @@ public struct FleetHost: Identifiable, Hashable, Codable, Sendable {
         self.displayName = displayName
         self.systemImage = systemImage
         self.isLocal = isLocal
+        self.isFleetlightObserver = isFleetlightObserver
         self.wakeMACAddress = wakeMACAddress
         self.wakeBroadcastAddress = wakeBroadcastAddress
         self.supportsCodexDesktopApp = supportsCodexDesktopApp
@@ -545,6 +548,7 @@ public struct FleetHost: Identifiable, Hashable, Codable, Sendable {
         case displayName
         case systemImage
         case isLocal
+        case isFleetlightObserver = "fleetlightObserver"
         case wakeMACAddress
         case wakeBroadcastAddress
         case supportsCodexDesktopApp = "codexDesktopApp"
@@ -559,17 +563,39 @@ public struct FleetHost: Identifiable, Hashable, Codable, Sendable {
         let id = try container.decode(String.self, forKey: .id)
         let displayName = try container.decode(String.self, forKey: .displayName)
         let isLocal = try container.decodeIfPresent(Bool.self, forKey: .isLocal) ?? false
+        let supportsCodexDesktopApp = try container.decodeIfPresent(
+            Bool.self,
+            forKey: .supportsCodexDesktopApp
+        ) ?? false
+        let supportsLinuxUpdates = try container.decodeIfPresent(
+            Bool.self,
+            forKey: .supportsLinuxUpdates
+        ) ?? false
+        let codexDesktopAppPlatform = try container.decodeIfPresent(
+            CodexDesktopAppPlatform.self,
+            forKey: .codexDesktopAppPlatform
+        )
+        let inferredPlatform = supportsCodexDesktopApp
+            ? (codexDesktopAppPlatform ?? (supportsLinuxUpdates ? .linux : .macOS))
+            : nil
         self.init(
             id: id,
             displayName: displayName,
             systemImage: try container.decodeIfPresent(String.self, forKey: .systemImage)
                 ?? (isLocal ? "laptopcomputer" : "desktopcomputer"),
             isLocal: isLocal,
+            // Prior configuration files did not have an observer capability.
+            // Preserve their previous behavior while allowing new files to opt
+            // macOS machines out of observer-consistency checks explicitly.
+            isFleetlightObserver: try container.decodeIfPresent(
+                Bool.self,
+                forKey: .isFleetlightObserver
+            ) ?? (isLocal || inferredPlatform == .macOS),
             wakeMACAddress: try container.decodeIfPresent(String.self, forKey: .wakeMACAddress),
             wakeBroadcastAddress: try container.decodeIfPresent(String.self, forKey: .wakeBroadcastAddress),
-            supportsCodexDesktopApp: try container.decodeIfPresent(Bool.self, forKey: .supportsCodexDesktopApp) ?? false,
-            codexDesktopAppPlatform: try container.decodeIfPresent(CodexDesktopAppPlatform.self, forKey: .codexDesktopAppPlatform),
-            supportsLinuxUpdates: try container.decodeIfPresent(Bool.self, forKey: .supportsLinuxUpdates) ?? false,
+            supportsCodexDesktopApp: supportsCodexDesktopApp,
+            codexDesktopAppPlatform: codexDesktopAppPlatform,
+            supportsLinuxUpdates: supportsLinuxUpdates,
             services: try container.decodeIfPresent([ServiceKind].self, forKey: .services) ?? [],
             routes: try container.decodeIfPresent([SSHRoute].self, forKey: .routes) ?? []
         )
@@ -581,6 +607,7 @@ public struct FleetHost: Identifiable, Hashable, Codable, Sendable {
             displayName: "This Mac",
             systemImage: "laptopcomputer",
             isLocal: true,
+            isFleetlightObserver: true,
             supportsCodexDesktopApp: true
         ),
     ]
@@ -624,6 +651,7 @@ public struct FleetHost: Identifiable, Hashable, Codable, Sendable {
                 displayName: displayName,
                 systemImage: host.systemImage,
                 isLocal: isLocal,
+                isFleetlightObserver: host.isFleetlightObserver,
                 wakeMACAddress: host.wakeMACAddress,
                 wakeBroadcastAddress: host.wakeBroadcastAddress,
                 supportsCodexDesktopApp: host.supportsCodexDesktopApp,
@@ -644,16 +672,39 @@ public struct FleetHost: Identifiable, Hashable, Codable, Sendable {
         return shortName.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Returns the stable identifier Fleetlight uses for configuration keys,
+    /// history, mobile-control targets, and observer reports.
+    public static func normalizedID(_ value: String) -> String {
+        let lowered = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var result = ""
+        var previousWasSeparator = false
+        for scalar in lowered.unicodeScalars {
+            let isASCIIAlphaNumeric = (scalar.value >= 48 && scalar.value <= 57)
+                || (scalar.value >= 97 && scalar.value <= 122)
+            if isASCIIAlphaNumeric {
+                result.unicodeScalars.append(scalar)
+                previousWasSeparator = false
+            } else if !result.isEmpty && !previousWasSeparator {
+                result.append("-")
+                previousWasSeparator = true
+            }
+        }
+        return result.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+    }
+
     private static func friendlyHostName(_ identifier: String) -> String {
         identifier.replacingOccurrences(of: "-", with: " ").capitalized
     }
 }
 
 public struct FleetConfiguration: Codable, Equatable, Sendable {
+    public static let currentVersion = 1
+    public static let maximumRoutesPerHost = 8
+
     public let version: Int
     public let hosts: [FleetHost]
 
-    public init(version: Int = 1, hosts: [FleetHost]) {
+    public init(version: Int = currentVersion, hosts: [FleetHost]) {
         self.version = version
         self.hosts = hosts
     }
@@ -662,23 +713,144 @@ public struct FleetConfiguration: Codable, Equatable, Sendable {
 
     public var validationErrors: [String] {
         var errors: [String] = []
-        if version != 1 { errors.append("Unsupported configuration version: \(version)") }
+        if version != Self.currentVersion { errors.append("Unsupported configuration version: \(version)") }
         if hosts.isEmpty { errors.append("At least one machine is required") }
+        if hosts.count > 128 { errors.append("A fleet can contain at most 128 machines") }
 
         let hostIDs = hosts.map(\.id)
         if Set(hostIDs).count != hostIDs.count { errors.append("Machine IDs must be unique") }
-        if hosts.contains(where: { $0.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
-            errors.append("Machine IDs cannot be empty")
-        }
         if hosts.filter(\.isLocal).count > 1 { errors.append("Only one machine can be local") }
+        if !hosts.contains(where: \.isFleetlightObserver) {
+            errors.append("At least one Fleetlight observer is required")
+        }
+
+        var allRouteAliases = Set<String>()
 
         for host in hosts {
+            let normalizedID = FleetHost.normalizedID(host.id)
+            if host.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                errors.append("Machine IDs cannot be empty")
+            } else if host.id != normalizedID || !(1...63).contains(host.id.count) {
+                errors.append("Machine ID \(host.id) must be a normalized 1–63 character name using lowercase letters, numbers, and hyphens")
+            }
+            if !Self.isSafeLabel(host.displayName, maximumLength: 80) {
+                errors.append("Machine \(host.id) must have a readable name of at most 80 characters")
+            }
+            if !Self.isSafeSystemImage(host.systemImage) {
+                errors.append("Machine \(host.id) has an invalid system image name")
+            }
+            if host.isLocal && host.routes.first?.alias != "local" {
+                errors.append("Local machine \(host.id) must use the local process route")
+            }
+            if !host.isLocal && host.routes.isEmpty {
+                errors.append("Machine \(host.id) requires at least one SSH route")
+            } else if host.routes.count > Self.maximumRoutesPerHost {
+                errors.append("Machine \(host.id) can have at most \(Self.maximumRoutesPerHost) SSH routes")
+            }
+
             let aliases = host.routes.map(\.alias)
             if Set(aliases).count != aliases.count {
                 errors.append("SSH route aliases for \(host.id) must be unique")
             }
+            for route in host.routes {
+                if !Self.isSafeSSHRouteAlias(route.alias) {
+                    errors.append("Machine \(host.id) has an invalid SSH route alias: \(route.alias)")
+                }
+                if !Self.isSafeLabel(route.displayName, maximumLength: 60) {
+                    errors.append("SSH route \(route.alias) on \(host.id) needs a readable name")
+                }
+                if route.alias == "local" && !host.isLocal {
+                    errors.append("The local route is reserved for the local machine")
+                }
+                if !allRouteAliases.insert(route.alias).inserted {
+                    errors.append("SSH route alias \(route.alias) is assigned to more than one machine")
+                }
+            }
+
+            if Set(host.services).count != host.services.count {
+                errors.append("Services for \(host.id) must be unique")
+            }
+            if let macAddress = host.wakeMACAddress,
+               !Self.isValidMACAddress(macAddress) {
+                errors.append("Machine \(host.id) has an invalid Wake-on-LAN MAC address")
+            }
+            if let broadcastAddress = host.wakeBroadcastAddress {
+                if host.wakeMACAddress == nil {
+                    errors.append("Machine \(host.id) needs a MAC address before a Wake-on-LAN broadcast address")
+                }
+                if !Self.isValidIPv4Address(broadcastAddress) {
+                    errors.append("Machine \(host.id) has an invalid Wake-on-LAN broadcast address")
+                }
+            }
+            if host.supportsCodexDesktopApp && host.codexDesktopAppPlatform == nil {
+                errors.append("Machine \(host.id) needs a desktop app platform")
+            }
+            if !host.supportsCodexDesktopApp && host.codexDesktopAppPlatform != nil {
+                errors.append("Machine \(host.id) has a desktop app platform but desktop app management is disabled")
+            }
+            if host.isLocal && !host.isFleetlightObserver {
+                errors.append("Local machine \(host.id) must be a Fleetlight observer")
+            }
+            if host.isFleetlightObserver,
+               (!host.supportsCodexDesktopApp || host.codexDesktopAppPlatform != .macOS) {
+                errors.append("Fleetlight observer \(host.id) must be a managed macOS desktop-app host")
+            }
         }
         return errors
+    }
+
+    private static func isSafeLabel(_ value: String, maximumLength: Int) -> Bool {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty
+            && trimmed == value
+            && trimmed.count <= maximumLength
+            && trimmed.unicodeScalars.allSatisfy {
+                !CharacterSet.controlCharacters.contains($0)
+                    && !CharacterSet.newlines.contains($0)
+            }
+    }
+
+    private static func isSafeSystemImage(_ value: String) -> Bool {
+        guard (1...80).contains(value.count) else { return false }
+        return value.unicodeScalars.allSatisfy { scalar in
+            (scalar.value >= 48 && scalar.value <= 57)
+                || (scalar.value >= 65 && scalar.value <= 90)
+                || (scalar.value >= 97 && scalar.value <= 122)
+                || scalar == "."
+                || scalar == "-"
+        }
+    }
+
+    private static func isSafeSSHRouteAlias(_ value: String) -> Bool {
+        guard (1...255).contains(value.count), value.first != "-" else { return false }
+        return value.unicodeScalars.allSatisfy { scalar in
+            (scalar.value >= 48 && scalar.value <= 57)
+                || (scalar.value >= 65 && scalar.value <= 90)
+                || (scalar.value >= 97 && scalar.value <= 122)
+                || ".-_@%:+".unicodeScalars.contains(scalar)
+        }
+    }
+
+    private static func isValidMACAddress(_ value: String) -> Bool {
+        guard value.count == 17 else { return false }
+        let separators = value.enumerated().compactMap { index, character in
+            (index == 2 || index == 5 || index == 8 || index == 11 || index == 14) ? character : nil
+        }
+        guard let separator = separators.first,
+              (separator == ":" || separator == "-"),
+              separators.allSatisfy({ $0 == separator }) else { return false }
+        let hex = CharacterSet(charactersIn: "0123456789abcdefABCDEF")
+        return value.enumerated().allSatisfy { index, character in
+            if index == 2 || index == 5 || index == 8 || index == 11 || index == 14 {
+                return character == separator
+            }
+            return character.unicodeScalars.allSatisfy(hex.contains)
+        }
+    }
+
+    private static func isValidIPv4Address(_ value: String) -> Bool {
+        var address = in_addr()
+        return value.withCString { inet_pton(AF_INET, $0, &address) == 1 }
     }
 }
 
@@ -4613,7 +4785,7 @@ public enum ObserverStatusCommandBuilder {
     public static func build() -> String {
         """
         printf 'FLEETLIGHT_OBSERVER_STATUS\n'
-        status_file="$HOME/Library/Application Support/Fleetlight/observer-status.json"
+        status_file="$HOME/Library/Application Support/Fleetlight Public/observer-status.json"
         if [ ! -r "$status_file" ]; then
           printf 'STATUS:missing\n'
           exit 4

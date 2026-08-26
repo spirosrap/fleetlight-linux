@@ -2051,7 +2051,7 @@ let portableHosts = [
     FleetHost(
         id: "studio",
         displayName: "Studio",
-        systemImage: "macmini",
+        systemImage: "desktopcomputer",
         routes: [SSHRoute(alias: "studio", displayName: "Direct")]
     ),
 ]
@@ -2635,6 +2635,7 @@ test.require(roundTrippedMetric.detail == metricFromSnapshot.detail, "metric sam
 let thisMac = FleetHost.defaults.first(where: { $0.id == "local" })!
 test.require(thisMac.isLocal, "This Mac should use a local probe")
 test.require(thisMac.routes.first?.alias == "local", "This Mac should not SSH into itself")
+test.require(FleetConfiguration.default.validationErrors.isEmpty, "the default public fleet configuration should validate")
 
 let configuredServer = FleetHost(
     id: "example-server",
@@ -2652,6 +2653,8 @@ test.require(!configuredServer.supportsCodexDesktopApp, "remote hosts should opt
 test.require(configuredServer.supportsLinuxUpdates, "configured Linux hosts should opt in to system updates")
 let configurationRoundTrip = try decoder.decode(FleetConfiguration.self, from: encoder.encode(publicConfiguration))
 test.require(configurationRoundTrip == publicConfiguration, "fleet configuration should round-trip through JSON")
+let configurationJSON = String(decoding: try encoder.encode(publicConfiguration), as: UTF8.self)
+test.require(configurationJSON.contains(#""fleetlightObserver":true"#), "public configuration should use the documented observer key")
 let configuredLinuxDesktop = FleetHost(
     id: "linux-desktop",
     displayName: "Linux Desktop",
@@ -2680,6 +2683,29 @@ let legacyLinuxHost = try decoder.decode(
 test.require(!legacyLinuxHost.supportsLinuxUpdates, "older fleet configurations should remain compatible without the Linux update flag")
 let duplicateConfiguration = FleetConfiguration(hosts: [thisMac, thisMac])
 test.require(duplicateConfiguration.validationErrors.contains("Machine IDs must be unique"), "duplicate machine IDs should be rejected")
+let unsafeSSHConfiguration = FleetConfiguration(hosts: [
+    thisMac,
+    FleetHost(
+        id: "unsafe-route",
+        displayName: "Unsafe Route",
+        systemImage: "server.rack",
+        routes: [SSHRoute(alias: "-oProxyCommand=bad", displayName: "Unsafe")]
+    ),
+])
+test.require(unsafeSSHConfiguration.validationErrors.contains(where: { $0.contains("invalid SSH route alias") }), "option-like SSH destinations should be rejected")
+let excessiveRoutesHost = FleetHost(
+    id: "too-many-routes",
+    displayName: "Too Many Routes",
+    systemImage: "server.rack",
+    routes: (0...FleetConfiguration.maximumRoutesPerHost).map {
+        SSHRoute(alias: "route-\($0)", displayName: "Route \($0)")
+    }
+)
+let excessiveRoutesConfiguration = FleetConfiguration(hosts: [thisMac, excessiveRoutesHost])
+test.require(
+    excessiveRoutesConfiguration.validationErrors.contains(where: { $0.contains("at most \(FleetConfiguration.maximumRoutesPerHost) SSH routes") }),
+    "public configurations should reject route fan-out above the safe limit"
+)
 
 test.require(HealthScorer.score(snapshot: verifiedSnapshot, availability: 100) == 80, "service alerts and fallback routes should reduce health score")
 let unreachableHealth = HealthScorer.score(snapshot: timeoutSnapshot, availability: 99)

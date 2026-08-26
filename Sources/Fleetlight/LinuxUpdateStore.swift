@@ -76,7 +76,7 @@ private struct PersistedLinuxUpdateStatuses: Codable {
 enum LinuxUpdateStore {
     private static var directoryURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Fleetlight", isDirectory: true)
+            .appendingPathComponent("Fleetlight Public", isDirectory: true)
     }
 
     private static var statusURL: URL {
@@ -110,6 +110,10 @@ enum LinuxUpdateStore {
     static func saveBatch(_ batch: PersistedLinuxUpdateBatch) {
         guard let data = try? JSONEncoder().encode(batch) else { return }
         save(data, to: batchURL)
+    }
+
+    static func clearBatch() {
+        try? FileManager.default.removeItem(at: batchURL)
     }
 
     private static func save(_ data: Data, to url: URL) {

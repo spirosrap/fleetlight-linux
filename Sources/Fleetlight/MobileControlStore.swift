@@ -211,7 +211,7 @@ enum MobileControlJobStore {
     private static var fileURL: URL {
         let bundleID = Bundle.main.bundleIdentifier ?? "app.fleetlight.private"
         return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Fleetlight", isDirectory: true)
+            .appendingPathComponent("Fleetlight Public", isDirectory: true)
             .appendingPathComponent(bundleID, isDirectory: true)
             .appendingPathComponent("mobile-control-jobs.json")
     }
@@ -279,7 +279,7 @@ enum MobileControlCheckStore {
     private static var fileURL: URL {
         let bundleID = Bundle.main.bundleIdentifier ?? "app.fleetlight.public"
         return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Fleetlight", isDirectory: true)
+            .appendingPathComponent("Fleetlight Public", isDirectory: true)
             .appendingPathComponent(bundleID, isDirectory: true)
             .appendingPathComponent("mobile-control-checks.json")
     }

@@ -4,7 +4,7 @@ import FleetlightCore
 enum MobileFeedStore {
     private static var directoryURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Fleetlight", isDirectory: true)
+            .appendingPathComponent("Fleetlight Public", isDirectory: true)
             .appendingPathComponent("mobile", isDirectory: true)
     }
 

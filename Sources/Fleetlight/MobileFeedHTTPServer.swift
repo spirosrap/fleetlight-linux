@@ -27,7 +27,7 @@ final class MobileFeedHTTPServer: @unchecked Sendable {
             self.controlHandler = controlHandler
             self.localPairingHandler = localPairingHandler
             if listener == nil {
-                listener = makeListener(port: 8_787, role: .feedAndControl)
+                listener = makeListener(port: 8_797, role: .feedAndControl)
                 listener?.stateUpdateHandler = { [weak self] state in
                     if case .failed = state {
                         self?.listener?.cancel()
@@ -37,7 +37,7 @@ final class MobileFeedHTTPServer: @unchecked Sendable {
                 listener?.start(queue: queue)
             }
             if localPairingListener == nil {
-                localPairingListener = makeListener(port: 8_788, role: .localPairing)
+                localPairingListener = makeListener(port: 8_798, role: .localPairing)
                 localPairingListener?.stateUpdateHandler = { [weak self] state in
                     if case .failed = state {
                         self?.localPairingListener?.cancel()
