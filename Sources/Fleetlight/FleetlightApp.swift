@@ -1805,7 +1805,11 @@ private struct CodexView: View {
             }
             Button("Cancel", role: .cancel) { pendingDesktopAppHost = nil }
         } message: {
-            Text("If OpenAI has an update, ChatGPT will close and reopen automatically. Fleetlight stays open.")
+            if let host = pendingDesktopAppHost, model.codexDesktopAppUsesPacman(on: [host]) {
+                Text("Arch-based systems require a full pacman system upgrade to avoid unsupported partial upgrades. Other packages may also update; ChatGPT will reopen automatically.")
+            } else {
+                Text("If OpenAI has an update, ChatGPT will close and reopen automatically. Fleetlight stays open.")
+            }
         }
         .confirmationDialog(
             "Update ChatGPT on \(model.codexDesktopAppUpdateAvailableHosts.count) machine\(model.codexDesktopAppUpdateAvailableHosts.count == 1 ? "" : "s")?",
@@ -1817,7 +1821,11 @@ private struct CodexView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Only machines with an available ChatGPT desktop update will be changed. ChatGPT restarts automatically after installation.")
+            if model.codexDesktopAppUsesPacman(on: model.codexDesktopAppUpdateAvailableHosts) {
+                Text("Only machines with an available ChatGPT update will run. Arch-based targets use a full pacman system upgrade, which may update other packages. ChatGPT restarts automatically.")
+            } else {
+                Text("Only machines with an available ChatGPT desktop update will be changed. ChatGPT restarts automatically after installation.")
+            }
         }
         .confirmationDialog(
             "Check and update ChatGPT on all configured desktop machines?",
@@ -1829,7 +1837,11 @@ private struct CodexView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Each machine is checked sequentially. ChatGPT restarts only where its verified update provider installs a newer version.")
+            if model.codexDesktopAppUsesPacman(on: model.codexDesktopAppHosts) {
+                Text("Each machine is checked sequentially. Arch-based targets use a full pacman system upgrade when needed; other packages may also update. ChatGPT restarts after a verified update.")
+            } else {
+                Text("Each machine is checked sequentially. ChatGPT restarts only where its verified update provider installs a newer version.")
+            }
         }
     }
 
@@ -2211,6 +2223,7 @@ private struct CodexDesktopAppMachineRow: View {
         switch snapshot.codexDesktopAppUpdateProvider {
         case .macOSAppcast: "Signed appcast"
         case .linuxAPT: "OpenAI APT"
+        case .linuxPacman: "Pacman repository"
         case nil: snapshot.state == .online ? "Provider unverified" : nil
         }
     }

@@ -106,7 +106,7 @@ Supported machine fields:
 - Optional ChatGPT desktop app reporting and updating for configured macOS and Linux hosts
 - Separate Desktop App and CLI views in the Codex dashboard, opening on Desktop App so platform, provider, installed version, and available version are immediately visible
 - Cross-platform desktop app summaries for current, update available, offline, missing, and unknown states, with explicit per-machine last-check times and a copyable report
-- Cached checks of OpenAI’s official macOS appcast plus per-machine Linux APT candidates, with targeted updates for outdated machines only
+- Cached checks of OpenAI’s official macOS appcast plus per-machine Linux APT or configured pacman candidates, with targeted updates for outdated machines only
 - Optional one-time alerts when a new Codex CLI or ChatGPT desktop app release affects an online machine, with visible check freshness and per-release deduplication
 - Unified Codex Update Center with an explicitly read-only **Check All** action that refreshes installed versions, release sources, Linux package metadata, and the mobile feed with visible progress and a timestamped result; its separate confirmed update action still runs outdated CLI machines first and desktop apps second
 - Clickable Current, Updates, Offline, Unknown, Missing, and Restart counters that filter visible update rows without narrowing fleet-wide maintenance actions
@@ -129,7 +129,7 @@ Supported machine fields:
 - Neutral live maintenance reporting during long Linux operations, with prompt recovery checks when work finishes instead of a persistent stale-observer warning
 - Expandable per-observer diagnostics with Fleetlight version, report age, restart count, verification coverage, and an on-demand **Fetch Reports** action
 - Automatic lightweight package revalidation after a previously offline Linux machine is reachable again, replacing stale red warnings with current package status while respecting a retry cooldown
-- Confirmed per-machine and fleet-wide ChatGPT desktop app updates through the verified macOS appcast or Linux APT provider, with automatic relaunch and post-update verification
+- Confirmed per-machine and fleet-wide ChatGPT desktop app updates through the verified macOS appcast, Linux APT, or configured pacman provider, with automatic relaunch and post-update verification
 - Dedicated Codex dashboard with fleet-wide Current, Updates, Offline, and Unknown counts plus per-machine versions and direct update actions
 - Cached checks of npm's stable Codex release, with per-machine update badges and a fleet-level available-version summary
 - Smart Codex updates that target only outdated online machines by default, with a manual latest-version check and an explicit Update All override
@@ -174,7 +174,7 @@ Android update control is disabled by default. In Fleetlight Settings, enable **
 
 Fleetlight has no analytics, telemetry, account system, or hosted backend. Configuration and monitoring history remain under `~/Library/Application Support/Fleetlight Public/`, isolated from the private edition. Routine refreshes cache HTTPS requests to npm's public `@openai/codex` metadata and OpenAI’s public macOS appcast for up to 15 minutes; configured Linux machines query their signed package sources for ChatGPT candidates. A local or authenticated Android **Check All** intentionally refreshes those sources, checks configured machines, and republishes the local mobile feed. It never installs or restarts anything. Fleetlight sends no fleet configuration or machine measurements to release sources. Exported diagnostics can contain your machine labels and network measurements, so review them before sharing.
 
-ChatGPT desktop app updates keep platform trust boundaries intact. On macOS, Fleetlight uses OpenAI's official appcast and verifies the bundle identifier, version, Developer ID team, and complete code signature before an atomic replacement and relaunch. On Linux, it targets only the configured `chatgpt` APT package from its signed repository, compares installed and candidate versions, verifies the active version after installation, and relaunches the desktop app. It never substitutes a generic download URL. No Automation or Accessibility permission is required.
+ChatGPT desktop app updates keep platform trust boundaries intact. On macOS, Fleetlight uses OpenAI's official appcast and verifies the bundle identifier, version, Developer ID team, and complete code signature before an atomic replacement and relaunch. On Linux, it supports the verified `chatgpt` APT package or the `openai-codex-desktop` package supplied by a configured pacman repository. It validates package ownership, official production metadata, candidate versions, and the active version after installation. Arch-family machines use a full `pacman -Syu` system upgrade, with an explicit warning that other packages may also update, rather than an unsafe partial upgrade. It never substitutes a generic download URL. No Automation or Accessibility permission is required.
 
 ## License
 

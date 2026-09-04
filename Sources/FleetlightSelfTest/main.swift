@@ -447,6 +447,19 @@ test.require(
         && mergedUnverifiedLinuxSnapshot.codexDesktopAppUpdateAvailable == nil,
     "a routine probe that no longer verifies the Linux provider must invalidate a previous success"
 )
+var migratedPacmanProbeSnapshot = linuxUpdateSnapshot
+migratedPacmanProbeSnapshot.codexDesktopAppUpdateProvider = .linuxPacman
+let mergedPacmanProviderSnapshot = CodexDesktopAppSnapshotMerger.preservingReleaseCheck(
+    probed: migratedPacmanProbeSnapshot,
+    previous: linuxUpdateSnapshot
+)
+test.require(
+    mergedPacmanProviderSnapshot.codexDesktopAppUpdateProvider == .linuxPacman
+        && mergedPacmanProviderSnapshot.codexDesktopAppAvailableVersion == nil
+        && mergedPacmanProviderSnapshot.codexDesktopAppUpdateAvailable == nil
+        && mergedPacmanProviderSnapshot.codexDesktopAppReleaseCheckedAt == nil,
+    "a verified Linux provider migration should retain the new provider and invalidate the old candidate"
+)
 var transientlyOfflineLinuxProbe = HostSnapshot(
     state: .unreachable,
     detail: "Timed out"
@@ -1904,13 +1917,13 @@ test.require(codexDesktopAppCommand.contains("APT::Update::Error-Mode=any"), "Li
 test.require(codexDesktopAppCommand.contains("secure_root_file") && codexDesktopAppCommand.contains("stat -c %a"), "Linux app updates should reject insecure source and keyring ownership or permissions before sudo APT operations")
 test.require(
     codexDesktopAppCommand.range(of: "if ! verify_chatgpt_installation \"$before_version\"")!.lowerBound
-        < codexDesktopAppCommand.range(of: "UPDATE:current")!.lowerBound,
+        < codexDesktopAppCommand.range(of: "UPDATE:current", options: .backwards)!.lowerBound,
     "the updater's current fast path must run full installation integrity verification before reporting success"
 )
 test.require(codexDesktopAppCommand.contains("install \"$package=$target_version\""), "Linux app updates should request the exact verified ChatGPT candidate")
 test.require(codexDesktopAppCommand.contains("--only-upgrade") && codexDesktopAppCommand.contains("dpkg -V \"$package\""), "Linux app updates should update only an existing package and verify it afterward")
 test.require(codexDesktopAppCommand.contains("systemd-run --user --collect --no-block"), "a previously running Linux app should relaunch through its active user manager")
-test.require(codexDesktopAppCommand.contains("pgrep -f '^/usr/lib/chatgpt/ChatGPT$'"), "Linux relaunch should target only the ChatGPT main process")
+test.require(codexDesktopAppCommand.contains("main_pattern='^/usr/lib/chatgpt/ChatGPT([[:space:]]|$)'"), "Linux relaunch should target the ChatGPT main process even when it has arguments")
 test.require(!codexDesktopAppCommand.contains("pkill -TERM -x codex"), "desktop app updates must not terminate independent Codex CLI processes")
 test.require(codexDesktopAppCommand.contains("com.openai.codex"), "Codex app updater should verify the OpenAI bundle identifier")
 test.require(codexDesktopAppCommand.contains("persistent.oaistatic.com/codex-app-prod/appcast.xml"), "Codex app updater should use the official update feed")
@@ -3642,5 +3655,58 @@ let controlErrorData = try controlEncoder.encode(MobileControlAPIErrorBody(code:
 let decodedControlError = try controlDecoder.decode(MobileControlAPIErrorBody.self, from: controlErrorData)
 test.require(decodedControlError.error.code == "controller-busy" && decodedControlError.error.message == "Another operation is running", "mobile control errors should use the documented nested error schema")
 
+
+test.require(
+    CodexDesktopAppLinuxPacmanInstallationPolicy.applicationVersion(fromPackageVersion: "26.901.20858-1") == "26.901.20858"
+        && CodexDesktopAppLinuxPacmanInstallationPolicy.applicationVersion(fromPackageVersion: "2:26.901.20858-3") == "26.901.20858"
+        && CodexDesktopAppLinuxPacmanInstallationPolicy.applicationVersion(fromPackageVersion: "26.901.20858") == nil,
+    "pacman package versions should be normalized without the epoch or package release"
+)
+test.require(
+    CodexDesktopAppUpdateProvider.linuxPacman.displayName == "Configured pacman repository"
+        && CodexDesktopAppUpdateProvider.linuxPacman.isLinuxPackageProvider,
+    "the pacman provider should have a clear generic label and Linux-package semantics"
+)
+test.require(
+    desktopReleaseCheckCommand.contains("checkupdates --nocolor")
+        && desktopReleaseCheckCommand.contains("PROVIDER:linux-pacman")
+        && desktopReleaseCheckCommand.contains("vercmp"),
+    "desktop release checks should refresh and compare configured pacman repository metadata"
+)
+test.require(
+    codexDesktopAppCommand.contains("pacman -Syu --noconfirm")
+        && codexDesktopAppCommand.contains("SYSTEM_UPGRADE:1"),
+    "Arch desktop app updates should use a verified full pacman system upgrade"
+)
+
+let currentPacmanDesktopRelease = CommandResult(
+    exitCode: 0,
+    stdout: "FLEETLIGHT_CODEX_APP_RELEASE_CHECK\nPLATFORM:linux\nINSTALLED_VERSION:26.901.20858\nPROVIDER:linux-pacman\nAVAILABLE_VERSION:26.901.20858\nUPDATE_AVAILABLE:0\nCHECK:current\nVERIFY:ok\n",
+    stderr: "",
+    elapsedMilliseconds: 800,
+    timedOut: false
+)
+let currentPacmanDesktopReleaseOutcome = CodexDesktopAppReleaseCheckParser.outcome(from: currentPacmanDesktopRelease)
+test.require(
+    currentPacmanDesktopReleaseOutcome.status == .current
+        && currentPacmanDesktopReleaseOutcome.provider == .linuxPacman
+        && currentPacmanDesktopReleaseOutcome.installedVersion == "26.901.20858",
+    "verified pacman ChatGPT packages should parse as current"
+)
+
+let updatedPacmanDesktopApp = CommandResult(
+    exitCode: 0,
+    stdout: "FLEETLIGHT_CODEX_APP_UPDATE\nPLATFORM:linux\nPROVIDER:linux-pacman\nSYSTEM_UPGRADE:1\nBEFORE_VERSION:26.901.20858\nTARGET_VERSION:26.902.1\nAVAILABLE_VERSION:26.902.1\nAFTER_VERSION:26.902.1\nRELAUNCH:ok\nUPDATE:ok\nVERIFY:updated\n",
+    stderr: "",
+    elapsedMilliseconds: 120_000,
+    timedOut: false
+)
+let updatedPacmanDesktopOutcome = CodexDesktopAppUpdateParser.outcome(from: updatedPacmanDesktopApp)
+test.require(
+    updatedPacmanDesktopOutcome.status == .updated
+        && updatedPacmanDesktopOutcome.provider == .linuxPacman
+        && updatedPacmanDesktopOutcome.detail.contains("full pacman system upgrade completed"),
+    "successful pacman desktop updates should retain their provider and explain the system upgrade"
+)
 
 print("Fleetlight self-test: \(test.count) checks passed")

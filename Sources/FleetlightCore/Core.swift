@@ -354,11 +354,20 @@ public enum CodexDesktopAppPlatform: String, Codable, CaseIterable, Sendable {
 public enum CodexDesktopAppUpdateProvider: String, Codable, CaseIterable, Sendable {
     case macOSAppcast = "macos-appcast"
     case linuxAPT = "linux-apt"
+    case linuxPacman = "linux-pacman"
 
     public var displayName: String {
         switch self {
         case .macOSAppcast: "Signed macOS appcast"
         case .linuxAPT: "OpenAI APT repository"
+        case .linuxPacman: "Configured pacman repository"
+        }
+    }
+
+    public var isLinuxPackageProvider: Bool {
+        switch self {
+        case .linuxAPT, .linuxPacman: true
+        case .macOSAppcast: false
         }
     }
 }
@@ -508,6 +517,40 @@ public enum CodexDesktopAppLinuxInstallationPolicy {
           install_verify_output=$(dpkg -V "$package" 2>&1)
           install_verify_status=$?
           [ "$install_verify_status" -eq 0 ] && [ -z "$install_verify_output" ]
+        }
+        """
+    }
+}
+
+public enum CodexDesktopAppLinuxPacmanInstallationPolicy {
+    public static let packageID = "openai-codex-desktop"
+
+    public static func applicationVersion(fromPackageVersion raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let withoutEpoch = trimmed.split(separator: ":", maxSplits: 1).last.map(String.init) ?? trimmed
+        guard let separator = withoutEpoch.lastIndex(of: "-") else { return nil }
+        let version = String(withoutEpoch[..<separator])
+        return version.isEmpty ? nil : version
+    }
+
+    public static func shellValidationFunction(functionName: String) -> String {
+        """
+        \(functionName)() {
+          expected_package_version=$1
+          expected_app_version=$2
+          installed_package_version=$(pacman -Q "$package" 2>/dev/null | awk 'NF >= 2 {print $2; exit}')
+          [ "$installed_package_version" = "$expected_package_version" ] || return 1
+          [ -x /usr/lib/chatgpt/ChatGPT ] && [ -x /usr/bin/chatgpt ] || return 1
+          [ "$(pacman -Qoq /usr/lib/chatgpt/ChatGPT 2>/dev/null)" = "$package" ] || return 1
+          [ "$(pacman -Qoq /usr/bin/chatgpt 2>/dev/null)" = "$package" ] || return 1
+          install_metadata=/usr/lib/chatgpt/resources/linux-package-metadata.json
+          [ "$(pacman -Qoq "$install_metadata" 2>/dev/null)" = "$package" ] || return 1
+          install_metadata_version=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' "$install_metadata" 2>/dev/null | head -n 1)
+          [ "$install_metadata_version" = "$expected_app_version" ] || return 1
+          grep -Eq '"codexAppBrand"[[:space:]]*:[[:space:]]*"chatgpt"' "$install_metadata" 2>/dev/null || return 1
+          grep -Eq '"codexBuildFlavor"[[:space:]]*:[[:space:]]*"prod"' "$install_metadata" 2>/dev/null || return 1
+          pacman -Qkk "$package" >/dev/null 2>&1
         }
         """
     }
@@ -2474,15 +2517,14 @@ public enum CodexDesktopAppSnapshotMerger {
 
         let isLinuxApp = previous.codexDesktopAppPlatform == .linux
             || snapshot.codexDesktopAppPlatform == .linux
-            || previous.codexDesktopAppUpdateProvider == .linuxAPT
+            || previous.codexDesktopAppUpdateProvider?.isLinuxPackageProvider == true
         if isLinuxApp,
            snapshot.state == .online,
-           previous.codexDesktopAppUpdateProvider == .linuxAPT,
-           snapshot.codexDesktopAppUpdateProvider != .linuxAPT {
-            snapshot.codexDesktopAppUpdateProvider = nil
+           previous.codexDesktopAppUpdateProvider?.isLinuxPackageProvider == true,
+           snapshot.codexDesktopAppUpdateProvider != previous.codexDesktopAppUpdateProvider {
             snapshot.codexDesktopAppAvailableVersion = nil
             snapshot.codexDesktopAppUpdateAvailable = nil
-            snapshot.codexDesktopAppReleaseCheckedAt = releaseCheckedAt
+            snapshot.codexDesktopAppReleaseCheckedAt = nil
             return snapshot
         }
 
@@ -2549,7 +2591,7 @@ public enum CodexDesktopAppReleaseChecker {
         latestRelease: CodexDesktopAppRelease?
     ) -> String? {
         switch provider(for: host, snapshot: snapshot) {
-        case .linuxAPT:
+        case .linuxAPT, .linuxPacman:
             return snapshot.codexDesktopAppAvailableVersion
         case .macOSAppcast:
             return latestRelease?.version
@@ -2574,7 +2616,7 @@ public enum CodexDesktopAppReleaseChecker {
                 return .unavailable
             }
             return installedBuild < latestBuild ? .updateAvailable : .current
-        case .linuxAPT:
+        case .linuxAPT, .linuxPacman:
             guard snapshot.codexDesktopAppReleaseCheckedAt != nil else {
                 return .unavailable
             }
@@ -2609,7 +2651,7 @@ public enum CodexDesktopAppReleaseChecker {
             case .updateAvailable:
                 updates += 1
                 let snapshot = snapshots[host.id] ?? HostSnapshot()
-                if provider(for: host, snapshot: snapshot) == .linuxAPT {
+                if provider(for: host, snapshot: snapshot)?.isLinuxPackageProvider == true {
                     linuxUpdates += 1
                 } else {
                     macUpdates += 1
@@ -4011,6 +4053,37 @@ public enum RemoteCommandBuilder {
                 if dpkg --compare-versions "$codex_app_version" lt "$codex_app_candidate"; then
                   printf 'CODEX_APP_UPDATE_AVAILABLE=1\n'
                 else
+                  printf 'CODEX_APP_UPDATE_AVAILABLE=0\n'
+                fi
+              fi
+            fi
+          elif command -v pacman >/dev/null 2>&1 &&
+               command -v vercmp >/dev/null 2>&1 &&
+               pacman -Q openai-codex-desktop >/dev/null 2>&1 &&
+               [ -x /usr/lib/chatgpt/ChatGPT ] && [ -x /usr/bin/chatgpt ]; then
+            codex_app_package=openai-codex-desktop
+            codex_app_package_version=$(pacman -Q "$codex_app_package" 2>/dev/null | awk 'NF >= 2 {print $2; exit}')
+            codex_app_metadata=/usr/lib/chatgpt/resources/linux-package-metadata.json
+            codex_app_version=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' "$codex_app_metadata" 2>/dev/null | head -n 1)
+            codex_app_expected_version=${codex_app_package_version#*:}
+            codex_app_expected_version=${codex_app_expected_version%-*}
+            if [ -n "$codex_app_version" ] &&
+               [ "$codex_app_version" = "$codex_app_expected_version" ] &&
+               [ "$(pacman -Qoq /usr/lib/chatgpt/ChatGPT 2>/dev/null)" = "$codex_app_package" ] &&
+               [ "$(pacman -Qoq /usr/bin/chatgpt 2>/dev/null)" = "$codex_app_package" ] &&
+               [ "$(pacman -Qoq "$codex_app_metadata" 2>/dev/null)" = "$codex_app_package" ] &&
+               grep -Eq '"codexAppBrand"[[:space:]]*:[[:space:]]*"chatgpt"' "$codex_app_metadata" 2>/dev/null &&
+               grep -Eq '"codexBuildFlavor"[[:space:]]*:[[:space:]]*"prod"' "$codex_app_metadata" 2>/dev/null; then
+              printf 'CODEX_APP_VERSION=%s\nCODEX_APP_PROVIDER=linux-pacman\n' "$codex_app_version"
+              codex_app_candidate_package_version=$(pacman -Si "$codex_app_package" 2>/dev/null | awk -F: '/^Version[[:space:]]*:/ {value=$2; sub(/^[[:space:]]+/, "", value); print value; exit}')
+              if [ -n "$codex_app_candidate_package_version" ]; then
+                codex_app_candidate=${codex_app_candidate_package_version#*:}
+                codex_app_candidate=${codex_app_candidate%-*}
+                printf 'CODEX_APP_AVAILABLE_VERSION=%s\n' "$codex_app_candidate"
+                codex_app_comparison=$(vercmp "$codex_app_package_version" "$codex_app_candidate_package_version" 2>/dev/null || true)
+                if [ -n "$codex_app_comparison" ] && [ "$codex_app_comparison" -lt 0 ]; then
+                  printf 'CODEX_APP_UPDATE_AVAILABLE=1\n'
+                elif [ -n "$codex_app_comparison" ]; then
                   printf 'CODEX_APP_UPDATE_AVAILABLE=0\n'
                 fi
               fi
@@ -6235,6 +6308,27 @@ public enum CodexDesktopAppReleaseCheckCommandBuilder {
         """ : """
         printf 'METADATA:reused\n'
         """
+        let pacmanMetadataRefresh = refreshMetadata ? """
+        pacman_check_db=$(mktemp -d "${TMPDIR:-/tmp}/fleetlight-chatgpt-pacman.XXXXXX") || {
+          printf 'CHECK:staging-failed\nVERIFY:failed\n'
+          exit 3
+        }
+        pacman_check_log="$pacman_check_db/check.log"
+        cleanup_pacman_check() { rm -rf "$pacman_check_db"; }
+        trap cleanup_pacman_check EXIT HUP INT TERM
+        CHECKUPDATES_DB="$pacman_check_db/db" checkupdates --nocolor >"$pacman_check_log" 2>&1
+        pacman_refresh_status=$?
+        if [ "$pacman_refresh_status" -ne 0 ] && [ "$pacman_refresh_status" -ne 2 ]; then
+          tail -n 8 "$pacman_check_log" 2>/dev/null || true
+          printf 'CHECK:refresh-failed\nVERIFY:failed\n'
+          exit 3
+        fi
+        pacman_db_path="$pacman_check_db/db"
+        printf 'METADATA:refreshed\n'
+        """ : """
+        pacman_db_path=
+        printf 'METADATA:reused\n'
+        """
 
         return """
         printf 'FLEETLIGHT_CODEX_APP_RELEASE_CHECK\n'
@@ -6248,6 +6342,49 @@ public enum CodexDesktopAppReleaseCheckCommandBuilder {
           exit 2
         fi
         printf 'PLATFORM:linux\n'
+
+        if command -v pacman >/dev/null 2>&1 &&
+           command -v vercmp >/dev/null 2>&1 &&
+           pacman -Q openai-codex-desktop >/dev/null 2>&1; then
+          package=openai-codex-desktop
+          installed_package_version=$(pacman -Q "$package" 2>/dev/null | awk 'NF >= 2 {print $2; exit}')
+          installed_version=${installed_package_version#*:}
+          installed_version=${installed_version%-*}
+          printf 'INSTALLED_VERSION:%s\n' "$installed_version"
+          \(CodexDesktopAppLinuxPacmanInstallationPolicy.shellValidationFunction(functionName: "verify_chatgpt_pacman_installation"))
+          if ! verify_chatgpt_pacman_installation "$installed_package_version" "$installed_version"; then
+            printf 'CHECK:installation-invalid\nVERIFY:failed\n'
+            exit 3
+          fi
+          printf 'PROVIDER:linux-pacman\n'
+          if ! command -v checkupdates >/dev/null 2>&1 || ! command -v fakeroot >/dev/null 2>&1; then
+            printf 'CHECK:source-missing\nVERIFY:failed\n'
+            exit 3
+          fi
+          \(pacmanMetadataRefresh)
+          if [ -n "$pacman_db_path" ]; then
+            candidate_package_version=$(pacman -Si --dbpath "$pacman_db_path" "$package" 2>/dev/null | awk -F: '/^Version[[:space:]]*:/ {value=$2; sub(/^[[:space:]]+/, "", value); print value; exit}')
+          else
+            candidate_package_version=$(pacman -Si "$package" 2>/dev/null | awk -F: '/^Version[[:space:]]*:/ {value=$2; sub(/^[[:space:]]+/, "", value); print value; exit}')
+          fi
+          if [ -z "$candidate_package_version" ]; then
+            printf 'CHECK:candidate-missing\nVERIFY:failed\n'
+            exit 3
+          fi
+          available_version=${candidate_package_version#*:}
+          available_version=${available_version%-*}
+          printf 'AVAILABLE_VERSION:%s\n' "$available_version"
+          comparison=$(vercmp "$installed_package_version" "$candidate_package_version" 2>/dev/null || true)
+          if [ -z "$comparison" ]; then
+            printf 'CHECK:candidate-invalid\nVERIFY:failed\n'
+            exit 3
+          elif [ "$comparison" -lt 0 ]; then
+            printf 'UPDATE_AVAILABLE:1\nCHECK:update-available\nVERIFY:ok\n'
+          else
+            printf 'UPDATE_AVAILABLE:0\nCHECK:current\nVERIFY:ok\n'
+          fi
+          exit 0
+        fi
 
         package=chatgpt
         source_file=/etc/apt/sources.list.d/chatgpt.sources
@@ -6380,22 +6517,30 @@ public enum CodexDesktopAppReleaseCheckParser {
             return make(.unsupported, platform, provider, installedVersion, installedBuild, availableVersion, "Desktop app updates are unsupported on this platform")
         }
         if lines.contains("CHECK:permission-required") {
-            return make(.failed, platform, provider, installedVersion, installedBuild, availableVersion, "Passwordless sudo is required to check the ChatGPT APT repository")
+            return make(.failed, platform, provider, installedVersion, installedBuild, availableVersion, "Passwordless sudo is required to check the ChatGPT package source")
         }
         if lines.contains("CHECK:installation-invalid") {
             return make(.failed, platform, nil, installedVersion, installedBuild, availableVersion, "The installed ChatGPT package failed executable, official prod metadata, or package-integrity verification")
         }
         if lines.contains("CHECK:source-missing") {
-            return make(.failed, platform, nil, installedVersion, installedBuild, availableVersion, "The official ChatGPT APT source or signing key is missing")
+            let detail = provider == .linuxPacman
+                ? "pacman-contrib is required to safely refresh the ChatGPT package candidate"
+                : "The official ChatGPT APT source or signing key is missing"
+            return make(.failed, platform, provider == .linuxPacman ? provider : nil, installedVersion, installedBuild, availableVersion, detail)
         }
         if lines.contains("CHECK:source-invalid") {
             return make(.failed, platform, nil, installedVersion, installedBuild, availableVersion, "The ChatGPT APT source or signing key does not match the official provider")
         }
         if lines.contains("CHECK:refresh-failed") {
-            return make(.failed, platform, provider, installedVersion, installedBuild, availableVersion, "Could not refresh the official ChatGPT APT repository")
+            let source = provider == .linuxPacman ? "configured pacman repositories" : "official ChatGPT APT repository"
+            return make(.failed, platform, provider, installedVersion, installedBuild, availableVersion, "Could not refresh the \(source)")
         }
         if lines.contains("CHECK:candidate-missing") {
-            return make(.failed, platform, provider, installedVersion, installedBuild, availableVersion, "The official ChatGPT APT repository returned no candidate version")
+            let source = provider == .linuxPacman ? "configured pacman repository" : "official ChatGPT APT repository"
+            return make(.failed, platform, provider, installedVersion, installedBuild, availableVersion, "The \(source) returned no ChatGPT candidate version")
+        }
+        if lines.contains("CHECK:candidate-invalid") {
+            return make(.failed, platform, provider, installedVersion, installedBuild, availableVersion, "The ChatGPT package candidate could not be compared safely")
         }
         return make(.failed, platform, provider, installedVersion, installedBuild, availableVersion, "Desktop app update check did not complete")
     }
@@ -6465,6 +6610,106 @@ public enum CodexDesktopAppUpdateCommandBuilder {
         platform=$(uname -s 2>/dev/null)
         if [ "$platform" = Linux ]; then
           printf 'PLATFORM:linux\n'
+          if command -v pacman >/dev/null 2>&1 &&
+             command -v vercmp >/dev/null 2>&1 &&
+             pacman -Q openai-codex-desktop >/dev/null 2>&1; then
+            package=openai-codex-desktop
+            before_package_version=$(pacman -Q "$package" 2>/dev/null | awk 'NF >= 2 {print $2; exit}')
+            before_version=${before_package_version#*:}
+            before_version=${before_version%-*}
+            printf 'BEFORE_VERSION:%s\n' "$before_version"
+            \(CodexDesktopAppLinuxPacmanInstallationPolicy.shellValidationFunction(functionName: "verify_chatgpt_pacman_installation"))
+            if ! verify_chatgpt_pacman_installation "$before_package_version" "$before_version"; then
+              printf 'UPDATE:installation-invalid\nVERIFY:failed\n'
+              exit 3
+            fi
+            printf 'PROVIDER:linux-pacman\nSYSTEM_UPGRADE:1\n'
+            if ! command -v checkupdates >/dev/null 2>&1 || ! command -v fakeroot >/dev/null 2>&1; then
+              printf 'UPDATE:source-missing\nVERIFY:failed\n'
+              exit 3
+            fi
+            pacman_work=$(mktemp -d "${TMPDIR:-/tmp}/fleetlight-chatgpt-pacman-update.XXXXXX") || {
+              printf 'UPDATE:staging-failed\nVERIFY:failed\n'
+              exit 3
+            }
+            pacman_check_log="$pacman_work/check.log"
+            pacman_update_log="$pacman_work/update.log"
+            cleanup_pacman_update() { rm -rf "$pacman_work"; }
+            trap cleanup_pacman_update EXIT HUP INT TERM
+            CHECKUPDATES_DB="$pacman_work/db" checkupdates --nocolor >"$pacman_check_log" 2>&1
+            pacman_refresh_status=$?
+            if [ "$pacman_refresh_status" -ne 0 ] && [ "$pacman_refresh_status" -ne 2 ]; then
+              tail -n 10 "$pacman_check_log" 2>/dev/null || true
+              printf 'UPDATE:refresh-failed\nVERIFY:failed\n'
+              exit 3
+            fi
+            target_package_version=$(pacman -Si --dbpath "$pacman_work/db" "$package" 2>/dev/null | awk -F: '/^Version[[:space:]]*:/ {value=$2; sub(/^[[:space:]]+/, "", value); print value; exit}')
+            if [ -z "$target_package_version" ]; then
+              printf 'UPDATE:candidate-missing\nVERIFY:failed\n'
+              exit 3
+            fi
+            target_version=${target_package_version#*:}
+            target_version=${target_version%-*}
+            printf 'TARGET_VERSION:%s\nAVAILABLE_VERSION:%s\n' "$target_version" "$target_version"
+            comparison=$(vercmp "$before_package_version" "$target_package_version" 2>/dev/null || true)
+            if [ -z "$comparison" ]; then
+              printf 'UPDATE:candidate-invalid\nVERIFY:failed\n'
+              exit 3
+            elif [ "$comparison" -ge 0 ]; then
+              printf 'AFTER_VERSION:%s\nRELAUNCH:not-needed\nUPDATE:current\nVERIFY:current\n' "$before_version"
+              exit 0
+            fi
+            if ! sudo -n true >/dev/null 2>&1; then
+              printf 'UPDATE:permission-required\nVERIFY:failed\n'
+              exit 3
+            fi
+
+            main_pattern='^/usr/lib/chatgpt/ChatGPT([[:space:]]|$)'
+            was_running=0
+            if pgrep -f "$main_pattern" >/dev/null 2>&1; then was_running=1; fi
+            if ! sudo -n pacman -Syu --noconfirm >"$pacman_update_log" 2>&1; then
+              tail -n 12 "$pacman_update_log" 2>/dev/null || true
+              printf 'UPDATE:install-failed\nVERIFY:failed\n'
+              exit 3
+            fi
+            after_package_version=$(pacman -Q "$package" 2>/dev/null | awk 'NF >= 2 {print $2; exit}')
+            after_version=${after_package_version#*:}
+            after_version=${after_version%-*}
+            installed_comparison=$(vercmp "$after_package_version" "$target_package_version" 2>/dev/null || true)
+            if [ -z "$installed_comparison" ] || [ "$installed_comparison" -lt 0 ] ||
+               ! verify_chatgpt_pacman_installation "$after_package_version" "$after_version"; then
+              printf 'AFTER_VERSION:%s\nUPDATE:post-install-invalid\nVERIFY:failed\n' "$after_version"
+              exit 3
+            fi
+
+            relaunch=not-needed
+            if [ "$was_running" -eq 1 ]; then
+              relaunch=failed
+              main_pids=$(pgrep -f "$main_pattern" 2>/dev/null || true)
+              if [ -n "$main_pids" ]; then kill -TERM $main_pids >/dev/null 2>&1 || true; fi
+              stop_attempt=0
+              while pgrep -f "$main_pattern" >/dev/null 2>&1 && [ "$stop_attempt" -lt 20 ]; do
+                sleep 1
+                stop_attempt=$((stop_attempt + 1))
+              done
+              if ! pgrep -f "$main_pattern" >/dev/null 2>&1 &&
+                 command -v systemd-run >/dev/null 2>&1 &&
+                 systemctl --user show-environment 2>/dev/null | grep -Eq '^(DISPLAY|WAYLAND_DISPLAY)='; then
+                launch_unit=fleetlight-chatgpt-$(date +%s)-$$
+                if systemd-run --user --collect --no-block --unit="$launch_unit" /usr/bin/chatgpt >/dev/null 2>&1; then
+                  launch_attempt=0
+                  while [ "$launch_attempt" -lt 15 ]; do
+                    if pgrep -f "$main_pattern" >/dev/null 2>&1; then relaunch=ok; break; fi
+                    sleep 1
+                    launch_attempt=$((launch_attempt + 1))
+                  done
+                fi
+              fi
+            fi
+            printf 'AFTER_VERSION:%s\nRELAUNCH:%s\nUPDATE:ok\nVERIFY:updated\n' "$after_version" "$relaunch"
+            exit 0
+          fi
+
           package=chatgpt
           source_file=/etc/apt/sources.list.d/chatgpt.sources
           keyring=/usr/share/keyrings/chatgpt-archive-keyring.gpg
@@ -6553,7 +6798,7 @@ public enum CodexDesktopAppUpdateCommandBuilder {
           fi
 
           was_running=0
-          if pgrep -f '^/usr/lib/chatgpt/ChatGPT$' >/dev/null 2>&1; then was_running=1; fi
+          if pgrep -f '^/usr/lib/chatgpt/ChatGPT([[:space:]]|$)' >/dev/null 2>&1; then was_running=1; fi
           if ! sudo -n env DEBIAN_FRONTEND=noninteractive apt-get -y \
             --only-upgrade \
             --no-install-recommends \
@@ -6578,21 +6823,21 @@ public enum CodexDesktopAppUpdateCommandBuilder {
           relaunch=not-needed
           if [ "$was_running" -eq 1 ]; then
             relaunch=failed
-            main_pids=$(pgrep -f '^/usr/lib/chatgpt/ChatGPT$' 2>/dev/null || true)
+            main_pids=$(pgrep -f '^/usr/lib/chatgpt/ChatGPT([[:space:]]|$)' 2>/dev/null || true)
             if [ -n "$main_pids" ]; then kill -TERM $main_pids >/dev/null 2>&1 || true; fi
             stop_attempt=0
-            while pgrep -f '^/usr/lib/chatgpt/ChatGPT$' >/dev/null 2>&1 && [ "$stop_attempt" -lt 20 ]; do
+            while pgrep -f '^/usr/lib/chatgpt/ChatGPT([[:space:]]|$)' >/dev/null 2>&1 && [ "$stop_attempt" -lt 20 ]; do
               sleep 1
               stop_attempt=$((stop_attempt + 1))
             done
-            if ! pgrep -f '^/usr/lib/chatgpt/ChatGPT$' >/dev/null 2>&1 &&
+            if ! pgrep -f '^/usr/lib/chatgpt/ChatGPT([[:space:]]|$)' >/dev/null 2>&1 &&
                command -v systemd-run >/dev/null 2>&1 &&
                systemctl --user show-environment 2>/dev/null | grep -Eq '^(DISPLAY|WAYLAND_DISPLAY)='; then
               launch_unit=fleetlight-chatgpt-$(date +%s)-$$
               if systemd-run --user --collect --no-block --unit="$launch_unit" /usr/bin/chatgpt >/dev/null 2>&1; then
                 launch_attempt=0
                 while [ "$launch_attempt" -lt 15 ]; do
-                  if pgrep -f '^/usr/lib/chatgpt/ChatGPT$' >/dev/null 2>&1; then
+                  if pgrep -f '^/usr/lib/chatgpt/ChatGPT([[:space:]]|$)' >/dev/null 2>&1; then
                     relaunch=ok
                     break
                   fi
@@ -6785,7 +7030,10 @@ public enum CodexDesktopAppUpdateParser {
         }
         if result.exitCode == 0, lines.contains("VERIFY:updated") {
             let prefix = platform == .linux ? "Updated ChatGPT desktop app to" : "Updated Codex app to"
-            let detail = versionDetail(prefix: prefix, version: activeVersion, build: activeBuild)
+            var detail = versionDetail(prefix: prefix, version: activeVersion, build: activeBuild)
+            if provider == .linuxPacman, lines.contains("SYSTEM_UPGRADE:1") {
+                detail += " · full pacman system upgrade completed"
+            }
             if lines.contains("RELAUNCH:failed") {
                 return outcome(
                     .failed,
@@ -6816,19 +7064,30 @@ public enum CodexDesktopAppUpdateParser {
             return outcome(.failed, activeVersion, activeBuild, "The installed ChatGPT package is current by version but failed executable, official prod metadata, or package-integrity verification", platform, provider, availableVersion)
         }
         if lines.contains("UPDATE:source-missing") {
-            return outcome(.failed, activeVersion, activeBuild, "The official ChatGPT APT source or signing key is missing", platform, nil, availableVersion)
+            let detail = provider == .linuxPacman
+                ? "pacman-contrib is required to safely update ChatGPT"
+                : "The official ChatGPT APT source or signing key is missing"
+            return outcome(.failed, activeVersion, activeBuild, detail, platform, provider == .linuxPacman ? provider : nil, availableVersion)
         }
         if lines.contains("UPDATE:source-invalid") {
             return outcome(.failed, activeVersion, activeBuild, "The ChatGPT APT source or signing key does not match the official provider", platform, nil, availableVersion)
         }
         if lines.contains("UPDATE:refresh-failed") {
-            return outcome(.failed, activeVersion, activeBuild, "Could not refresh the official ChatGPT APT repository", platform, provider, availableVersion)
+            let source = provider == .linuxPacman ? "configured pacman repositories" : "official ChatGPT APT repository"
+            return outcome(.failed, activeVersion, activeBuild, "Could not refresh the \(source)", platform, provider, availableVersion)
         }
         if lines.contains("UPDATE:candidate-missing") {
-            return outcome(.failed, activeVersion, activeBuild, "The official ChatGPT APT repository returned no candidate version", platform, provider, availableVersion)
+            let source = provider == .linuxPacman ? "configured pacman repository" : "official ChatGPT APT repository"
+            return outcome(.failed, activeVersion, activeBuild, "The \(source) returned no ChatGPT candidate version", platform, provider, availableVersion)
+        }
+        if lines.contains("UPDATE:candidate-invalid") {
+            return outcome(.failed, activeVersion, activeBuild, "The ChatGPT package candidate could not be compared safely", platform, provider, availableVersion)
         }
         if lines.contains("UPDATE:install-failed") {
-            return outcome(.failed, activeVersion, activeBuild, "The ChatGPT package update failed; the installed version was preserved", platform, provider, availableVersion)
+            let detail = provider == .linuxPacman
+                ? "The pacman system upgrade failed; ChatGPT could not be verified as updated"
+                : "The ChatGPT package update failed; the installed version was preserved"
+            return outcome(.failed, activeVersion, activeBuild, detail, platform, provider, availableVersion)
         }
         if lines.contains("UPDATE:feed-failed") {
             return outcome(.failed, activeVersion, activeBuild, "Could not check the official Codex app update feed", platform, provider, availableVersion)

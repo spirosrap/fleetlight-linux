@@ -457,6 +457,13 @@ final class FleetModel: ObservableObject {
         )
     }
 
+    func codexDesktopAppUsesPacman(on hosts: [FleetHost]) -> Bool {
+        hosts.contains { host in
+            let snapshot = snapshots[host.id] ?? HostSnapshot()
+            return CodexDesktopAppReleaseChecker.provider(for: host, snapshot: snapshot) == .linuxPacman
+        }
+    }
+
     private func codexDesktopAppUpdateAvailability(for host: FleetHost) -> Bool? {
         guard host.supportsCodexDesktopApp else { return nil }
         switch codexDesktopAppReleaseState(for: host) {
@@ -2104,7 +2111,7 @@ final class FleetModel: ObservableObject {
         startedAt: Date
     ) async -> [String: CodexDesktopAppReleaseCheckOutcome] {
         let targets = codexDesktopAppHosts
-            .filter { $0.codexDesktopAppUpdateProvider == .linuxAPT }
+            .filter { $0.codexDesktopAppUpdateProvider?.isLinuxPackageProvider == true }
             .map { host in
                 DesktopAppReleaseCheckTarget(
                     host: host,
@@ -2166,7 +2173,7 @@ final class FleetModel: ObservableObject {
         isCheckingCodexDesktopAppRelease = true
         notice = nil
         let targets = codexDesktopAppHosts
-            .filter { $0.codexDesktopAppUpdateProvider == .linuxAPT }
+            .filter { $0.codexDesktopAppUpdateProvider?.isLinuxPackageProvider == true }
             .map { host in
                 DesktopAppReleaseCheckTarget(
                     host: host,
@@ -2301,7 +2308,7 @@ final class FleetModel: ObservableObject {
                     1,
                     visibleHosts.count
                         + linuxUpdateHosts.count
-                        + codexDesktopAppHosts.filter { $0.codexDesktopAppUpdateProvider == .linuxAPT }.count
+                        + codexDesktopAppHosts.filter { $0.codexDesktopAppUpdateProvider?.isLinuxPackageProvider == true }.count
                         + 1
                         + (macOSCodexDesktopAppHosts.isEmpty ? 0 : 1)
                 ),
@@ -2330,7 +2337,7 @@ final class FleetModel: ObservableObject {
             startedAt: startedAt
         )
         let desktopTargetCount = codexDesktopAppHosts.filter {
-            $0.codexDesktopAppUpdateProvider == .linuxAPT
+            $0.codexDesktopAppUpdateProvider?.isLinuxPackageProvider == true
         }.count
         let desktopSuccessCount = desktopOutcomes.values.filter {
             $0.succeeded && $0.checkedAt >= startedAt
@@ -5688,7 +5695,7 @@ final class FleetModel: ObservableObject {
 
         let linuxCandidates: [String: String] = Dictionary(
             uniqueKeysWithValues: codexDesktopAppHosts.compactMap { host -> (String, String)? in
-            guard host.codexDesktopAppUpdateProvider == .linuxAPT,
+            guard host.codexDesktopAppUpdateProvider?.isLinuxPackageProvider == true,
                   let snapshot = snapshots[host.id],
                   snapshot.codexDesktopAppUpdateAvailable == true,
                   let availableVersion = snapshot.codexDesktopAppAvailableVersion else { return nil }
@@ -5943,7 +5950,7 @@ final class FleetModel: ObservableObject {
             return await CommandRunner.runAsync(
                 executable: "/bin/sh",
                 arguments: ["-c", command],
-                timeout: 420
+                timeout: 1_200
             )
         }
         guard let routeAlias else {
@@ -5965,7 +5972,7 @@ final class FleetModel: ObservableObject {
                 serverAliveCountMax: 2,
                 multiplex: false
             ),
-            timeout: 420
+            timeout: 1_200
         )
     }
 
