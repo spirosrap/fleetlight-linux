@@ -6069,8 +6069,17 @@ public enum CodexUpdateCommandBuilder {
         shell_bin=${SHELL:-/bin/sh}
         interactive_before=$("$shell_bin" -ic 'codex -V 2>/dev/null' 2>/dev/null)
         before_version=$(printf '%s\n' "$interactive_before" | sed -n 's/^codex-cli //p' | tail -n 1 | tr -d '\r')
+        interactive_codex_bin=$("$shell_bin" -ic 'command -v codex 2>/dev/null' 2>/dev/null | tail -n 1 | tr -d '\r')
         update_mode=interactive
         codex_bin=
+        mise_bin=$(command -v mise 2>/dev/null || true)
+        mise_codex_bin=
+        if [ -n "$mise_bin" ]; then
+          mise_codex_bin=$("$mise_bin" which codex 2>/dev/null || true)
+          case "$interactive_codex_bin" in
+            "$mise_codex_bin"|*/mise/shims/codex|*/mise/installs/codex/*) update_mode=mise ;;
+          esac
+        fi
         if [ -z "$before_version" ]; then
           update_mode=binary
           interactive_path=$("$shell_bin" -ic 'printf "FLEETLIGHT_PATH=%s\n" "$PATH"' 2>/dev/null | sed -n 's/^FLEETLIGHT_PATH=//p' | tail -n 1 | tr -d '\r')
@@ -6101,12 +6110,26 @@ public enum CodexUpdateCommandBuilder {
         fi
         printf 'BEFORE_VERSION:%s\n' "$before_version"
         update_log=$(mktemp "${TMPDIR:-/tmp}/fleetlight-codex-update.XXXXXX")
-        if [ "$update_mode" = interactive ]; then
+        target_version=
+        if [ "$update_mode" = mise ]; then
+          printf 'UPDATE_MODE:mise\n'
+          target_version=$("$shell_bin" -ic 'npm view @openai/codex version 2>/dev/null' 2>/dev/null | tail -n 1 | tr -d '\r')
+          printf 'TARGET_VERSION:%s\n' "$target_version"
+          if ! printf '%s\n' "$target_version" | grep -Eq '^[0-9]+(\\.[0-9]+){2}([.-][0-9A-Za-z.-]+)?$'; then
+            printf 'The npm registry returned an invalid Codex version.\n' >"$update_log"
+            update_status=2
+          else
+            "$mise_bin" install -y "codex@$target_version" >"$update_log" 2>&1
+            update_status=$?
+            if [ "$update_status" -eq 0 ]; then "$mise_bin" reshim >>"$update_log" 2>&1; update_status=$?; fi
+          fi
+        elif [ "$update_mode" = interactive ]; then
           "$shell_bin" -ic 'codex update' >"$update_log" 2>&1
+          update_status=$?
         else
           "$codex_bin" update >"$update_log" 2>&1
+          update_status=$?
         fi
-        update_status=$?
         tail -n 12 "$update_log" 2>/dev/null || true
         rm -f "$update_log"
 
@@ -6116,7 +6139,8 @@ public enum CodexUpdateCommandBuilder {
           active_version=$("$codex_bin" -V 2>/dev/null | sed -n 's/^codex-cli //p' | tail -n 1 | tr -d '\r')
         fi
         printf 'ACTIVE_VERSION:%s\n' "$active_version"
-        if [ "$update_status" -eq 0 ] && [ -n "$active_version" ]; then
+        if [ "$update_status" -eq 0 ] && [ -n "$active_version" ] &&
+           { [ "$update_mode" != mise ] || [ "$active_version" = "$target_version" ]; }; then
           printf 'UPDATE:ok\nVERIFY:ok\n'
           exit 0
         fi

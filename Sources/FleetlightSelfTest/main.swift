@@ -928,6 +928,19 @@ test.require(codexUpdateCommand.contains("$shell_bin\" -ic 'codex update'"), "Co
 test.require(codexUpdateCommand.contains("FLEETLIGHT_PATH="), "Codex updater should capture the interactive PATH for executable fallback")
 test.require(codexUpdateCommand.contains("[ -x \"$directory/codex\" ]"), "Codex updater should reject non-executable aliases and shell function names")
 test.require(codexUpdateCommand.contains("\"$codex_bin\" update"), "Codex updater should retain a direct executable fallback")
+test.require(
+    codexUpdateCommand.contains("UPDATE_MODE:mise")
+        && codexUpdateCommand.contains("mise_codex_bin=$(\"$mise_bin\" which codex")
+        && codexUpdateCommand.contains("\"$mise_bin\" install -y \"codex@$target_version\"")
+        && codexUpdateCommand.contains("\"$mise_bin\" reshim"),
+    "Codex updater should recognize and update mise-managed installations through mise"
+)
+test.require(
+    codexUpdateCommand.contains("npm view @openai/codex version")
+        && codexUpdateCommand.contains("[ \"$active_version\" = \"$target_version\" ]")
+        && !codexUpdateCommand.contains("mise use --global"),
+    "mise updates should use a validated npm release, verify the active version, and preserve the user's config"
+)
 
 let successfulCodexUpdate = CommandResult(
     exitCode: 0,
@@ -939,6 +952,19 @@ let successfulCodexUpdate = CommandResult(
 let successfulCodexOutcome = CodexUpdateParser.outcome(from: successfulCodexUpdate)
 test.require(successfulCodexOutcome.succeeded, "verified Codex updates should succeed")
 test.require(successfulCodexOutcome.activeVersion == "0.144.2", "verified Codex updates should report the active version")
+
+let successfulMiseCodexUpdate = CommandResult(
+    exitCode: 0,
+    stdout: "FLEETLIGHT_CODEX_UPDATE\nBEFORE_VERSION:0.153.2\nUPDATE_MODE:mise\nTARGET_VERSION:0.153.3\nACTIVE_VERSION:0.153.3\nUPDATE:ok\nVERIFY:ok\n",
+    stderr: "",
+    elapsedMilliseconds: 14_000,
+    timedOut: false
+)
+let successfulMiseCodexOutcome = CodexUpdateParser.outcome(from: successfulMiseCodexUpdate)
+test.require(
+    successfulMiseCodexOutcome.succeeded && successfulMiseCodexOutcome.activeVersion == "0.153.3",
+    "verified mise-managed Codex updates should report the activated target version"
+)
 
 let missingCodexUpdate = CommandResult(
     exitCode: 2,

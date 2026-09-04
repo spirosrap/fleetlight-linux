@@ -136,7 +136,7 @@ Supported machine fields:
 - Persistent Codex update results with separate verified, offline, and failed totals plus reachable-only retries that keep unresolved machines listed
 - Automatic reconciliation of saved Codex update failures after a fresh online probe and successful release check verify that the installed CLI is current
 - Time-stamped previous Codex operation results, explicit historical row labels, and a Clear Result action that never changes live version status
-- Confirmed one-click Codex updates across the fleet, with restart-safe resume, sequential progress, version verification, and individual update actions
+- Confirmed one-click Codex updates across the fleet, including native support for mise-managed installations, with restart-safe resume, sequential progress, exact target-version verification, and individual update actions
 - Clear Codex update outcomes for not-yet-attempted, offline, failed, and verified machines, including shell-wrapper-aware updates
 - Configurable performance-warning thresholds
 - Runtime host detection for portable fleet configurations, with direct local monitoring and no SSH loopback on whichever configured Mac is running Fleetlight
