@@ -983,6 +983,12 @@ final class FleetModel: ObservableObject {
         mergeHistoryIndex(await historyIndexTask.value)
         let historyReadyMilliseconds = Self.elapsedMilliseconds(since: startupStartedAt)
         _ = await refreshTask.value
+        // Linux package candidates need a release check after a cold start;
+        // the lightweight host probe alone cannot establish update status.
+        if !isAnyUpdateOperationRunning,
+           codexDesktopAppHosts.contains(where: { $0.codexDesktopAppUpdateProvider?.isLinuxPackageProvider == true }) {
+            await checkCodexDesktopAppReleaseNow()
+        }
         await ActivityLogger.shared.append(
             event: "startup-performance",
             detail: "incidents=\(incidentsReadyMilliseconds)ms; history=\(historyReadyMilliseconds)ms; refresh=\(lastRefreshDurationMilliseconds ?? 0)ms; total=\(Self.elapsedMilliseconds(since: startupStartedAt))ms"

@@ -3720,6 +3720,25 @@ test.require(
     "verified pacman ChatGPT packages should parse as current"
 )
 
+let modifiedPacmanRelease = CommandResult(
+    exitCode: 0,
+    stdout: currentPacmanDesktopRelease.stdout + "INSTALLATION:modified\n",
+    stderr: "", elapsedMilliseconds: 800, timedOut: false
+)
+let modifiedPacmanOutcome = CodexDesktopAppReleaseCheckParser.outcome(from: modifiedPacmanRelease)
+test.require(
+    modifiedPacmanOutcome.status == .current
+        && modifiedPacmanOutcome.provider == .linuxPacman
+        && modifiedPacmanOutcome.installedVersion == "26.901.20858"
+        && modifiedPacmanOutcome.detail.contains("local package changes detected; updates require review"),
+    "local application repairs should retain version detection and disclose modifications"
+)
+test.require(
+    CodexDesktopAppLinuxPacmanInstallationPolicy.shellValidationFunction(functionName: "verify").contains("pacman -Qkk")
+        && codexDesktopAppCommand.contains("UPDATE:installation-invalid"),
+    "updates must retain strict package integrity validation after read-only detection changes"
+)
+
 let updatedPacmanDesktopApp = CommandResult(
     exitCode: 0,
     stdout: "FLEETLIGHT_CODEX_APP_UPDATE\nPLATFORM:linux\nPROVIDER:linux-pacman\nSYSTEM_UPGRADE:1\nBEFORE_VERSION:26.901.20858\nTARGET_VERSION:26.902.1\nAVAILABLE_VERSION:26.902.1\nAFTER_VERSION:26.902.1\nRELAUNCH:ok\nUPDATE:ok\nVERIFY:updated\n",

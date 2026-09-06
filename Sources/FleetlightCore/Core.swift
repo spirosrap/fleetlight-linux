@@ -534,7 +534,7 @@ public enum CodexDesktopAppLinuxPacmanInstallationPolicy {
         return version.isEmpty ? nil : version
     }
 
-    public static func shellValidationFunction(functionName: String) -> String {
+    public static func shellValidationFunction(functionName: String, requirePackageIntegrity: Bool = true) -> String {
         """
         \(functionName)() {
           expected_package_version=$1
@@ -550,7 +550,7 @@ public enum CodexDesktopAppLinuxPacmanInstallationPolicy {
           [ "$install_metadata_version" = "$expected_app_version" ] || return 1
           grep -Eq '"codexAppBrand"[[:space:]]*:[[:space:]]*"chatgpt"' "$install_metadata" 2>/dev/null || return 1
           grep -Eq '"codexBuildFlavor"[[:space:]]*:[[:space:]]*"prod"' "$install_metadata" 2>/dev/null || return 1
-          pacman -Qkk "$package" >/dev/null 2>&1
+          \(requirePackageIntegrity ? "pacman -Qkk \"$package\" >/dev/null 2>&1" : "return 0")
         }
         """
     }
@@ -6375,12 +6375,15 @@ public enum CodexDesktopAppReleaseCheckCommandBuilder {
           installed_version=${installed_package_version#*:}
           installed_version=${installed_version%-*}
           printf 'INSTALLED_VERSION:%s\n' "$installed_version"
-          \(CodexDesktopAppLinuxPacmanInstallationPolicy.shellValidationFunction(functionName: "verify_chatgpt_pacman_installation"))
+          \(CodexDesktopAppLinuxPacmanInstallationPolicy.shellValidationFunction(functionName: "verify_chatgpt_pacman_installation", requirePackageIntegrity: false))
           if ! verify_chatgpt_pacman_installation "$installed_package_version" "$installed_version"; then
             printf 'CHECK:installation-invalid\nVERIFY:failed\n'
             exit 3
           fi
           printf 'PROVIDER:linux-pacman\n'
+          if ! pacman -Qkk "$package" >/dev/null 2>&1; then
+            printf 'INSTALLATION:modified\n'
+          fi
           if ! command -v checkupdates >/dev/null 2>&1 || ! command -v fakeroot >/dev/null 2>&1; then
             printf 'CHECK:source-missing\nVERIFY:failed\n'
             exit 3
@@ -6530,11 +6533,17 @@ public enum CodexDesktopAppReleaseCheckParser {
             return make(.missing, platform, provider, nil, nil, availableVersion, "ChatGPT desktop app is not installed")
         }
         if result.exitCode == 0, lines.contains("CHECK:update-available"), lines.contains("VERIFY:ok") {
-            let detail = availableVersion.map { "ChatGPT desktop app \($0) is available" } ?? "ChatGPT desktop app update available"
+            var detail = availableVersion.map { "ChatGPT desktop app \($0) is available" } ?? "ChatGPT desktop app update available"
+            if lines.contains("INSTALLATION:modified") {
+                detail += " · local package changes detected; updates require review"
+            }
             return make(.updateAvailable, platform, provider, installedVersion, installedBuild, availableVersion, detail)
         }
         if result.exitCode == 0, lines.contains("CHECK:current"), lines.contains("VERIFY:ok") {
-            let detail = installedVersion.map { "ChatGPT desktop app \($0) is current" } ?? "ChatGPT desktop app is current"
+            var detail = installedVersion.map { "ChatGPT desktop app \($0) is current" } ?? "ChatGPT desktop app is current"
+            if lines.contains("INSTALLATION:modified") {
+                detail += " · local package changes detected; updates require review"
+            }
             return make(.current, platform, provider, installedVersion, installedBuild, availableVersion, detail)
         }
         if lines.contains("CHECK:unsupported") {
