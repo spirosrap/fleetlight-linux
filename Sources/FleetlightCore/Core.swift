@@ -5242,6 +5242,8 @@ public enum LinuxUpdateCheckCommandBuilder {
 
         if [ "$refresh_metadata" -eq 0 ]; then
           run_privileged() { "$@"; }
+        elif command -v pacman >/dev/null 2>&1; then
+          run_privileged() { "$@"; }
         elif [ "$(id -u)" -eq 0 ]; then
           run_privileged() { "$@"; }
         elif command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
@@ -5254,7 +5256,7 @@ public enum LinuxUpdateCheckCommandBuilder {
         package_file=$(mktemp /tmp/fleetlight-linux-packages.XXXXXX)
         metadata_log=$(mktemp /tmp/fleetlight-linux-metadata.XXXXXX)
         package_audit_log=$(mktemp /tmp/fleetlight-linux-audit.XXXXXX)
-        cleanup_linux_check() { rm -f "$package_file" "$package_file.clean" "$package_file.user" "$package_file.system" "$metadata_log" "$package_audit_log"; }
+        cleanup_linux_check() { rm -f "$package_file" "$package_file.clean" "$package_file.user" "$package_file.system" "$metadata_log" "$package_audit_log" "$package_file.aur" "$package_file.mise" "$package_file.migrations"; [ -z "${pacman_check_db:-}" ] || rm -rf "$pacman_check_db"; }
         trap cleanup_linux_check EXIT
         package_manager=
         package_count=0
@@ -5309,7 +5311,7 @@ public enum LinuxUpdateCheckCommandBuilder {
           awk 'NF >= 3 && $1 !~ /^(Last|Obsoleting)/ {print}' "$package_file" >"$package_file.clean"
           mv "$package_file.clean" "$package_file"
           package_count=$(grep -c . "$package_file" 2>/dev/null || true)
-          head -n 12 "$package_file" | awk '{printf "PACKAGE:%s||%s\n",$1,$3}'
+          head -n 12 "$package_file" | awk '{printf "PACKAGE:%s||%s\\n",$1,$3}'
         elif command -v yum >/dev/null 2>&1; then
           package_manager=yum
           if [ "$refresh_metadata" -eq 1 ]; then
@@ -5326,16 +5328,29 @@ public enum LinuxUpdateCheckCommandBuilder {
           awk 'NF >= 3 && $1 !~ /^(Loaded|Loading|Last|Obsoleting)/ {print}' "$package_file" >"$package_file.clean"
           mv "$package_file.clean" "$package_file"
           package_count=$(grep -c . "$package_file" 2>/dev/null || true)
-          head -n 12 "$package_file" | awk '{printf "PACKAGE:%s||%s\n",$1,$2}'
+          head -n 12 "$package_file" | awk '{printf "PACKAGE:%s||%s\\n",$1,$2}'
         elif command -v pacman >/dev/null 2>&1; then
           package_manager=pacman
-          if command -v checkupdates >/dev/null 2>&1; then
-            checkupdates >"$package_file" 2>/dev/null || true
+          if [ "$refresh_metadata" -eq 1 ]; then
+            if ! command -v checkupdates >/dev/null 2>&1; then
+              printf 'PKG_MGR:pacman\nSTATUS:package-check-failed\nERROR:Install pacman-contrib to check updates\n'; exit 5
+            fi
+            pacman_check_db=$(mktemp -d /tmp/fleetlight-pacman-check.XXXXXX) || exit 5
+            CHECKUPDATES_DB="$pacman_check_db/db" checkupdates --nocolor >"$package_file" 2>"$metadata_log"
+            check_status=$?
+            if [ "$check_status" -ne 0 ] && [ "$check_status" -ne 2 ]; then
+              printf 'PKG_MGR:pacman\nSTATUS:metadata-failed\nERROR:Pacman repository refresh failed\n'; exit 5
+            fi
           else
-            pacman -Qu >"$package_file" 2>/dev/null || true
+            pacman -Qu >"$package_file" 2>"$metadata_log"
+            check_status=$?
+            if [ "$check_status" -gt 1 ]; then
+              printf 'PKG_MGR:pacman\nSTATUS:package-check-failed\n'; exit 5
+            fi
           fi
+          \(OmarchyCommands.availability)
           package_count=$(grep -c . "$package_file" 2>/dev/null || true)
-          head -n 12 "$package_file" | awk '{printf "PACKAGE:%s|%s|%s\n",$1,$2,$4}'
+          head -n 12 "$package_file" | awk '{printf "PACKAGE:%s|%s|%s\\n",$1,$2,$4}'
         elif command -v zypper >/dev/null 2>&1; then
           package_manager=zypper
           if [ "$refresh_metadata" -eq 1 ] && ! run_privileged zypper --non-interactive refresh >"$metadata_log" 2>&1; then
@@ -5343,7 +5358,7 @@ public enum LinuxUpdateCheckCommandBuilder {
             exit 5
           fi
           zypper --non-interactive --no-refresh list-updates >"$package_file" 2>/dev/null || true
-          awk -F'|' '$1 ~ /v/ {for(i=1;i<=NF;i++){gsub(/^[ \t]+|[ \t]+$/,"",$i)}; printf "PACKAGE:%s|%s|%s\n",$3,$4,$5}' "$package_file" >"$package_file.clean"
+          awk -F'|' '$1 ~ /v/ {for(i=1;i<=NF;i++){gsub(/^[ \t]+|[ \t]+$/,"",$i)}; printf "PACKAGE:%s|%s|%s\\n",$3,$4,$5}' "$package_file" >"$package_file.clean"
           mv "$package_file.clean" "$package_file"
           package_count=$(grep -c . "$package_file" 2>/dev/null || true)
           head -n 12 "$package_file"
@@ -5355,7 +5370,7 @@ public enum LinuxUpdateCheckCommandBuilder {
           fi
           apk version -l '<' >"$package_file" 2>/dev/null || true
           package_count=$(grep -c . "$package_file" 2>/dev/null || true)
-          head -n 12 "$package_file" | awk '{printf "PACKAGE:%s||%s\n",$1,$3}'
+          head -n 12 "$package_file" | awk '{printf "PACKAGE:%s||%s\\n",$1,$3}'
         else
           printf 'STATUS:unsupported-package-manager\n'
           exit 6
@@ -5534,7 +5549,7 @@ public enum LinuxUpdateCommandBuilder {
         fi
 
         update_log=$(mktemp /tmp/fleetlight-linux-update.XXXXXX)
-        cleanup_linux_update() { rm -f "$update_log"; }
+        cleanup_linux_update() { rm -f "$update_log"; [ -z "${omarchy_adapter:-}" ] || rm -rf "$omarchy_adapter"; }
         trap cleanup_linux_update EXIT
         status=0
         emit_update_error() {
@@ -5577,7 +5592,7 @@ public enum LinuxUpdateCommandBuilder {
           run_privileged yum -y update >"$update_log" 2>&1 || status=1
         elif command -v pacman >/dev/null 2>&1; then
           package_manager=pacman
-          run_privileged pacman -Syu --noconfirm >"$update_log" 2>&1 || status=1
+          \(OmarchyCommands.install)
         elif command -v zypper >/dev/null 2>&1; then
           package_manager=zypper
           run_privileged zypper --non-interactive refresh >"$update_log" 2>&1 \
@@ -5644,7 +5659,7 @@ public enum LinuxUpdateParser {
             return LinuxUpdateOutcome(status: .offline, rebootRequired: rebootRequired, detail: "Machine went offline")
         }
         if lines.contains("UPDATE:privilege-required") {
-            return LinuxUpdateOutcome(status: .failed, rebootRequired: rebootRequired, detail: "Passwordless sudo is required")
+            return LinuxUpdateOutcome(status: .failed, rebootRequired: rebootRequired, detail: lines.contains("ERROR:Omarchy sudo validation requires local authentication") ? "Omarchy requires sudo validation authorization (FIDO/password)" : "Passwordless sudo is required")
         }
         if result.exitCode == 0, lines.contains("UPDATE:ok") {
             return LinuxUpdateOutcome(status: .succeeded, rebootRequired: rebootRequired, detail: rebootRequired ? "Update completed · restart required" : "Update completed")

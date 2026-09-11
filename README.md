@@ -179,3 +179,9 @@ ChatGPT desktop app updates keep platform trust boundaries intact. On macOS, Fle
 ## License
 
 MIT. See [`LICENSE`](LICENSE).
+
+### Omarchy updates
+
+Omarchy checks include refreshed repository packages, AUR updates, mise tools, and pending migrations. Repository failures are reported as failed checks rather than zero updates. Android receives these results from its Mac controller; an Android app upgrade is not required for this change.
+
+Omarchy system updates use `omarchy-update -y` so snapshots, keyrings, migrations and hooks are preserved. Remote jobs decline extra confirmation prompts (including reboots) and make sudo fail instead of waiting for input. If `sudo -n true` succeeds but `sudo -n -v` fails, the user must authorize validation separately before unattended Omarchy updates can run. The administrator can choose a user-scoped `verifypw=never` sudoers setting; Fleetlight never installs that setting itself.
