@@ -1158,9 +1158,23 @@ final class FleetModel: ObservableObject {
         let shouldCheckAppRelease = !macOSCodexDesktopAppHosts.isEmpty && (forceReleaseChecks || (codexDesktopAppReleaseCheckedAt.map {
             Date().timeIntervalSince($0) >= appReleaseRetryInterval
         } ?? true))
+        // Linux package candidates are not part of the lightweight host probe.
+        // Without this separate cadence, their last release result survives every
+        // normal refresh until somebody explicitly runs Check All.
+        let linuxDesktopAppReleaseHosts = codexDesktopAppHosts.filter {
+            $0.codexDesktopAppUpdateProvider?.isLinuxPackageProvider == true
+        }
+        let shouldCheckLinuxDesktopAppRelease = !linuxDesktopAppReleaseHosts.isEmpty && (
+            forceReleaseChecks || linuxDesktopAppReleaseHosts.contains { host in
+                guard let checkedAt = snapshots[host.id]?.codexDesktopAppReleaseCheckedAt else { return true }
+                return Date().timeIntervalSince(checkedAt) >= Self.codexReleaseCheckInterval
+            }
+        )
         let appReleaseTask: Task<String?, Never>?
-        if shouldCheckAppRelease {
+        if shouldCheckAppRelease || shouldCheckLinuxDesktopAppRelease {
             isCheckingCodexDesktopAppRelease = true
+        }
+        if shouldCheckAppRelease {
             appReleaseTask = Task {
                 await Self.fetchLatestCodexDesktopAppRelease(bypassCaches: forceReleaseChecks)
             }
@@ -1231,8 +1245,15 @@ final class FleetModel: ObservableObject {
         if let codexReleaseTask {
             applyCodexReleaseResult(await codexReleaseTask.value)
         }
+        if shouldCheckLinuxDesktopAppRelease {
+            _ = await refreshLinuxCodexDesktopAppReleaseChecksAfterLinuxMetadata(
+                startedAt: Date()
+            )
+        }
         if let appReleaseTask {
             applyCodexDesktopAppReleaseResult(await appReleaseTask.value)
+        } else if shouldCheckLinuxDesktopAppRelease {
+            isCheckingCodexDesktopAppRelease = false
         }
         await reconcileCodexUpdateFailuresVerifiedCurrent()
         await postCodexUpdateAlertsIfNeeded()
