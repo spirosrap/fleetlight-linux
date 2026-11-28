@@ -159,15 +159,19 @@ def parse_agy_release(address):
 
 
 def tool_plan(kind, snapshot, official):
-    """An installed command-line agent (agy, opencode, grok) against its latest release. Updated where it exists, never installed."""
+    """A command-line agent (agy, opencode, grok) against its latest release. A missing one is offered as an update, which installs it."""
     name = KIND_NAMES[kind]
     info = snapshot.get(kind + "_installation") if isinstance(snapshot.get(kind + "_installation"), dict) else {}
     release = official.get(kind) or {}
     method = info.get("method")
     result = plan(snapshot.get(kind), release.get("version"), method, release.get("error", "Official " + name + " release"))
-    if result["state"] == "missing":
-        # mise can list a tool without having fetched it: the command is there, the program is not.
-        result["detail"] = "Not installed · mise downloads it on first use" if method == "mise" else "Not installed"
+    if info.get("unsupported") == "processor":
+        result.update(state="missing", detail=name + " cannot run on this computer's processor")
+    elif result["state"] == "missing":
+        # Also where mise lists the tool without having fetched it: the command is there, the program is not.
+        result["detail"] = "Not installed"
+        if version(release.get("version")):
+            result.update(state="available", detail=name + " is not installed")
     elif result["state"] == "available" and method == "pacman":
         result.update(state="packaged", detail="Update available · installs with Linux packages")
     elif result["state"] == "available" and method not in ("native", "mise"):
@@ -427,7 +431,7 @@ AUTO_RETRY_DELAYS = (1800, 7200, 21600, 86400)
 AUTO_SLOW_RETRY_DELAYS = (21600, 86400)
 # Only a person can fix these; running the job again changes nothing.
 MANUAL_FAILURES = frozenset(ERRORS[code] for code in (
-    "installation-invalid", "unsupported-installation", "unsupported-architecture", "rollback-failed"))
+    "installation-invalid", "unsupported-installation", "unsupported-architecture", "unsupported-processor", "rollback-failed"))
 
 
 def record_auto_result(attempted, retries, key, state, phase, now=None):

@@ -28,6 +28,7 @@ ERRORS = {
     "app-busy": "The application could not close cleanly. Finish its work and retry.",
     "unsupported-installation": "This installation method needs a manual update.",
     "unsupported-architecture": "This macOS release requires Apple Silicon.",
+    "unsupported-processor": "This computer's processor cannot run the program.",
     "rollback-failed": "Restoring the previous application failed. Manual recovery is required.",
     "post-install-invalid": "The installed application failed verification; inspect the update log.",
     "verification-failed": "The active version did not match the requested release.",

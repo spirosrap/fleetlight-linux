@@ -433,9 +433,11 @@ def claude_installation():
 #   shells:   which shell's answer to trust first. OpenCode's installer adds itself to PATH in the
 #             interactive shell's file only, and a terminal is interactive
 #   programs: where the program sits inside one of mise's release folders
+#   needs:    processor features an x86 Linux computer must have. Google's agy stops with an illegal
+#             instruction without pclmul (a 2008 Core i7 920 lacks it), and each try leaves a core dump
 CLI_TOOLS = {
     "agy": {"mise": "antigravity-cli", "native": ".local/bin/agy", "shells": ("-lc", "-ic"),
-            "programs": ("agy", "antigravity")},
+            "programs": ("agy", "antigravity"), "needs": ("pclmulqdq",)},
     "opencode": {"mise": "opencode", "native": ".opencode/bin/opencode", "shells": ("-ic", "-lc"),
                  "programs": ("opencode", "bin/opencode", "node_modules/.bin/opencode")},
     # x.ai's installer links ~/.grok/bin/grok (and ~/.local/bin/grok) to the release in ~/.grok/downloads.
@@ -512,8 +514,23 @@ def mise_tool_version(name, root=None):
     return ".".join(str(part) for part in max(found)) if found else None
 
 
+def cpu_flags():
+    """Features of an x86 Linux processor; empty where they cannot be read."""
+    if platform.system() != "Linux" or platform.machine() not in ("x86_64", "AMD64"):
+        return set()
+    for line in text("/proc/cpuinfo").splitlines():
+        if line.startswith("flags"):
+            return set(line.partition(":")[2].split())
+    return set()
+
+
 def tool_status(name, shells=None):
     """Installed version and how it is kept: ("1.5.17", {"method": "native"}); (None, {}) without one."""
+    needs = CLI_TOOLS[name].get("needs")
+    flags = cpu_flags() if needs else set()
+    if flags and not set(needs) <= flags:
+        # Not run even where a copy exists: it would only crash.
+        return None, {"unsupported": "processor"}
     executable = tool_executable(name, shells)
     if not executable:
         return None, {}

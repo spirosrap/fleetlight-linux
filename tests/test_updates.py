@@ -591,10 +591,13 @@ Unpacking hello (1.0)…
         native = plan(agy='1.5.16', agy_installation={'method': 'native'})
         self.assertEqual((native['state'], native['installed'], native['latest'], native['provider']), ('available', '1.5.16', '1.5.17', 'native'))
         self.assertEqual(plan(agy='1.5.17', agy_installation={'method': 'mise'})['state'], 'current')
-        # Listed by mise but never downloaded: nothing to update, and Fleetlight does not install it.
+        # Listed by mise but never downloaded, or not there at all: offered as an update, which installs it.
         lazy = plan(agy=None, agy_installation={'method': 'mise'})
-        self.assertEqual((lazy['state'], lazy['detail']), ('missing', 'Not installed · mise downloads it on first use'))
-        self.assertEqual(plan()['detail'], 'Not installed')
+        self.assertEqual((lazy['state'], lazy['latest'], lazy['detail'], lazy['provider']),
+                         ('available', '1.5.17', 'Antigravity CLI is not installed', 'mise'))
+        self.assertEqual((plan()['state'], plan()['detail']), ('available', 'Antigravity CLI is not installed'))
+        unknown = updates.tool_plan('agy', {'status': 'online'}, {'agy': {'error': 'Could not check the official Antigravity CLI release'}})
+        self.assertEqual((unknown['state'], unknown['detail']), ('missing', 'Not installed'))
         self.assertEqual(plan(agy='1.5.16', agy_installation={'method': 'unknown'})['state'], 'unsupported')
         self.assertEqual(updates.tool_plan('agy', {'status': 'offline', 'agy': '1.5.16'}, official)['state'], 'offline')
         failed = updates.tool_plan('agy', {'status': 'online', 'agy': '1.5.16', 'agy_installation': {'method': 'native'}},
@@ -792,7 +795,7 @@ Unpacking hello (1.0)…
         behind = updates.tool_plan('grok', {'status': 'online', 'grok': '1.0.89', 'grok_installation': {'method': 'native'}}, official)
         self.assertEqual((behind['state'], behind['latest'], behind['detail']), ('available', '1.0.92', 'Official Grok CLI release'))
         lazy = updates.tool_plan('grok', {'status': 'online', 'grok': None, 'grok_installation': {'method': 'mise'}}, official)
-        self.assertEqual(lazy['detail'], 'Not installed · mise downloads it on first use')
+        self.assertEqual((lazy['state'], lazy['detail']), ('available', 'Grok CLI is not installed'))
         host = {'id': 'desk', 'name': 'Desk', 'local': True}
         with patch.object(updates, 'job_request', side_effect=lambda host, request: request):
             self.assertTrue(updates.start_job(host, 'grok', behind)['script'].startswith('tool=grok\n'))
@@ -805,6 +808,72 @@ Unpacking hello (1.0)…
             self.assertIn(update_job.MARKERS[kind], Path(updates.ROOT / 'updaters/cli_tool.sh').read_text())
         self.assertEqual(update_job.installation_changes({'kind': 'grok', 'log': 'BEFORE_VERSION:1.0.89\nACTIVE_VERSION:1.0.92\n'}),
                          ['Grok CLI 1.0.89 → 1.0.92'])
+
+
+    def test_a_missing_tool_is_installed_with_its_official_installer(self):
+        for tool, native, argument in (('grok', '.grok/bin/grok', '1.2.3'), ('agy', '.local/bin/agy', '')):
+            with self.subTest(tool=tool), tempfile.TemporaryDirectory() as directory:
+                home = Path(directory)
+                tools, asked = home / 'tools', home / 'asked'
+                tools.mkdir()
+                # Stands in for the download: the "installer" it saves puts the program where the publisher's does.
+                (tools / 'curl').write_text('#!/bin/sh\n'
+                                            'for last; do :; done\n'
+                                            f'echo "$@" > {home}/fetched\n'
+                                            'cat > "$last" <<INSTALLER\n'
+                                            f'echo "\\$@" > {asked}\n'
+                                            f'mkdir -p {(home / native).parent}\n'
+                                            f'printf \'#!/bin/sh\\necho {tool} 1.2.3\\n\' > {home / native}\n'
+                                            f'chmod 700 {home / native}\n'
+                                            'INSTALLER\n')
+                (tools / 'curl').chmod(0o700)
+                # A bare environment: the developer's own may point the login shell at a mise wrapper.
+                env = {'HOME': str(home), 'SHELL': '/bin/sh', 'PATH': str(tools) + os.pathsep + '/usr/bin:/bin'}
+                result = self.run_tool_updater(tool, env)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                for line in ('BEFORE_VERSION:', 'UPDATE_MODE:install', 'ACTIVE_VERSION:1.2.3', 'UPDATE:ok', 'VERIFY:ok'):
+                    self.assertIn(line, result.stdout.splitlines())
+                # x.ai's installer is handed the checked release; Google's takes none.
+                self.assertEqual(asked.read_text().strip(), argument)
+                self.assertIn('https://', (home / 'fetched').read_text())
+                # The fetched installer is removed once it has run.
+                self.assertEqual(list(Path('/tmp').glob(f'fleetlight-{tool}-install.*')), [])
+
+    def test_an_installer_that_cannot_be_fetched_is_tried_again_later(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            tools = home / 'tools'
+            tools.mkdir()
+            (tools / 'curl').write_text('#!/bin/sh\nexit 22\n')
+            (tools / 'curl').chmod(0o700)
+            env = {'HOME': str(home), 'SHELL': '/bin/sh', 'PATH': str(tools) + os.pathsep + '/usr/bin:/bin'}
+            result = self.run_tool_updater('grok', env)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn('UPDATE:download-failed', result.stdout)
+            self.assertFalse((home / '.grok').exists())
+
+
+    def test_agy_is_left_alone_where_the_processor_cannot_run_it(self):
+        old = {'fpu', 'sse4_2', 'popcnt'}
+        with patch.object(probe, 'cpu_flags', return_value=old), \
+                patch.object(probe, 'tool_executable', side_effect=AssertionError('Looked for a program that cannot run')), \
+                patch.object(probe, 'command', side_effect=AssertionError('Ran a program that cannot run')):
+            self.assertEqual(probe.tool_status('agy'), (None, {'unsupported': 'processor'}))
+        # The other tools have no such need, and a computer whose features cannot be read is not held back.
+        with patch.object(probe, 'cpu_flags', return_value=old), patch.object(probe, 'tool_executable', return_value=None):
+            self.assertEqual(probe.tool_status('grok'), (None, {}))
+        with patch.object(probe, 'cpu_flags', return_value=set()), patch.object(probe, 'tool_executable', return_value=None):
+            self.assertEqual(probe.tool_status('agy'), (None, {}))
+        with patch.object(probe, 'cpu_flags', return_value=old | {'pclmulqdq'}), patch.object(probe, 'tool_executable', return_value=None):
+            self.assertEqual(probe.tool_status('agy'), (None, {}))
+        plan = updates.tool_plan('agy', {'status': 'online', 'agy': None, 'agy_installation': {'unsupported': 'processor'}},
+                                 {'agy': {'version': '1.5.18'}})
+        # Not offered as an update, so neither a button nor the unattended queue tries to install it.
+        self.assertEqual((plan['state'], plan['detail']), ('missing', "Antigravity CLI cannot run on this computer's processor"))
+        host = {'id': 'old', 'name': 'Old', 'alias': 'old'}
+        self.assertEqual(updates.batch_candidates([host], {'old': {'status': 'online'}}, {'old': {'agy': plan}}, 'agy')[0], [])
+        self.assertIn(update_job.ERRORS['unsupported-processor'], updates.MANUAL_FAILURES)
+        self.assertIn('UPDATE:unsupported-processor', Path(updates.ROOT / 'updaters/cli_tool.sh').read_text())
 
 
 if __name__ == '__main__':
