@@ -5,11 +5,27 @@ if ! printf '%s\n' "$target_version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
   printf 'UPDATE:target-invalid\nVERIFY:failed\n'; exit 2
 fi
 shell_bin=${SHELL:-/bin/sh}
-export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"
-active_path=$("$shell_bin" -lc 'command -v claude' 2>/dev/null | tail -n 1 | tr -d '\r')
-if [ ! -x "$active_path" ]; then
-  active_path=$(command -v claude 2>/dev/null || true)
-fi
+# Omarchy 4.6 puts account dispatchers first on PATH: scripts named after the agents that run the real
+# program found further along. The installation to update is that real program.
+past_dispatchers='PATH=$(printf %s "$PATH" | sed -e "s|$HOME/.local/share/omarchy/agent-accounts/bin:||g" -e "s|:$HOME/.local/share/omarchy/agent-accounts/bin\$||"); '
+# The `claude` a terminal runs, found the way the status check finds it: the login shell, then the
+# interactive one, then this script's own PATH, and last the native installer's link. The shells get
+# the PATH the job was started with, not the worker's, which puts ~/.local/bin first: with that, a
+# forgotten native copy was updated in place of the mise one a terminal runs, and the same release
+# was offered again at every check.
+user_path=${FLEETLIGHT_USER_PATH:-$PATH}
+find_claude() {
+  for flag in -lc -ic; do
+    found=$(PATH="$user_path" "$shell_bin" "$flag" "${past_dispatchers}command -v claude" 2>/dev/null | tail -n 1 | tr -d '\r')
+    case "$found" in /*) if [ -f "$found" ] && [ -x "$found" ]; then printf '%s\n' "$found"; return; fi ;; esac
+  done
+  found=$(eval "${past_dispatchers}command -v claude" 2>/dev/null || true)
+  case "$found" in /*) if [ -x "$found" ]; then printf '%s\n' "$found"; return; fi ;; esac
+  for found in "$HOME/.local/bin/claude" "$HOME/.claude/local/claude"; do
+    if [ -f "$found" ] && [ -x "$found" ]; then printf '%s\n' "$found"; return; fi
+  done
+}
+active_path=$(find_claude)
 version_of() {
   "$1" --version 2>/dev/null | awk 'NR == 1 { print $1 }' | tr -d '\r'
 }
@@ -64,9 +80,10 @@ case "$mode" in
     ;;
 esac
 printf 'PHASE:Verifying the active Claude CLI version\n'
-after=$("$shell_bin" -lc 'claude --version' 2>/dev/null | awk 'NR == 1 { print $1 }' | tr -d '\r')
-if [ -z "$after" ] && [ -x "$HOME/.local/bin/claude" ]; then after=$(version_of "$HOME/.local/bin/claude"); fi
-if [ -z "$after" ] && [ -x "$active_path" ]; then after=$(version_of "$active_path"); fi
+# Looked up again: mise keeps each release in its own folder, and a first install had no path before.
+after=""
+active_path=$(find_claude)
+if [ -x "$active_path" ]; then after=$(version_of "$active_path"); fi
 printf 'ACTIVE_VERSION:%s\n' "$after"
 if [ "$status" -eq 0 ] && python3 -c 'import re,sys; v=lambda x: tuple(map(int,x.split("."))); sys.exit(0 if all(re.fullmatch(r"\d+\.\d+\.\d+",x) for x in sys.argv[1:]) and v(sys.argv[1])>=v(sys.argv[2]) else 1)' "$after" "$target_version"; then
   printf 'UPDATE:ok\nVERIFY:ok\n'; exit 0

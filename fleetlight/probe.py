@@ -348,12 +348,27 @@ def tailscale(system):
             "key_expiry": expiry if isinstance(expiry, str) and not expiry.startswith("0001") else None}
 
 
+# Omarchy 4.6 puts a folder of account dispatchers first on PATH: scripts named claude, codex and grok
+# that choose the subscription account and then run the real program found further along. How a
+# program is installed and updated is a question about that real program, so lookups skip the folder.
+DISPATCHERS = ".local/share/omarchy/agent-accounts/bin"
+PAST_DISPATCHERS = ('PATH=$(printf %s "$PATH" | sed -e "s|$HOME/' + DISPATCHERS + ':||g" -e "s|:$HOME/'
+                    + DISPATCHERS + '\\$||"); ')
+
+
+def which(name):
+    """shutil.which, looking past Omarchy's account dispatchers."""
+    skip = str(Path.home() / DISPATCHERS)
+    folders = [part for part in os.environ.get("PATH", os.defpath).split(os.pathsep) if part.rstrip("/") != skip]
+    return shutil.which(name, path=os.pathsep.join(folders))
+
+
 def codex_executable():
     shell = os.environ.get("SHELL", "/bin/sh")
-    found = command([shell, "-ic", "command -v codex"], timeout=3).splitlines()
+    found = command([shell, "-ic", PAST_DISPATCHERS + "command -v codex"], timeout=3).splitlines()
     if found and os.path.isfile(found[-1]) and os.access(found[-1], os.X_OK):
         return found[-1]
-    return shutil.which("codex")
+    return which("codex")
 
 
 def codex_version():
@@ -384,10 +399,10 @@ def claude_executable():
     """
     shell = os.environ.get("SHELL", "/bin/sh")
     for flag in ("-lc", "-ic"):
-        found = command([shell, flag, "command -v claude"], timeout=3).splitlines()
+        found = command([shell, flag, PAST_DISPATCHERS + "command -v claude"], timeout=3).splitlines()
         if found and os.path.isfile(found[-1]) and os.access(found[-1], os.X_OK):
             return found[-1]
-    found = shutil.which("claude")
+    found = which("claude")
     if found:
         return found
     for path in (Path.home() / ".local/bin/claude", Path.home() / ".claude/local/claude"):
@@ -456,7 +471,7 @@ def shell_commands(names):
     found = {}
     for flag in ("-lc", "-ic"):
         found[flag] = {}
-        for line in command([shell, flag, script], timeout=4).splitlines():
+        for line in command([shell, flag, PAST_DISPATCHERS + script], timeout=4).splitlines():
             name, _, path = line.partition("FLEETLIGHT_PATH:")[2].partition("=")
             if name in names and path and os.path.isfile(path) and os.access(path, os.X_OK):
                 found[flag][name] = path
@@ -470,7 +485,7 @@ def tool_executable(name, shells=None):
     for flag in tool["shells"]:
         if shells.get(flag, {}).get(name):
             return shells[flag][name]
-    found = shutil.which(name)
+    found = which(name)
     if found:
         return found
     path = Path.home() / tool["native"]

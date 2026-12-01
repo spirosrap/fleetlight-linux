@@ -27,14 +27,17 @@ if ! printf '%s\n' "$target_version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
   printf 'UPDATE:target-invalid\nVERIFY:failed\n'; exit 2
 fi
 shell_bin=${SHELL:-/bin/sh}
+# Omarchy 4.6 puts account dispatchers first on PATH: scripts named after the agents that run the real
+# program found further along. The installation to update is that real program.
+past_dispatchers='PATH=$(printf %s "$PATH" | sed -e "s|$HOME/.local/share/omarchy/agent-accounts/bin:||g" -e "s|:$HOME/.local/share/omarchy/agent-accounts/bin\$||"); '
 active_path=""
 for flag in $shells; do
   if [ ! -x "$active_path" ]; then
-    active_path=$("$shell_bin" "$flag" "command -v $tool" 2>/dev/null | tail -n 1 | tr -d '\r')
+    active_path=$("$shell_bin" "$flag" "${past_dispatchers}command -v $tool" 2>/dev/null | tail -n 1 | tr -d '\r')
   fi
 done
 if [ ! -x "$active_path" ]; then
-  active_path=$(command -v "$tool" 2>/dev/null || true)
+  active_path=$(eval "${past_dispatchers}command -v $tool" 2>/dev/null || true)
 fi
 if [ ! -x "$active_path" ] && [ -x "$HOME/$native_home" ]; then active_path="$HOME/$native_home"; fi
 real_path=""

@@ -20,6 +20,11 @@ All screenshots use fictional demo data. The parallel update view shows three si
 
 ![Three computers updating concurrently, with their phases and the Stop queued updates control](docs/screenshot-parallel-updates.png)
 
+## Version 0.11.1
+
+- Omarchy 4.6 puts account dispatchers named `claude`, `codex` and `grok` first on `PATH`; they choose the subscription account and then run the real program. Fleetlight took the dispatcher for the installation, called it unknown and stopped updating Claude Code and the Grok CLI on those computers ("This installation method requires a manual update"). Checks and updates now look past the dispatchers at the program they run.
+- The Claude Code updater finds `claude` the way the check does, with the `PATH` the job was started with; the worker's own puts `~/.local/bin` first. On a computer moved from the native installer to mise, the forgotten native copy was updated in place of the one a terminal runs, so the job reported success and the same release was offered again.
+
 ## Version 0.11.0
 
 - The Antigravity CLI, OpenCode and the Grok CLI are now installed where they are missing, the way the Claude CLI already was. A computer without one lists it as an available update, and automatic updates install it. Where mise already lists the tool (Omarchy) it is installed through mise; elsewhere the publisher's official installer runs: `antigravity.google/cli/install.sh`, `opencode.ai/v2/install` and `x.ai/cli/install.sh`, the last two pinned to the release Fleetlight checked.

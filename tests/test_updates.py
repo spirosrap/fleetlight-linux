@@ -23,6 +23,15 @@ class UpdateTests(unittest.TestCase):
                                          "worker_source": (Path(update_job.__file__)).read_text()})
         self.assertEqual(receipt["state"], "succeeded")
 
+    def test_the_worker_passes_on_the_path_it_was_given(self):
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {"HOME": home, "PATH": "/usr/bin:/bin"}):
+            ident = uuid.uuid4().hex
+            update_job.handle({"operation": "start", "id": ident, "kind": "restart", "target": "0.0.0",
+                               "script": 'echo "$FLEETLIGHT_USER_PATH" > "$HOME/given"; echo "$PATH" > "$HOME/used"\necho FLEETLIGHT_RESTART\necho VERIFY:ok\n',
+                               "worker_source": (Path(update_job.__file__)).read_text()})
+            self.assertEqual((Path(home) / "given").read_text().strip(), "/usr/bin:/bin")
+            self.assertTrue((Path(home) / "used").read_text().startswith(home + "/.local/bin:"))
+
     def test_other_jobs_return_at_once_without_waiting_for_the_installer(self):
         with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {"HOME": home}):
             ident = uuid.uuid4().hex
@@ -451,11 +460,124 @@ Unpacking hello (1.0)…
             # The fake native installer succeeds without touching the network.
             (tools / 'curl').write_text('#!/bin/sh\necho "exit 0"\n')
             (tools / 'curl').chmod(0o700)
-            env = dict(os.environ, HOME=home, PATH=str(tools) + os.pathsep + os.environ['PATH'],
-                       SHELL='/bin/sh', FLEETLIGHT_EXPECTED_VERSION='1.2.3')
+            # The native link is found although ~/.local/bin is on no PATH, as on a Mac whose login shell omits it.
+            env = {'HOME': home, 'PATH': str(tools) + os.pathsep + self.system_tools(home), 'SHELL': '/bin/sh',
+                   'FLEETLIGHT_EXPECTED_VERSION': '1.2.3'}
             result = subprocess.run(['/bin/sh', '-c', script], env=env, text=True, capture_output=True)
             self.assertIn('UPDATE_MODE:native', result.stdout, result.stdout + result.stderr)
 
+    def test_claude_from_mise_is_updated_even_beside_a_forgotten_native_copy(self):
+        # A computer moved from the native installer to mise keeps ~/.local/bin/claude, late on PATH.
+        script = Path(updates.ROOT / 'updaters/claude.sh').read_text()
+        with tempfile.TemporaryDirectory() as directory:
+            env = self.dispatcher_home(directory, 'claude', 'claude', 'VERSION \\(Claude Code\\)')
+            local_bin = Path(directory) / '.local/bin'
+            local_bin.mkdir()
+            (local_bin / 'claude').write_text('#!/bin/sh\necho 1.2.0 \\(Claude Code\\)\n')
+            (local_bin / 'claude').chmod(0o700)
+            # The worker puts ~/.local/bin first for the installers and passes on the PATH it was given.
+            env['FLEETLIGHT_USER_PATH'] = env['PATH'] + os.pathsep + str(local_bin)
+            env['PATH'] = str(local_bin) + os.pathsep + env['FLEETLIGHT_USER_PATH']
+            result = subprocess.run(['/bin/sh', '-c', script], env=dict(env, FLEETLIGHT_EXPECTED_VERSION='1.2.3'),
+                                    text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            for line in ('BEFORE_VERSION:1.2.2', 'UPDATE_MODE:mise', 'ACTIVE_VERSION:1.2.3', 'UPDATE:ok'):
+                self.assertIn(line, result.stdout.splitlines())
+
+
+    def system_tools(self, home):
+        """This computer's programs without its own agents, which would stand in for the ones under test
+        (Omarchy 4.6 installs grok and agy as packages in /usr/bin)."""
+        folder = Path(home) / 'system'
+        folder.mkdir()
+        for entry in os.scandir('/usr/bin'):
+            if entry.name not in ('claude', 'codex', 'grok', 'agy', 'antigravity', 'opencode'):
+                os.symlink(entry.path, folder / entry.name)
+        return str(folder)
+
+    def plain_shell(self, home):
+        """A shell that reads no profile: a login shell's /etc/profile puts /usr/bin back on PATH."""
+        shell = Path(home) / 'shell'
+        shell.write_text('#!/bin/sh\nshift\nexec /bin/sh -c "$@"\n')
+        shell.chmod(0o700)
+        return str(shell)
+
+    def dispatcher_home(self, directory, name, program, version_line):
+        """A home folder as Omarchy 4.6 leaves it: an account dispatcher first on PATH, the real program
+        kept by mise further along, and a mise that moves the program to the release it is asked for."""
+        home = Path(directory)
+        dispatchers = home / '.local/share/omarchy/agent-accounts/bin'
+        real = home / '.local/share/mise/installs' / name / '1.2.2' / program
+        tools = home / 'tools'
+        for folder in (dispatchers, real.parent, tools):
+            folder.mkdir(parents=True)
+        installed = home / 'installed'
+        installed.write_text('1.2.2\n')
+        real.write_text(f'#!/bin/sh\nif [ "$1" = --version ]; then echo {version_line}; exit 0; fi\nexit 99\n'
+                        .replace('VERSION', f'$(cat {installed})'))
+        (dispatchers / name).write_text(f'#!/bin/sh\nexec omarchy-agent-account-exec {name} "$@"\n')
+        (tools / 'omarchy-agent-account-exec').write_text(f'#!/bin/sh\nshift\nexec {real} "$@"\n')
+        releases = real.parents[len(Path(program).parts)]
+        (tools / 'mise').write_text('#!/bin/sh\n'
+                                    '[ "$1" = use ] || exit 0\n'
+                                    f'for word; do case "$word" in {name}@*) new=${{word#*@}} ;; esac; done\n'
+                                    f'cp -r {releases}/1.2.2 {releases}/$new && echo $new > {installed}\n')
+        for path in (real, dispatchers / name, tools / 'omarchy-agent-account-exec', tools / 'mise'):
+            path.chmod(0o700)
+        path = os.pathsep.join([str(dispatchers), str(real.parent), str(tools), self.system_tools(home)])
+        return {'HOME': str(home), 'PATH': path, 'SHELL': '/bin/sh'}
+
+    def test_claude_behind_an_omarchy_account_dispatcher_is_updated_through_mise(self):
+        script = Path(updates.ROOT / 'updaters/claude.sh').read_text()
+        with tempfile.TemporaryDirectory() as directory:
+            env = self.dispatcher_home(directory, 'claude', 'claude', 'VERSION \\(Claude Code\\)')
+            result = subprocess.run(['/bin/sh', '-c', script], env=dict(env, FLEETLIGHT_EXPECTED_VERSION='1.2.3'),
+                                    text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('BEFORE_VERSION:1.2.2', result.stdout)
+            self.assertIn('UPDATE_MODE:mise', result.stdout)
+            self.assertIn('ACTIVE_VERSION:1.2.3', result.stdout)
+            self.assertIn('UPDATE:ok', result.stdout)
+
+    def test_codex_behind_an_omarchy_account_dispatcher_is_updated_through_mise(self):
+        script = Path(updates.ROOT / 'updaters/cli.sh').read_text()
+        with tempfile.TemporaryDirectory() as directory:
+            env = self.dispatcher_home(directory, 'codex', 'bin/codex', 'codex-cli VERSION')
+            result = subprocess.run(['/bin/sh', '-c', script], env=dict(env, FLEETLIGHT_EXPECTED_VERSION='1.2.3'),
+                                    text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('UPDATE_MODE:mise', result.stdout)
+            self.assertIn('ACTIVE_VERSION:1.2.3', result.stdout)
+            self.assertIn('UPDATE:ok', result.stdout)
+
+    def test_grok_behind_an_omarchy_account_dispatcher_is_updated_through_mise(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env = self.dispatcher_home(directory, 'grok', 'grok', 'grok VERSION')
+            result = self.run_tool_updater('grok', env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('UPDATE_MODE:mise', result.stdout)
+            self.assertIn('UPDATE:ok', result.stdout)
+
+    def test_the_check_reads_the_program_behind_an_omarchy_account_dispatcher(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env = self.dispatcher_home(directory, 'claude', 'claude', 'VERSION \\(Claude Code\\)')
+            real = Path(directory) / '.local/share/mise/installs/claude/1.2.2/claude'
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(probe.claude_executable(), str(real))
+                self.assertEqual(probe.claude_version(), '1.2.2')
+                self.assertEqual(probe.claude_installation(), {'method': 'mise'})
+                self.assertEqual(probe.which('claude'), str(real))
+        with tempfile.TemporaryDirectory() as directory:
+            env = self.dispatcher_home(directory, 'codex', 'bin/codex', 'codex-cli VERSION')
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(probe.codex_installation(), {'method': 'mise'})
+                self.assertEqual(probe.codex_version(), '1.2.2')
+        with tempfile.TemporaryDirectory() as directory:
+            env = self.dispatcher_home(directory, 'grok', 'grok', 'grok VERSION')
+            real = Path(directory) / '.local/share/mise/installs/grok/1.2.2/grok'
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(probe.tool_executable('grok'), str(real))
+                self.assertEqual(probe.tool_status('grok'), ('1.2.2', {'method': 'mise'}))
 
     def agy_home(self, directory, version='1.2.2', served='1.2.3'):
         """A home folder with Google's own agy in ~/.local/bin, whose `update` moves it to `served`."""
@@ -828,7 +950,7 @@ Unpacking hello (1.0)…
                                             'INSTALLER\n')
                 (tools / 'curl').chmod(0o700)
                 # A bare environment: the developer's own may point the login shell at a mise wrapper.
-                env = {'HOME': str(home), 'SHELL': '/bin/sh', 'PATH': str(tools) + os.pathsep + '/usr/bin:/bin'}
+                env = {'HOME': str(home), 'SHELL': self.plain_shell(home), 'PATH': str(tools) + os.pathsep + self.system_tools(home)}
                 result = self.run_tool_updater(tool, env)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 for line in ('BEFORE_VERSION:', 'UPDATE_MODE:install', 'ACTIVE_VERSION:1.2.3', 'UPDATE:ok', 'VERIFY:ok'):
@@ -846,7 +968,7 @@ Unpacking hello (1.0)…
             tools.mkdir()
             (tools / 'curl').write_text('#!/bin/sh\nexit 22\n')
             (tools / 'curl').chmod(0o700)
-            env = {'HOME': str(home), 'SHELL': '/bin/sh', 'PATH': str(tools) + os.pathsep + '/usr/bin:/bin'}
+            env = {'HOME': str(home), 'SHELL': self.plain_shell(home), 'PATH': str(tools) + os.pathsep + self.system_tools(home)}
             result = self.run_tool_updater('grok', env)
             self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
             self.assertIn('UPDATE:download-failed', result.stdout)

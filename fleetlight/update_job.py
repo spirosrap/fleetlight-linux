@@ -352,6 +352,9 @@ def worker(directory, lock_fd):
     save(state_file, state)
     environment = dict(os.environ)
     environment.update(FLEETLIGHT_EXPECTED_VERSION=request["target"], FLEETLIGHT_EXPECTED_BUILD=request.get("build", ""))
+    # Installers are found through the folders added below; which copy of a program a terminal runs is
+    # decided by the PATH this worker was given, so updaters that must tell two copies apart get that too.
+    environment["FLEETLIGHT_USER_PATH"] = environment.get("PATH", "/usr/bin:/bin")
     paths = [str(Path.home() / p) for p in (".local/bin", ".local/share/mise/shims", ".npm-global/bin")]
     environment["PATH"] = os.pathsep.join(paths + ["/usr/share/omarchy/bin", "/opt/homebrew/bin", "/usr/local/bin", environment.get("PATH", "/usr/bin:/bin")])
     lines = []
