@@ -112,7 +112,14 @@ VERIFY:failed
     if pgrep -f "$main_pattern" >/dev/null 2>&1; then was_running=1; fi
     printf 'PHASE:Installing the Arch system update\n'
     if command -v omarchy-update >/dev/null 2>&1; then
-      env OMARCHY_UPDATE_LOGGED=1 OMARCHY_PATH="${OMARCHY_PATH:-/usr/share/omarchy}" omarchy-update -y >"$pacman_update_log" 2>&1
+      # Over SSH there is no display, and the screen cover omarchy-update restarts the desktop shell behind
+      # aborts without one, leaving two quickshell crash reports. Hand it the desktop session's own.
+      session_display=${WAYLAND_DISPLAY:-}
+      if [ -z "$session_display" ]; then
+        session_display=$(ls -t "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"/wayland-[0-9]* 2>/dev/null | grep -v '\.lock$' | head -n 1)
+        session_display=${session_display##*/}
+      fi
+      env OMARCHY_UPDATE_LOGGED=1 OMARCHY_PATH="${OMARCHY_PATH:-/usr/share/omarchy}" ${session_display:+WAYLAND_DISPLAY="$session_display"} omarchy-update -y >"$pacman_update_log" 2>&1
     else
       sudo -n env OMARCHY_ALLOW_DIRECT_PACMAN=1 pacman -Syu --noconfirm >"$pacman_update_log" 2>&1
     fi

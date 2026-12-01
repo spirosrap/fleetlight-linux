@@ -552,9 +552,26 @@ def state_directory():
         return None
 
 
+def session_display(runtime=None):
+    """The desktop session's Wayland socket, newest first, as Omarchy's own shell client finds it."""
+    runtime = Path(runtime or '/run/user/%d' % os.getuid())
+    try:
+        sockets = [(path.stat().st_mtime, path.name) for path in runtime.glob('wayland-[0-9]*')
+                   if not path.name.endswith('.lock') and path.is_socket()]
+    except OSError:
+        return ''
+    return max(sockets)[1] if sockets else ''
+
+
 def omarchy_env(held=(), directory=None):
     env = dict(os.environ, LC_ALL='C', OMARCHY_UPDATE_LOGGED='1')
     env.setdefault('OMARCHY_PATH', '/usr/share/omarchy')
+    if not env.get('WAYLAND_DISPLAY'):
+        # A job that came in over SSH has no display. omarchy-update ends by restarting the desktop shell behind
+        # a still of the screen, and that cover aborts without one: two quickshell crash reports per update.
+        display = session_display(env.get('XDG_RUNTIME_DIR'))
+        if display:
+            env['WAYLAND_DISPLAY'] = display
     env['PATH'] = env['OMARCHY_PATH'] + '/bin:' + env.get('PATH', '/usr/bin:/bin')
     yay = shutil.which('yay', path=env['PATH']) if held and directory else None
     if yay:

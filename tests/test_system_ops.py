@@ -1,3 +1,5 @@
+import os
+import time
 from pathlib import Path
 import sys
 import tempfile
@@ -140,6 +142,27 @@ class SystemTests(unittest.TestCase):
             env = system_ops.omarchy_env()
         self.assertEqual(env['OMARCHY_PATH'], '/home/user/omarchy')
         self.assertTrue(env['PATH'].startswith('/home/user/omarchy/bin:'))
+
+    def test_omarchy_env_hands_an_ssh_job_the_desktop_sessions_display(self):
+        import socket
+        with tempfile.TemporaryDirectory() as runtime:
+            for age, name in ((200, 'wayland-0'), (100, 'wayland-1')):
+                with socket.socket(socket.AF_UNIX) as listener:
+                    listener.bind(os.path.join(runtime, name))
+                Path(runtime, name + '.lock').touch()
+                stamp = time.time() - age
+                os.utime(os.path.join(runtime, name), (stamp, stamp))
+            with patch.dict(system_ops.os.environ, {'PATH': '/usr/bin', 'XDG_RUNTIME_DIR': runtime}, clear=True):
+                self.assertEqual(system_ops.omarchy_env()['WAYLAND_DISPLAY'], 'wayland-1')
+            with patch.dict(system_ops.os.environ, {'PATH': '/usr/bin', 'XDG_RUNTIME_DIR': runtime,
+                                                    'WAYLAND_DISPLAY': 'wayland-7'}, clear=True):
+                self.assertEqual(system_ops.omarchy_env()['WAYLAND_DISPLAY'], 'wayland-7')
+
+    def test_omarchy_env_sets_no_display_where_there_is_no_desktop_session(self):
+        with tempfile.TemporaryDirectory() as runtime:
+            Path(runtime, 'wayland-1.lock').touch()
+            with patch.dict(system_ops.os.environ, {'PATH': '/usr/bin', 'XDG_RUNTIME_DIR': runtime}, clear=True):
+                self.assertNotIn('WAYLAND_DISPLAY', system_ops.omarchy_env())
 
     def test_omarchy_check_includes_aur_packages(self):
         def which(name):

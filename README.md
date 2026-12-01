@@ -20,6 +20,10 @@ All screenshots use fictional demo data. The parallel update view shows three si
 
 ![Three computers updating concurrently, with their phases and the Stop queued updates control](docs/screenshot-parallel-updates.png)
 
+## Version 0.11.2
+
+- Omarchy 4.6 restarts the desktop shell at the end of an update behind a still of the screen. A Fleetlight update arrives over SSH, where there is no display, so that cover aborted on start and so did Quickshell's crash reporter: two "quickshell crashed" reports on the computer after every update, with the desktop itself untouched. The system update and the ChatGPT desktop update now hand `omarchy-update` the desktop session's own display, so the cover works as it does for an update started at the computer.
+
 ## Version 0.11.1
 
 - Omarchy 4.6 puts account dispatchers named `claude`, `codex` and `grok` first on `PATH`; they choose the subscription account and then run the real program. Fleetlight took the dispatcher for the installation, called it unknown and stopped updating Claude Code and the Grok CLI on those computers ("This installation method requires a manual update"). Checks and updates now look past the dispatchers at the program they run.
