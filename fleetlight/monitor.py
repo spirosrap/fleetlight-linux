@@ -277,13 +277,21 @@ class MemoryWatch:
 
     Samples come from the probe's largest programs (grouped by name). A program counts as running away when,
     over at least 45 minutes, it grew by 1 GiB and by half, mostly without shrinking, and now holds at least
-    15% of the computer's memory. A browser opening tabs rarely grows that steadily; a leak does.
+    15% of the computer's memory. Two more things separate a leak from a program being used. The growth is
+    still going: each third of the period carries a share of it, where a browser restoring its tabs or a model
+    being loaded jumps once and then holds. And it matters: at this pace the computer's free memory would be
+    gone within three hours. A browser gaining 2 GiB on a computer with 16 GiB to spare is left alone.
+
+    A runaway is reported once and its wording then stands until the program has grown another 1 GiB, so the
+    same warning is not announced again at every check.
     """
     WINDOW, MINIMUM_SPAN = 3600, 2700
     GROWTH, SHARE, STEADY = 1024**3, 0.15, 0.75
+    SPREAD, HORIZON = 0.15, 3 * 3600
 
     def __init__(self):
         self.samples = {}
+        self.reported = {}
 
     def observe(self, snapshot, now=None):
         if snapshot.get("status") != "online":
@@ -295,21 +303,34 @@ class MemoryWatch:
             if isinstance(item, list) and len(item) >= 2 and isinstance(item[1], (int, float)):
                 programs.setdefault(str(item[0]), []).append((now, item[1]))
         total = snapshot.get("memory_total") or 0
+        used = snapshot.get("memory_used")
+        free = total - used if total and isinstance(used, (int, float)) else None
+        reported = self.reported.setdefault(snapshot.get("id"), {})
         result = []
         for name in list(programs):
             rows = [row for row in programs[name] if now - row[0] <= self.WINDOW]
             if not rows:
                 del programs[name]
+                reported.pop(name, None)
                 continue
             programs[name] = rows
-            if now - rows[0][0] < self.MINIMUM_SPAN or rows[-1][0] < now - 300:
+            span = rows[-1][0] - rows[0][0]
+            if now - rows[0][0] < self.MINIMUM_SPAN or rows[-1][0] < now - 300 or span <= 0:
+                reported.pop(name, None)
                 continue
             start, end = min(size for moment, size in rows if moment - rows[0][0] <= 600), rows[-1][1]
             pairs = list(zip(rows, rows[1:]))
             steady = sum(1 for a, b in pairs if b[1] >= a[1] * 0.98) / len(pairs) if pairs else 0
-            if (end - start >= self.GROWTH and end >= 1.5 * start and steady >= self.STEADY
-                    and total and end >= self.SHARE * total):
-                result.append({"name": name, "from": start, "to": end, "minutes": round((now - rows[0][0]) / 60)})
+            marks = [[size for moment, size in rows if moment <= rows[0][0] + span * part / 3][-1] for part in (1, 2)]
+            ongoing = min(marks[0] - start, marks[1] - marks[0], end - marks[1]) >= self.SPREAD * (end - start)
+            pressing = free is None or free <= (end - start) / span * self.HORIZON
+            if not (end - start >= self.GROWTH and end >= 1.5 * start and steady >= self.STEADY and ongoing
+                    and pressing and total and end >= self.SHARE * total):
+                reported.pop(name, None)
+                continue
+            if name not in reported or end >= reported[name]["to"] + self.GROWTH:
+                reported[name] = {"name": name, "from": start, "to": end, "minutes": round((now - rows[0][0]) / 60)}
+            result.append(reported[name])
         return result
 
 

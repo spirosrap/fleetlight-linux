@@ -20,6 +20,11 @@ All screenshots use fictional demo data. The parallel update view shows three si
 
 ![Three computers updating concurrently, with their phases and the Stop queued updates control](docs/screenshot-parallel-updates.png)
 
+## Version 0.11.3
+
+- The "memory grew" warning was announcing ordinary use as a leak: a browser restoring its tabs, or a language model being loaded, on a computer with most of its memory free. Two conditions now have to hold as well. The growth is still going, with each third of the hour carrying a share of it, where a restore or a load jumps once and then holds. And it matters: at that pace the computer's free memory would be gone within three hours.
+- That warning was also worded afresh at every check ("in 46 min", "in 48 min"), and each new wording counted as a new problem, so a notification arrived every minute. It is now worded once and stands until the program has grown another 1 GiB.
+
 ## Version 0.11.2
 
 - Omarchy 4.6 restarts the desktop shell at the end of an update behind a still of the screen. A Fleetlight update arrives over SSH, where there is no display, so that cover aborted on start and so did Quickshell's crash reporter: two "quickshell crashed" reports on the computer after every update, with the desktop itself untouched. The system update and the ChatGPT desktop update now hand `omarchy-update` the desktop session's own display, so the cover works as it does for an update started at the computer.

@@ -149,7 +149,8 @@ class MemoryWatchTests(unittest.TestCase):
         found = self.feed(MemoryWatch(), [int((1 + 0.3 * i) * self.GIB) for i in range(12)])
         self.assertEqual([item["name"] for item in found], ["fseventsd"])
         message = issues({"status": "online", "memory_runaways": found})[0]
-        self.assertTrue(message.startswith("fseventsd memory grew from 1.0 GB to 4.3 GB in 55 min"), message)
+        # Worded when first seen, at 45 minutes; the wording stands until another 1 GiB has been added.
+        self.assertTrue(message.startswith("fseventsd memory grew from 1.0 GB to 3.7 GB in 45 min"), message)
 
     def test_too_short_too_small_or_jumpy_is_not(self):
         from fleetlight.monitor import MemoryWatch
@@ -159,6 +160,47 @@ class MemoryWatchTests(unittest.TestCase):
         self.assertEqual(self.feed(MemoryWatch(), jumpy), [])
         # Large growth on a big machine that stays under 15% of memory is not a runaway either.
         self.assertEqual(self.feed(MemoryWatch(), [int((1 + 0.3 * i) * self.GIB) for i in range(12)], total=64 * self.GIB), [])
+
+
+    def test_a_jump_that_then_holds_is_not(self):
+        from fleetlight.monitor import MemoryWatch
+        # A browser restoring its tabs, or a model being loaded: all the growth at once, then level.
+        restored = [int(1.2 * self.GIB)] * 2 + [int(4.3 * self.GIB)] * 10
+        self.assertEqual(self.feed(MemoryWatch(), restored, name="brave"), [])
+        late = [int(1.2 * self.GIB)] * 10 + [int(4.3 * self.GIB)] * 2
+        self.assertEqual(self.feed(MemoryWatch(), late, name="llama-server"), [])
+
+    def test_growth_with_plenty_of_memory_to_spare_is_not(self):
+        from fleetlight.monitor import MemoryWatch
+        growing = [int((3.9 + 0.19 * i) * self.GIB) for i in range(12)]
+
+        def feed(used):
+            watch, result = MemoryWatch(), []
+            for index, size in enumerate(growing):
+                result = watch.observe({"id": "book", "status": "online", "memory_total": 28 * self.GIB,
+                                        "memory_used": used * self.GIB,
+                                        "processes": {"memory": [["brave", size, 1]]}}, now=1000 + index * 300)
+            return result
+        self.assertEqual(feed(12), [])
+        self.assertEqual([item["name"] for item in feed(22)], ["brave"])
+
+    def test_a_runaway_is_worded_once_until_it_has_grown_another_gigabyte(self):
+        from fleetlight.monitor import MemoryWatch
+        watch, messages = MemoryWatch(), []
+        for index in range(30):
+            found = watch.observe({"id": "air", "status": "online", "memory_total": 16 * self.GIB,
+                                   "processes": {"memory": [["fseventsd", int((1 + 0.06 * index) * self.GIB), 1]]}},
+                                  now=1000 + index * 60)
+            messages.extend(issues({"status": "online", "memory_runaways": found}))
+        for index in range(30, 90):
+            found = watch.observe({"id": "air", "status": "online", "memory_total": 16 * self.GIB,
+                                   "processes": {"memory": [["fseventsd", int((1 + 0.06 * index) * self.GIB), 1]]}},
+                                  now=1000 + index * 60)
+            messages.extend(issues({"status": "online", "memory_runaways": found}))
+        self.assertGreater(len(messages), 30)
+        worded = sorted(set(messages), key=messages.index)
+        self.assertLessEqual(len(worded), 4, worded)
+        self.assertTrue(all(message.startswith("fseventsd memory grew from ") for message in worded), worded)
 
 
 class ClaudeLookupTests(unittest.TestCase):
