@@ -28,7 +28,8 @@ def host_rows():
         row = app.host_list.get_row_at_index(index)
         if row is None:
             return rows
-        if row.get_selectable() and row.host_id != "fleet":
+        # The overview and the Software page have rows of their own above the computers.
+        if row.get_selectable() and row.host_id not in ("fleet", "software"):
             rows.append(row.host_id)
         index += 1
 
@@ -136,7 +137,9 @@ def verify():
         app.search.set_text("")
         app.populate_hosts()
         app.attention.set_active(True)
-        assert host_rows() == []
+        # Only the computer with package updates waiting needs attention in the demo fleet.
+        assert host_rows() == ["server"], {ident: app.host_state(next(h for h in app.configuration["hosts"] if h["id"] == ident))[4]
+                                           for ident in host_rows()}
         assert app.selected == "fleet"
         app.attention.set_active(False)
         assert host_rows()
