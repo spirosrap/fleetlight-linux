@@ -9,7 +9,9 @@ import re
 import threading
 import time
 
-from .monitor import issues, service_issues, service_label, regression_cause
+from . import software
+from .monitor import (PRESSURE_LIMITS, clock, crash_issues, duration, issues, presence_summary, regression_cause,
+                      service_issues, service_label)
 
 PORT = 8787
 PATHS = ("/mobile-feed.json", "/fleetlight/mobile-feed.json")
@@ -17,13 +19,16 @@ METRICS_WINDOW_HOURS = 24
 METRICS_STEP_SECONDS = 1800
 COMPARISON_WINDOWS = (1, 6, 24)
 MAX_INCIDENTS = 30
+MAX_PACKAGES = 60
+AVAILABILITY_SLICES = 24
 HEALTHY_EVENT = "Connection and services healthy"
 
 REDACTIONS = ((re.compile(r"(?i)https?://\S+"), "[url]"),
               (re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b"), "[address]"),
               (re.compile(r"(?i)\b(?:[0-9a-f]{1,4}:){2,7}[0-9a-f]{0,4}\b"), "[address]"),
               (re.compile(r"(?i)\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b"), "[account]"),
-              (re.compile(r"/(Users|home)/[^/\s]+"), r"/\1/[user]"))
+              (re.compile(r"/(Users|home)/[^/\s]+"), r"/\1/[user]"),
+              (re.compile(r"/((?:run/)?media)/[^/\s]+"), r"/\1/[user]"))
 
 
 def redact(value):
@@ -87,7 +92,190 @@ def desktop_app(data, checks):
     return result
 
 
-def host_entry(host, data, checks, availability, version, platform=None):
+def number(value):
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def cpu_percent(data):
+    """Measured where the probe reports it, otherwise load per core; the same figure as the app's CPU ring."""
+    value = number(data.get("cpu_percent"))
+    if value is not None:
+        return max(0, min(100, round(value)))
+    load, cpus = number(data.get("load")), number(data.get("cpus"))
+    return max(0, min(100, round(100 * load / cpus))) if load is not None and cpus else None
+
+
+def fan(data):
+    value = data.get("fan")
+    if not isinstance(value, dict) or not value:
+        return None
+    if value.get("rpm") is not None:
+        return f"{value['rpm']} rpm" if value["rpm"] else "Stopped"
+    if value.get("percent") is not None:
+        return f"{value['percent']}%"
+    return "On" if value.get("running") else "Off"
+
+
+def presence(data, now):
+    """Who is using the computer, without account names or the addresses they connect from."""
+    report = data.get("presence")
+    if not isinstance(report, dict):
+        return None
+    summary, in_use = presence_summary(report, now)
+    rows = []
+    if report.get("desktop"):
+        state = ["locked" if report.get("locked") else "unlocked"]
+        if report.get("displays_off"):
+            state.append("displays off")
+        idle = number(report.get("idle_seconds"))
+        if idle is not None:
+            state.append("idle " + duration(idle) if idle >= 60 else "active now")
+        desktop = str(report["desktop"])
+        rows.append({"title": desktop if desktop not in ("wayland", "x11", "mir") else "Desktop (" + desktop.capitalize() + ")",
+                     "detail": ", ".join(state).capitalize(), "active": not report.get("locked")})
+    else:
+        rows.append({"title": "Desktop", "detail": "No one signed in at the computer", "active": False})
+    stream = report.get("stream")
+    if isinstance(stream, dict):
+        since = number(stream.get("since"))
+        if stream.get("streaming"):
+            detail = "Client connected" + (" since " + clock(since) if since else "")
+        else:
+            detail = "No client" + (" · last stream ended " + time.strftime("%a %H:%M", time.localtime(since)) if since else "")
+        rows.append({"title": "Sunshine stream", "detail": detail, "active": bool(stream.get("streaming"))})
+    viewers = [item for item in report.get("remote_desktop") or [] if isinstance(item, dict)]
+    for item in viewers:
+        rows.append({"title": redact(item.get("kind") or "Remote desktop"), "detail": "Viewer connected", "active": True})
+    for item in report.get("remote_sessions") or [] if not viewers else []:
+        if isinstance(item, dict):
+            rows.append({"title": redact(item.get("kind") or "Remote") + " session", "detail": "Open, no viewer connected",
+                         "active": False})
+    terminals = sum(isinstance(item, dict) for item in report.get("terminals") or [])
+    if terminals:
+        rows.append({"title": "SSH terminal" + ("s" if terminals > 1 else ""), "detail": str(terminals) + " open", "active": True})
+    return {"summary": redact(re.sub(r" from \S+$", "", summary)) if summary else None, "inUse": bool(in_use), "rows": rows}
+
+
+def pressure(data):
+    """Linux stall times as the app's Pressure rows show them, or the Mac's memory pressure level."""
+    report = data.get("pressure")
+    if not isinstance(report, dict):
+        return None
+    if "memory_level" in report:
+        level = str(report.get("memory_level") or "unknown")
+        return [{"name": "Memory pressure", "detail": level.capitalize(),
+                 "level": "bad" if level == "critical" else "warning" if level == "warning" else "ok"}]
+    rows = []
+    for resource, title in (("cpu", "CPU"), ("memory", "Memory"), ("io", "Disk I/O")):
+        values = report.get(resource)
+        if not isinstance(values, dict):
+            continue
+        some, full = values.get("some") or {}, values.get("full") or {}
+        kind, window, limit, _ = PRESSURE_LIMITS[resource]
+        leading = full if kind == "full" else some
+        shown, minute = number(leading.get(window)) or 0.0, number(leading.get("avg60")) or 0.0
+        detail = "Some waiting: " + " · ".join(f"{label} {number(some.get(key)) or 0.0:.1f}%" for label, key in
+                                               (("10 s", "avg10"), ("1 min", "avg60"), ("5 min", "avg300")))
+        if full and resource != "cpu":
+            detail += " · all stalled " + f"{number(full.get('avg60')) or 0.0:.1f}% over 1 min"
+        rows.append({"name": title, "percent": round(minute, 1), "detail": detail,
+                     "level": "bad" if shown >= limit else "warning" if shown >= limit / 2 else "ok"})
+    return rows or None
+
+
+def storage(data):
+    """Local filesystems, and memory-backed ones once they are half full, as on the app's Storage list."""
+    memory_backed = [dict(item, memory=True) for item in data.get("memory_filesystems") or []
+                     if isinstance(item, dict) and (number(item.get("percent")) or 0) >= 50]
+    rows = []
+    for disk in [item for item in data.get("disks") or [] if isinstance(item, dict)][:8] + memory_backed:
+        if number(disk.get("percent")) is None:
+            continue
+        row = {"mount": redact(disk.get("mount") or "?"), "percent": whole(disk["percent"]),
+               "freeBytes": whole(disk.get("free")), "totalBytes": whole(disk.get("total")), "memory": bool(disk.get("memory"))}
+        rows.append({key: value for key, value in row.items() if value is not None})
+    return rows or None
+
+
+def programs(data, column, value_key):
+    """The busiest or largest programs of the last check: [name, value, processes]."""
+    rows = []
+    for item in ((data.get("processes") or {}).get(column) or [])[:5] if isinstance(data.get("processes"), dict) else []:
+        if isinstance(item, (list, tuple)) and len(item) >= 2 and number(item[1]) is not None:
+            rows.append({"name": redact(item[0]), value_key: item[1] if value_key == "percent" else whole(item[1]),
+                         "count": item[2] if len(item) > 2 and isinstance(item[2], int) else 1})
+    return rows or None
+
+
+def stability(data, now):
+    """Crashes, out-of-memory kills and logged errors since boot, with whether any still raises an alert."""
+    crashes, errors = data.get("crashes"), data.get("journal_errors")
+    if not isinstance(crashes, dict) and not isinstance(errors, dict):
+        return None
+    result = {}
+    if isinstance(crashes, dict):
+        items = [item for item in crashes.get("items") or [] if isinstance(item, dict)]
+        names = {}
+        for item in items:
+            names.setdefault(str(item.get("name") or "A program"), []).append(number(item.get("at")) or 0)
+        seen_until = number(data.get("crashes_seen_until")) or 0
+        events = [moment for moment in data.get("oom_events") or [] if number(moment) is not None]
+        result.update(
+            since=iso(crashes.get("since")), crashCount=whole(crashes.get("count", len(items))),
+            crashes=[{"name": redact(name), "count": len(times), "lastAt": iso(max(times))} for name, times in list(names.items())[:5]],
+            crashAlert=bool(crash_issues(crashes, events, now, seen_until)),
+            crashesDismissedAt=iso(seen_until) if seen_until and items else None,
+            oomKills=crashes.get("oom_kills") if isinstance(crashes.get("oom_kills"), int) else None,
+            oomLastAt=iso(max(events)) if events else None)
+    if isinstance(errors, dict):
+        top = ", ".join(f"{name} {amount}" for name, amount in errors.get("top") or [] if isinstance(name, str))
+        result.update(loggedErrors=whole(errors.get("count", 0)), loggedErrorsCapped=bool(errors.get("capped")),
+                      loggedErrorSources=redact(top) if top else None)
+    return {key: value for key, value in result.items() if value is not None}
+
+
+def applications(cells):
+    """Each program on this computer from the Software table: installed and released versions, and what is holding it."""
+    rows = []
+    for kind, _ in software.COLUMNS:
+        cell = (cells or {}).get(kind)
+        if kind == "system" or not isinstance(cell, dict):
+            continue
+        if not cell.get("installed") and cell.get("tone") in ("absent", "unknown", "offline"):
+            continue
+        row = {"kind": kind, "name": software.NAMES[kind], "installed": cell.get("installed"), "latest": cell.get("latest"),
+               "tone": cell.get("tone"), "detail": redact(cell.get("detail")), "method": cell.get("method"),
+               "since": iso(cell.get("since"))}
+        rows.append({key: value for key, value in row.items() if value is not None})
+    return rows or None
+
+
+def host_details(host, data, cells, history, now):
+    """What the app's page for a computer shows beyond the first-version feed. Every key is optional to the phone."""
+    battery = data.get("battery") if isinstance(data.get("battery"), dict) else {}
+    network = data.get("network") if isinstance(data.get("network"), dict) else {}
+    failed = data.get("failed_units") if isinstance(data.get("failed_units"), list) else []
+    slices = history.availability(host["id"], now - 86400, now, AVAILABILITY_SLICES) if history is not None else []
+    return {
+        "cpuPercent": cpu_percent(data), "uptimeSeconds": whole(data.get("uptime")),
+        "kernel": redact(data["kernel"]) if isinstance(data.get("kernel"), str) else None,
+        "architecture": data.get("architecture") if isinstance(data.get("architecture"), str) else None,
+        "memoryUsedBytes": whole(data.get("memory_used")), "memoryTotalBytes": whole(data.get("memory_total")),
+        "diskFreeBytes": whole(data.get("disk_free")), "diskTotalBytes": whole(data.get("disk_total")),
+        "swapUsedBytes": whole(data.get("swap_used")), "swapTotalBytes": whole(data.get("swap_total")),
+        "batteryTemperatureCelsius": whole(battery.get("temperature")), "fan": fan(data),
+        "networkInterface": redact(network["interface"]) if isinstance(network.get("interface"), str) else None,
+        "networkWireless": bool(network.get("wireless")) if network.get("interface") else None,
+        "presence": presence(data, now), "pressure": pressure(data), "storage": storage(data),
+        "topCpu": programs(data, "cpu", "percent"), "topMemory": programs(data, "memory", "bytes"),
+        "stability": stability(data, now), "applications": applications(cells),
+        "failedUnits": [redact(unit) for unit in failed[:8]] or None,
+        "availability": [None if share is None else round(share, 2) for share in slices]
+        if any(share is not None for share in slices) else None,
+    }
+
+
+def host_entry(host, data, checks, availability, version, platform=None, cells=None, history=None, now=None):
     """One computer as the phone shows it. `data` is this session's check, or {} before the first one."""
     status = data.get("status")
     entry = {"id": feed_id(host), "name": host["name"], "isPinned": False, "services": [], "warnings": []}
@@ -130,7 +318,8 @@ def host_entry(host, data, checks, availability, version, platform=None):
         restartRequired=bool(restart) if linux else None,
         services=services(data),
         warnings=[{"kind": "alert", "title": redact(line)} for line in trouble if line not in in_services],
-        **desktop_app(data, checks))
+        **desktop_app(data, checks),
+        **host_details(host, data, cells, history, time.time() if now is None else now))
     return {key: value for key, value in entry.items() if value is not None}
 
 
@@ -140,13 +329,22 @@ def linux_update(host, data, checks):
     packages = [name for name in system.get("packages") or [] if isinstance(name, str)]
     ready = pending(system)
     state = "updateAvailable" if ready else "current" if system.get("state") == "current" else "unknown"
-    return {"hostId": feed_id(host), "hostName": host["name"], "state": state,
-            "detail": redact(system.get("detail") or "Not checked yet"),
-            "packageManager": data.get("package_manager"),
-            "availableCount": (len(packages) or 1) if ready else 0, "securityCount": 0,
-            "snapCount": sum(name.startswith("snap:") for name in packages) if ready else 0,
-            "flatpakCount": sum(name.startswith("flatpak:") for name in packages) if ready else 0,
-            "restartRequired": pending((checks or {}).get("restart")), "checkedAt": iso(system.get("checked_at"))}
+    restart = (checks or {}).get("restart") if isinstance((checks or {}).get("restart"), dict) else {}
+    # Package names and versions are public; a four-part version would otherwise read as an address.
+    held = [{"change": str(item.get("change") or item.get("name") or "").replace(" -> ", " → ")[:160],
+             "reason": redact(item.get("reason") or "It cannot be installed yet")}
+            for item in system.get("held") or [] if isinstance(item, dict)]
+    entry = {"hostId": feed_id(host), "hostName": host["name"], "state": state,
+             "detail": redact(system.get("detail") or "Not checked yet"),
+             "packageManager": data.get("package_manager"),
+             "availableCount": (len(packages) or 1) if ready else 0, "securityCount": 0,
+             "snapCount": sum(name.startswith("snap:") for name in packages) if ready else 0,
+             "flatpakCount": sum(name.startswith("flatpak:") for name in packages) if ready else 0,
+             "restartRequired": pending(restart), "checkedAt": iso(system.get("checked_at")),
+             "packages": [name[:120] for name in packages[:MAX_PACKAGES]] if ready and packages else None,
+             "held": held or None,
+             "restartDetail": redact(restart["detail"]) if isinstance(restart.get("detail"), str) and restart["detail"] else None}
+    return {key: value for key, value in entry.items() if value is not None}
 
 
 def incidents(events, hosts):
@@ -212,24 +410,117 @@ def timing_comparisons(host, rows, now):
     return result
 
 
-def document(configuration, snapshots, app_updates, history, version, now=None, refresh_ms=None, last_seen=None):
+def agent_quota(usage, enabled=None):
+    """Remaining allowance of each coding agent, as the cards at the top of the app. Reset times travel as moments,
+    because the wording the app keeps ("4h 2m") is already old when the phone reads it."""
+    result = []
+    for name, item in (usage or {}).items():
+        if not isinstance(item, dict) or (isinstance(enabled, dict) and not enabled.get(name, True)):
+            continue
+        windows = []
+        for window in item.get("windows") or []:
+            if isinstance(window, dict) and number(window.get("remaining_percent")) is not None:
+                row = {"label": redact(window.get("label") or "window"), "remainingPercent": whole(window["remaining_percent"]),
+                       "resetAt": iso(window.get("reset_at"))}
+                windows.append({key: value for key, value in row.items() if value is not None})
+        renewal = item.get("renewal") if isinstance(item.get("renewal"), dict) else {}
+        entry = {"id": str(item.get("id") or name), "name": redact(item.get("name") or str(name).title()),
+                 "state": str(item.get("state") or "unknown"), "plan": redact(item["plan"]) if item.get("plan") else None,
+                 "remainingPercent": whole(item.get("remaining_percent")),
+                 "detail": redact(item["detail"]) if item.get("state") != "ok" and item.get("detail") else None,
+                 "stale": redact(item["stale"]) if item.get("stale") else None, "windows": windows,
+                 "renewalAt": iso(renewal.get("at")), "renewalEnds": bool(renewal.get("ends")) if renewal.get("at") else None,
+                 "checkedAt": iso(item.get("checked_at"))}
+        result.append({key: value for key, value in entry.items() if value is not None})
+    return result
+
+
+def websites(sites, status):
+    """Watched websites and whether each is fresh. Their addresses stay here."""
+    result = []
+    for site in sites or []:
+        if not isinstance(site, dict) or not site.get("id"):
+            continue
+        found = (status or {}).get(site["id"])
+        found = found if isinstance(found, dict) else {}
+        entry = {"id": str(site["id"]), "name": redact(site.get("name") or "Website"),
+                 "state": str(found.get("state") or "unknown"), "detail": redact(found.get("detail") or "Not checked yet"),
+                 "issues": [redact(line) for line in found.get("issues") or [] if isinstance(line, str)],
+                 "checkedAt": iso(found.get("checked_at")), "generatedAt": iso(found.get("generated_at")),
+                 "productCount": whole(found.get("product_count"))}
+        result.append({key: value for key, value in entry.items() if value is not None})
+    return result
+
+
+def software_summary(table, installs=None):
+    """The Software page in brief: what is not updating, what is on its way, what waits for a publisher, what arrived."""
+    if not isinstance(table, dict):
+        return None
+    headline, tone = software.headline(table)
+
+    def listed(kind):
+        rows = []
+        for group in software.groups(table, kind):
+            row = {"name": group["name"], "latest": group["latest"], "detail": redact(group["detail"]),
+                   "reason": redact(group["reason"]) if group["reason"] else None,
+                   "hosts": [host["name"] for host in group["hosts"]], "installed": group["installed"] or None,
+                   "since": iso(group["since"])}
+            rows.append({key: value for key, value in row.items() if value is not None})
+        return rows
+    recent = [{key: value for key, value in
+               {"title": redact(entry["title"]), "hosts": [host["name"] for host in entry["hosts"]], "at": iso(entry["at"]),
+                "packages": entry["packages"] or None}.items() if value is not None} for entry in installs or []]
+    return {"headline": headline, "tone": tone or "ok", "summary": software.summary(table), "counts": table["counts"],
+            "settled": table["settled"], "online": table["online"],
+            "stuck": listed("stuck"), "ready": listed("ready"), "waiting": listed("waiting"), "recent": recent}
+
+
+def running_jobs(jobs, names):
+    """Updates and restarts in progress, as the app's banner names them."""
+    result = []
+    for job in jobs or []:
+        host = job.get("host") if isinstance(job, dict) else None
+        if not isinstance(host, dict) or not host.get("id"):
+            continue
+        entry = {"hostId": feed_id(host), "hostName": host.get("name") or host["id"], "kind": str(job.get("kind") or ""),
+                 "name": names.get(job.get("kind"), "software"), "phase": redact(job.get("phase") or "Working"),
+                 "startedAt": iso(job.get("started_at"))}
+        result.append({key: value for key, value in entry.items() if value is not None})
+    return result
+
+
+def document(configuration, snapshots, app_updates, history, version, now=None, refresh_ms=None, last_seen=None,
+             agents=None, site_status=None, table=None, installs=None, jobs=None, automatic=None):
     """The whole feed. `snapshots` holds this session's checks only, so a computer not checked yet reads as unknown;
-    `last_seen` (each computer's last online check) only says what kind of computer an unreachable one is."""
+    `last_seen` (each computer's last online check) only says what kind of computer an unreachable one is.
+    `agents`, `site_status`, `table` (the Software table), `installs` and `jobs` add what the app shows beside the
+    computers; a phone that does not know them ignores them."""
     now = time.time() if now is None else now
     hosts = configuration["hosts"]
     label = "v" + version + " (Linux)"
     local = next((host for host in hosts if host.get("local")), hosts[0])
+    cells = {row["host"]["id"]: row["cells"] for row in (table or {}).get("rows") or []}
     entries, updates = [], []
     for host in hosts:
         data = snapshots.get(host["id"]) or {}
         seen = data if data.get("status") == "online" else (last_seen or {}).get(host["id"]) or {}
         checks = app_updates.get(host["id"])
         available = history.availability(host["id"], now - 86400, now, 1)[0]
-        entries.append(host_entry(host, data, checks, available, label, platform=seen.get("os")))
+        entries.append(host_entry(host, data, checks, available, label, platform=seen.get("os"),
+                                  cells=cells.get(host["id"]), history=history, now=now))
         if seen.get("os") == "Linux":
             updates.append(linux_update(host, seen, checks))
     states = [entry["state"] for entry in entries]
+    extras = {"agents": agent_quota(agents, configuration.get("agents") if isinstance(configuration.get("agents"), dict) else None)
+              if agents is not None else None,
+              "sites": websites(configuration.get("sites") if isinstance(configuration.get("sites"), list) else [], site_status)
+              if site_status is not None else None,
+              "software": software_summary(table, installs),
+              "jobs": running_jobs(jobs, software.NAMES) if jobs is not None else None,
+              "automaticUpdates": bool(automatic) if automatic is not None else None,
+              "checkIntervalSeconds": whole(configuration.get("refresh_seconds"))}
     return {
+        **{key: value for key, value in extras.items() if value is not None},
         "schemaVersion": 1, "generatedAt": iso(now), "metricsWindowHours": METRICS_WINDOW_HOURS,
         "metricsSampleIntervalSeconds": METRICS_STEP_SECONDS,
         "observer": {"id": feed_id(local), "name": local["name"], "appVersion": label, "status": "reporting",

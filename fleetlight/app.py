@@ -1086,7 +1086,10 @@ class Fleetlight(Adw.Application):
         try:
             self.feed_server.publish(mobile_feed.encode(mobile_feed.document(
                 self.configuration, self.snapshots, self.app_updates, self.history, __version__,
-                refresh_ms=self.last_refresh_ms, last_seen=self.last_seen)))
+                refresh_ms=self.last_refresh_ms, last_seen=self.last_seen, agents=self.agent_usage,
+                site_status=self.site_status, table=self.software_table(),
+                installs=software.recent_installs(self.configuration["hosts"], self.install_history),
+                jobs=list(self.active_jobs.values()), automatic=config.auto_updates_enabled(self.configuration))))
         except (ValueError, TypeError, KeyError, AttributeError, IndexError):
             # A malformed saved result must not stop the checks; the previous feed stays up and ages.
             pass
@@ -1114,6 +1117,7 @@ class Fleetlight(Adw.Application):
             except OSError:
                 pass
         self.render_agents()
+        self.publish_feed()
         return GLib.SOURCE_REMOVE
 
     def receive_install_histories(self, histories):
@@ -1145,6 +1149,7 @@ class Fleetlight(Adw.Application):
     def receive_sites(self, status):
         self.site_status = status if isinstance(status, dict) else {}
         self.populate_hosts()
+        self.publish_feed()
         return GLib.SOURCE_REMOVE
 
     def render_agents(self):

@@ -3,7 +3,7 @@ import unittest
 import urllib.error
 import urllib.request
 
-from fleetlight import config, mobile_feed
+from fleetlight import config, mobile_feed, software
 from fleetlight.monitor import History
 
 NOW = 1_795_000_000.0
@@ -127,6 +127,152 @@ class MobileFeedTests(unittest.TestCase):
         self.assertIsNone(day["previousCoverageSeconds"])
         # The computer running Fleetlight has no connection to time.
         self.assertFalse([item for item in feed["timingComparisons"] if item["hostId"] == "desk"])
+
+    def detailed(self):
+        """A feed with everything the app's pages show: one busy computer, agents, a website, the Software table, a job."""
+        desk = online(
+            "desk", cpu_percent=41.6, kernel="7.3.6-11-omarchy", architecture="x86_64", memory_used=14 * 2**30, memory_total=30 * 2**30,
+            disk_free=600 * 2**30, disk_total=1000 * 2**30, fan={"rpm": 2400}, network={"interface": "wlan0", "wireless": True},
+            battery={"percent": 96, "state": "not charging", "temperature": 40.6}, agy="1.5.23", tailscale={"version": "1.98.2"},
+            presence={"desktop": "Hyprland", "user": "someone", "locked": False, "idle_seconds": None, "displays_off": False,
+                      "stream": {"streaming": False, "since": NOW - 7200}, "remote_desktop": [], "remote_sessions": [],
+                      "terminals": [{"user": "someone", "tty": "pts/3", "from": "192.0.2.44"}]},
+            pressure={"cpu": {"some": {"avg10": 1.0, "avg60": 2.5, "avg300": 3.0}},
+                      "memory": {"some": {"avg10": 0.0, "avg60": 6.0, "avg300": 1.0}, "full": {"avg10": 0.0, "avg60": 5.5, "avg300": 0.5}}},
+            disks=[{"mount": "/", "total": 1000 * 2**30, "free": 600 * 2**30, "percent": 40},
+                   {"mount": "/run/media/someone/Backup", "total": 2000 * 2**30, "free": 100 * 2**30, "percent": 95}],
+            memory_filesystems=[{"mount": "/tmp", "total": 2**34, "free": 2**32, "percent": 75},
+                                {"mount": "/dev/shm", "total": 2**34, "free": 2**34, "percent": 0}],
+            processes={"cpu": [["brave", 38.5, 12], ["python3", 4.0, 1]], "memory": [["brave", 3 * 2**30, 12]]},
+            crashes={"since": NOW - 86400, "count": 3, "oom_kills": 1,
+                     "items": [{"name": "agy", "at": NOW - 3600}, {"name": "agy", "at": NOW - 7200}, {"name": "adb", "at": NOW - 50000}]},
+            oom_events=[NOW - 1800], journal_errors={"count": 500, "capped": True, "top": [["kernel", 320], ["sshd", 90]]},
+            failed_units=["backup.service"], services={"tailscaled": "active", "docker": "inactive"}, optional_services=["docker"])
+        checks = {"desk": {
+            "system": {"state": "available", "detail": "2 package updates", "packages": ["linux", "chromium 131.0.6778.85-1"],
+                       "held": [{"change": "python312 3.12.16-1 -> 3.12.16-2", "reason": "openssl-3 is not available in /home/user/.cache"}],
+                       "checked_at": NOW - 60},
+            "restart": {"state": "available", "detail": "Restart required: the kernel was updated"},
+            "cli": {"state": "current", "installed": "0.171.0", "latest": "0.171.0", "provider": "mise"},
+            "claude": {"state": "available", "installed": "2.1.330", "latest": "2.1.331", "provider": "native"},
+            "agy": {"state": "unsupported", "installed": "1.5.23", "latest": "1.5.24", "provider": "native",
+                    "detail": "This installation needs a manual update"}}}
+        fleet_ = {**fleet(), "refresh_seconds": 60, "agents": {"codex": True, "cursor": False, "claude": True},
+                  "sites": [{"id": "shop", "name": "Shop", "url": "https://shop.example.org/status.json"}]}
+        fleet_["hosts"] = fleet_["hosts"][:1]
+        table = software.matrix(fleet_["hosts"], {"desk": desk}, checks, {"desk": {"claude": NOW - 7 * 3600}}, now=NOW)
+        agents = {"claude": {"id": "claude", "name": "Claude", "state": "ok", "plan": "Max 5x $100", "remaining_percent": 76,
+                             "detail": "76% 5h · 4h 2m", "checked_at": NOW - 30, "renewal": {"at": NOW + 5 * 86400, "ends": False},
+                             "windows": [{"label": "5h", "remaining_percent": 76, "reset_at": NOW + 14520, "reset": "4h 2m"},
+                                         {"label": "weekly", "remaining_percent": 96.4, "reset_at": NOW + 400000}]},
+                  "codex": {"id": "codex", "name": "Codex", "state": "error", "detail": "Sign in again as me@example.org",
+                            "stale": "Token expired"},
+                  "cursor": {"id": "cursor", "name": "Cursor", "state": "ok", "remaining_percent": 94, "windows": []}}
+        sites = {"shop": {"id": "shop", "name": "Shop", "url": "https://shop.example.org/status.json", "state": "stale",
+                          "generated_at": NOW - 9 * 3600, "product_count": 412, "checked_at": NOW - 20,
+                          "issues": ["Shop last updated 9 hours ago (alert after 4 hours)"],
+                          "detail": "Shop last updated 9 hours ago (alert after 4 hours)"}}
+        installs = [{"kind": "claude", "title": "Claude CLI 2.1.330", "hosts": fleet_["hosts"], "at": NOW - 86400, "packages": 0}]
+        jobs = [{"id": "j1", "host": fleet_["hosts"][0], "kind": "claude", "phase": "Installing 2.1.331 for /home/user", "started_at": NOW - 40}]
+        return mobile_feed.document(fleet_, {"desk": desk}, checks, history(), "0.13.0", now=NOW, agents=agents, site_status=sites,
+                                    table=table, installs=installs, jobs=jobs, automatic=True)
+
+    def test_a_computer_carries_what_its_page_shows(self):
+        desk = self.detailed()["hosts"][0]
+        self.assertEqual((desk["cpuPercent"], desk["uptimeSeconds"], desk["kernel"], desk["architecture"]), (42, 86400, "7.3.6-11-omarchy", "x86_64"))
+        self.assertEqual((desk["memoryUsedBytes"], desk["memoryTotalBytes"], desk["diskFreeBytes"]), (14 * 2**30, 30 * 2**30, 600 * 2**30))
+        self.assertEqual((desk["batteryPercent"], desk["batteryState"], desk["batteryTemperatureCelsius"], desk["fan"]),
+                         (96, "not charging", 41, "2400 rpm"))
+        self.assertEqual((desk["networkInterface"], desk["networkWireless"], desk["failedUnits"]), ("wlan0", True, ["backup.service"]))
+        self.assertEqual(len(desk["availability"]), 24)
+        self.assertEqual(desk["availability"][-1], 1.0)
+        self.assertEqual(desk["storage"], [
+            {"mount": "/", "percent": 40, "freeBytes": 600 * 2**30, "totalBytes": 1000 * 2**30, "memory": False},
+            {"mount": "/run/media/[user]/Backup", "percent": 95, "freeBytes": 100 * 2**30, "totalBytes": 2000 * 2**30, "memory": False},
+            {"mount": "/tmp", "percent": 75, "freeBytes": 2**32, "totalBytes": 2**34, "memory": True}])
+        self.assertEqual(desk["topCpu"], [{"name": "brave", "percent": 38.5, "count": 12}, {"name": "python3", "percent": 4.0, "count": 1}])
+        self.assertEqual(desk["topMemory"], [{"name": "brave", "bytes": 3 * 2**30, "count": 12}])
+
+    def test_activity_leaves_out_who_and_from_where(self):
+        presence = self.detailed()["hosts"][0]["presence"]
+        self.assertEqual((presence["summary"], presence["inUse"]), ("Desktop unlocked", True))
+        self.assertEqual([(row["title"], row["detail"], row["active"]) for row in presence["rows"]],
+                         [("Hyprland", "Unlocked", True), ("Sunshine stream", "No client · last stream ended " +
+                           __import__("time").strftime("%a %H:%M", __import__("time").localtime(NOW - 7200)), False),
+                          ("SSH terminal", "1 open", True)])
+        self.assertNotIn("someone", json.dumps(presence))
+        self.assertNotIn("192.0.2", json.dumps(presence))
+        away = {"desktop": None, "terminals": [{"user": "someone", "tty": "pts/0", "from": "192.0.2.9"}]}
+        self.assertEqual(mobile_feed.presence({"presence": away}, NOW)["summary"], "SSH terminal")
+
+    def test_pressure_and_stability(self):
+        desk = self.detailed()["hosts"][0]
+        cpu, memory = desk["pressure"]
+        self.assertEqual((cpu["name"], cpu["percent"], cpu["level"]), ("CPU", 2.5, "ok"))
+        self.assertEqual((memory["name"], memory["percent"], memory["level"]), ("Memory", 5.5, "warning"))
+        self.assertIn("all stalled 5.5% over 1 min", memory["detail"])
+        self.assertEqual(mobile_feed.pressure({"pressure": {"memory_level": "critical"}}),
+                         [{"name": "Memory pressure", "detail": "Critical", "level": "bad"}])
+        found = desk["stability"]
+        self.assertEqual((found["crashCount"], found["crashAlert"], found["oomKills"], found["oomLastAt"]),
+                         (3, True, 1, mobile_feed.iso(NOW - 1800)))
+        self.assertEqual(found["crashes"], [{"name": "agy", "count": 2, "lastAt": mobile_feed.iso(NOW - 3600)},
+                                            {"name": "adb", "count": 1, "lastAt": mobile_feed.iso(NOW - 50000)}])
+        self.assertEqual((found["loggedErrors"], found["loggedErrorsCapped"], found["loggedErrorSources"]), (500, True, "kernel 320, sshd 90"))
+        dismissed = mobile_feed.stability({"crashes": {"since": NOW - 86400, "items": [{"name": "agy", "at": NOW - 3600}]},
+                                           "crashes_seen_until": NOW - 60}, NOW)
+        self.assertEqual((dismissed["crashAlert"], dismissed["crashesDismissedAt"]), (False, mobile_feed.iso(NOW - 60)))
+
+    def test_applications_follow_the_software_table(self):
+        found = {item["kind"]: item for item in self.detailed()["hosts"][0]["applications"]}
+        self.assertEqual(list(found), ["cli", "claude", "agy", "tailscale"])
+        self.assertEqual((found["cli"]["name"], found["cli"]["installed"], found["cli"]["tone"], found["cli"]["detail"]),
+                         ("Codex CLI", "0.171.0", "current", "Up to date · mise"))
+        # Behind for seven hours with automatic updates on: nothing is going to install it.
+        self.assertEqual((found["claude"]["tone"], found["claude"]["latest"], found["claude"]["since"]),
+                         ("stuck", "2.1.331", mobile_feed.iso(NOW - 7 * 3600)))
+        self.assertEqual((found["agy"]["tone"], found["tailscale"]["installed"]), ("stuck", "1.98.2"))
+
+    def test_linux_update_names_its_packages(self):
+        update = self.detailed()["linuxUpdates"][0]
+        self.assertEqual(update["packages"], ["linux", "chromium 131.0.6778.85-1"])
+        self.assertEqual(update["held"], [{"change": "python312 3.12.16-1 → 3.12.16-2",
+                                           "reason": "openssl-3 is not available in /home/[user]/.cache"}])
+        self.assertEqual(update["restartDetail"], "Restart required: the kernel was updated")
+        self.assertNotIn("packages", self.build()["linuxUpdates"][1])
+
+    def test_agents_websites_software_and_jobs(self):
+        feed = self.detailed()
+        claude, codex = feed["agents"]
+        self.assertEqual((claude["id"], claude["plan"], claude["remainingPercent"], claude["renewalAt"], claude["renewalEnds"]),
+                         ("claude", "Max 5x $100", 76, mobile_feed.iso(NOW + 5 * 86400), False))
+        self.assertEqual(claude["windows"], [{"label": "5h", "remainingPercent": 76, "resetAt": mobile_feed.iso(NOW + 14520)},
+                                             {"label": "weekly", "remainingPercent": 96, "resetAt": mobile_feed.iso(NOW + 400000)}])
+        self.assertNotIn("detail", claude)
+        self.assertEqual((codex["state"], codex["detail"], codex["stale"], codex["windows"]),
+                         ("error", "Sign in again as [account]", "Token expired", []))
+        self.assertEqual(feed["sites"], [{"id": "shop", "name": "Shop", "state": "stale",
+                                          "detail": "Shop last updated 9 hours ago (alert after 4 hours)",
+                                          "issues": ["Shop last updated 9 hours ago (alert after 4 hours)"],
+                                          "checkedAt": mobile_feed.iso(NOW - 20), "generatedAt": mobile_feed.iso(NOW - 9 * 3600),
+                                          "productCount": 412}])
+        found = feed["software"]
+        self.assertEqual((found["headline"], found["tone"], found["counts"]["stuck"]), ("2 updates are not happening", "attention", 2))
+        self.assertEqual([(item["name"], item["latest"], item["hosts"]) for item in found["stuck"]],
+                         [("Claude CLI", "2.1.331", ["Desk"]), ("Antigravity CLI", "1.5.24", ["Desk"])])
+        self.assertEqual([(item["name"], item["hosts"]) for item in found["ready"]], [("Linux packages", ["Desk"])])
+        self.assertEqual(found["recent"], [{"title": "Claude CLI 2.1.330", "hosts": ["Desk"], "at": mobile_feed.iso(NOW - 86400)}])
+        self.assertEqual(feed["jobs"], [{"hostId": "desk", "hostName": "Desk", "kind": "claude", "name": "Claude CLI",
+                                         "phase": "Installing 2.1.331 for /home/[user]", "startedAt": mobile_feed.iso(NOW - 40)}])
+        self.assertEqual((feed["automaticUpdates"], feed["checkIntervalSeconds"]), (True, 60))
+        self.assertNotIn("example.org", mobile_feed.encode(feed).decode())
+
+    def test_an_older_caller_gets_the_first_feed(self):
+        feed = self.build()
+        for key in ("agents", "sites", "software", "jobs", "automaticUpdates"):
+            self.assertNotIn(key, feed)
+        self.assertNotIn("applications", feed["hosts"][0])
+        self.assertNotIn("cpuPercent", feed["hosts"][2])
 
     def test_redaction(self):
         self.assertEqual(mobile_feed.redact("fetch https://example.org/x from 192.0.2.7 as me@example.org in /home/user/src"),

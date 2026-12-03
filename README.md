@@ -24,6 +24,13 @@ All screenshots use fictional demo data. The parallel update view shows three si
 
 ![Three computers updating concurrently, with their phases and the Stop queued updates control](docs/screenshot-parallel-updates.png)
 
+## Version 0.13.0
+
+- The phone feed carries what the app's pages show, so the [Android companion](https://github.com/spirosrap/fleetlight-android) (1.17.0) can show it too. For each computer: CPU in use, temperature, fan, battery, swap, uptime, kernel, who is using it, pressure, storage, the busiest and largest programs, crashes and out-of-memory kills, failed units, every tracked program with its verdict from the Software table, the names of the packages waiting to be installed and the ones held back, and reachability over the last day by the hour.
+- Beside the computers the feed now has the agent quota cards (remaining allowance, each window's reset time, plan and renewal), the watched websites, the Software page in brief (not updating, on the way, waiting for a publisher, recently installed) and the updates and restarts in progress.
+- As before, addresses, account names and home folders are left out. The Activity rows say that a desktop is unlocked or that SSH terminals are open, never whose or from where; websites travel by name, without their addresses.
+- Every addition is optional to a reader: an older phone app ignores what it does not know, and the feed's schema number is unchanged.
+
 ## Version 0.12.0
 
 - **Software**, a new page under Fleet overview (Ctrl+S): one table with every program on every computer. Each cell is the installed version; under each program's name is its newest release. A version that is behind is marked by what will happen to it: an update on the way, waiting for a publisher (released, but the distribution or the App Store does not offer it yet), or not updating. Selecting a version opens that computer.
@@ -301,7 +308,7 @@ History is stored locally in `$XDG_STATE_HOME/fleetlight/history.json`, with det
 
 ## Phone feed
 
-With `"mobile_feed": true` Fleetlight serves a read-only snapshot at `http://127.0.0.1:8787/fleetlight/mobile-feed.json` after every check: each computer's state, findings, services, package updates, recent status changes and a day of history. It listens on this computer only, and addresses, account names and home folders are removed from the text it carries. The phone app accepts HTTPS addresses only, so put a proxy in front. With Tailscale:
+With `"mobile_feed": true` Fleetlight serves a read-only snapshot at `http://127.0.0.1:8787/fleetlight/mobile-feed.json` after every check: each computer's state, findings, services, package updates, recent status changes and a day of history, together with what its page shows (activity, pressure, storage, programs, stability, applications), the agent quota, the watched websites and the Software page in brief. It listens on this computer only, and addresses, account names and home folders are removed from the text it carries. The phone app accepts HTTPS addresses only, so put a proxy in front. With Tailscale:
 
 ```sh
 tailscale serve --bg --set-path /fleetlight http://127.0.0.1:8787/fleetlight
