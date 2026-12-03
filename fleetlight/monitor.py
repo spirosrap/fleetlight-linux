@@ -110,6 +110,9 @@ def issues(snapshot):
     for item in snapshot.get("memory_runaways") or []:
         result.append(item["name"] + " memory grew from " + gigabytes(item["from"]) + " to " + gigabytes(item["to"])
                       + " in " + str(item["minutes"]) + " min")
+    for item in snapshot.get("stuck_updates") or []:
+        if isinstance(item, dict) and item.get("name"):
+            result.append(str(item["name"]) + " is not updating: " + str(item.get("reason") or "no update is being installed"))
     result.extend(service_issues(snapshot))
     result.extend(tailscale_issues(snapshot.get("tailscale")))
     result.extend(crash_issues(snapshot.get("crashes"), snapshot.get("oom_events"), seen_until=snapshot.get("crashes_seen_until") or 0))

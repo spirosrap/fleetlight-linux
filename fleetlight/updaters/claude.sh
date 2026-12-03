@@ -7,7 +7,7 @@ fi
 shell_bin=${SHELL:-/bin/sh}
 # Omarchy 4.6 puts account dispatchers first on PATH: scripts named after the agents that run the real
 # program found further along. The installation to update is that real program.
-past_dispatchers='PATH=$(printf %s "$PATH" | sed -e "s|$HOME/.local/share/omarchy/agent-accounts/bin:||g" -e "s|:$HOME/.local/share/omarchy/agent-accounts/bin\$||"); '
+past_dispatchers='PATH=$(printf %s "$PATH" | tr ":" "\n" | grep -vF /omarchy/agent-accounts/bin | paste -sd: -); '
 # The `claude` a terminal runs, found the way the status check finds it: the login shell, then the
 # interactive one, then this script's own PATH, and last the native installer's link. The shells get
 # the PATH the job was started with, not the worker's, which puts ~/.local/bin first: with that, a

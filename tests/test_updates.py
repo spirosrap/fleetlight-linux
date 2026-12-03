@@ -502,11 +502,11 @@ Unpacking hello (1.0)…
         shell.chmod(0o700)
         return str(shell)
 
-    def dispatcher_home(self, directory, name, program, version_line):
+    def dispatcher_home(self, directory, name, program, version_line, kept='.local/state'):
         """A home folder as Omarchy 4.6 leaves it: an account dispatcher first on PATH, the real program
         kept by mise further along, and a mise that moves the program to the release it is asked for."""
         home = Path(directory)
-        dispatchers = home / '.local/share/omarchy/agent-accounts/bin'
+        dispatchers = home / kept / 'omarchy/agent-accounts/bin'
         real = home / '.local/share/mise/installs' / name / '1.2.2' / program
         tools = home / 'tools'
         for folder in (dispatchers, real.parent, tools):
@@ -578,6 +578,23 @@ Unpacking hello (1.0)…
             with patch.dict(os.environ, env, clear=True):
                 self.assertEqual(probe.tool_executable('grok'), str(real))
                 self.assertEqual(probe.tool_status('grok'), ('1.2.2', {'method': 'mise'}))
+
+    def test_the_dispatcher_folder_is_passed_wherever_omarchy_keeps_it(self):
+        # ~/.local/share until 4.6.0rc2, ~/.local/state since rc3.
+        script = Path(updates.ROOT / 'updaters/claude.sh').read_text()
+        for kept in ('.local/share', '.local/state'):
+            with tempfile.TemporaryDirectory() as directory:
+                env = self.dispatcher_home(directory, 'claude', 'claude', 'VERSION \\(Claude Code\\)', kept=kept)
+                real = Path(directory) / '.local/share/mise/installs/claude/1.2.2/claude'
+                with patch.dict(os.environ, env, clear=True):
+                    self.assertEqual(probe.claude_executable(), str(real), kept)
+                    self.assertEqual(probe.claude_installation(), {'method': 'mise'}, kept)
+                    self.assertEqual(probe.which('claude'), str(real), kept)
+                result = subprocess.run(['/bin/sh', '-c', script], env=dict(env, FLEETLIGHT_EXPECTED_VERSION='1.2.3'),
+                                        text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, kept + result.stdout + result.stderr)
+                self.assertIn('UPDATE_MODE:mise', result.stdout, kept)
+                self.assertIn('ACTIVE_VERSION:1.2.3', result.stdout, kept)
 
     def agy_home(self, directory, version='1.2.2', served='1.2.3'):
         """A home folder with Google's own agy in ~/.local/bin, whose `update` moves it to `served`."""

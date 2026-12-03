@@ -20,6 +20,7 @@ from .monitor import (History, MemoryWatch, OomWatch, PRESSURE_LIMITS, ServiceWa
                       has_crash_issues, presence_summary, probe_host, refresh, regression_cause, service_label)
 from .probe import CLI_TOOLS, collect_metrics
 from . import sites
+from . import software
 from .tray import Tray
 from . import updates
 from .update_job import APP_KINDS, CLI_KINDS, JOB_KINDS, KIND_NAMES, installation_changes, history_report
@@ -28,6 +29,7 @@ from .widgets import AvailabilityStrip, FittingLabel, FleetRing, MiniBars, Ring,
 
 ACTION_NAMES = {**KIND_NAMES, "restart": "required restarts"}
 OVERVIEW = "fleet"
+SOFTWARE = "software"
 WEBSITE = "https://github.com/spirosrap/fleetlight-linux"
 # History chart choices: field in the saved history, title, unit and axis limit (None scales to the data).
 CHART_METRICS = (("cpu", "CPU", "%", 100), ("memory", "Memory", "%", 100), ("disk", "Root disk", "%", 100),
@@ -90,6 +92,27 @@ button.host-card:hover > .card { background-color: color-mix(in srgb, var(--card
 .navigation-sidebar row.drop-before { box-shadow: inset 0 2px 0 var(--accent-bg-color); }
 .navigation-sidebar row.drop-after { box-shadow: inset 0 -2px 0 var(--accent-bg-color); }
 .timeline-dot { min-width: 8px; min-height: 8px; border-radius: 999px; background: currentColor; }
+.software-card { padding: 6px 14px 12px 14px; border-radius: 16px; }
+.software-head { font-size: 12px; font-weight: 700; }
+.software-rule { opacity: 0.45; }
+button.software-name { padding: 5px 8px; border-radius: 10px; }
+button.software-cell { padding: 4px 8px; min-height: 0; border-radius: 9px; font-size: 12.5px; font-weight: 600;
+  font-feature-settings: "tnum"; background: transparent; box-shadow: none; }
+button.software-cell:hover { background: alpha(currentColor, 0.09); }
+button.software-cell.current { color: alpha(currentColor, 0.80); }
+button.software-cell.ready { color: var(--accent-color); background: alpha(var(--accent-bg-color), 0.16); }
+button.software-cell.ready:hover { background: alpha(var(--accent-bg-color), 0.28); }
+button.software-cell.waiting { color: alpha(currentColor, 0.62); background: alpha(currentColor, 0.07);
+  box-shadow: inset 0 0 0 1px alpha(currentColor, 0.14); }
+button.software-cell.stuck { color: var(--warning-color); background: alpha(var(--warning-bg-color), 0.20);
+  box-shadow: inset 0 0 0 1px alpha(var(--warning-bg-color), 0.45); }
+button.software-cell.offline, button.software-cell.unknown { color: alpha(currentColor, 0.42); font-weight: 500; }
+.software-none { opacity: 0.28; }
+.swatch { min-width: 12px; min-height: 12px; border-radius: 4px; }
+.swatch.current { background: alpha(currentColor, 0.55); }
+.swatch.ready { background: var(--accent-bg-color); }
+.swatch.waiting { background: alpha(currentColor, 0.16); box-shadow: inset 0 0 0 1px alpha(currentColor, 0.30); }
+.swatch.stuck { background: var(--warning-bg-color); }
 """
 
 SHORTCUTS_UI = """<?xml version="1.0" encoding="UTF-8"?>
@@ -107,6 +130,7 @@ SHORTCUTS_UI = """<?xml version="1.0" encoding="UTF-8"?>
             <child><object class="GtkShortcutsShortcut"><property name="accelerator">&lt;Control&gt;f</property><property name="title">Find a computer or website</property></object></child>
             <child><object class="GtkShortcutsShortcut"><property name="accelerator">&lt;Alt&gt;Up &lt;Alt&gt;Down</property><property name="title">Move the open computer up or down the sidebar</property></object></child>
             <child><object class="GtkShortcutsShortcut"><property name="accelerator">&lt;Control&gt;Home</property><property name="title">Show the fleet overview</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="accelerator">&lt;Control&gt;s</property><property name="title">Show the software on every computer</property></object></child>
             <child><object class="GtkShortcutsShortcut"><property name="accelerator">&lt;Alt&gt;1...9</property><property name="title">Open a computer by its position in the sidebar</property></object></child>
             <child><object class="GtkShortcutsShortcut"><property name="accelerator">&lt;Control&gt;n</property><property name="title">Add a computer</property></object></child>
           </object>
@@ -501,6 +525,7 @@ class Fleetlight(Adw.Application):
         self.history = History() if not demo else History(Path("/nonexistent/fleetlight-demo"))
         self.service_watch = ServiceWatch() if not demo else ServiceWatch(Path("/nonexistent/fleetlight-demo/service-watch.json"))
         self.memory_watch = MemoryWatch()
+        self.behind = software.BehindWatch(persist=not demo)
         self.oom_watch = OomWatch()
         self.feed_server = mobile_feed.FeedServer()
         self.check_started = None
@@ -558,6 +583,7 @@ class Fleetlight(Adw.Application):
         section = Gio.Menu()
         section.append("Check now", "app.check")
         section.append("Fleet overview", "app.overview")
+        section.append("Software", "app.software")
         section.append("Settings", "app.settings")
         menu.append_section(None, section)
         section = Gio.Menu()
@@ -649,9 +675,13 @@ class Fleetlight(Adw.Application):
             self.app_updates = {h["id"]: {kind: updates.plan("1.0.0", "1.1.0" if kind == "cli" else "1.0.0", "standalone" if kind == "cli" else "native" if kind in CLI_KINDS else "macos-appcast") for kind in CLI_KINDS + ("desktop",)} for h in self.configuration["hosts"]}
             for h in self.configuration["hosts"]:
                 self.app_updates[h["id"]]["grokbot"] = updates.grokbot_plan({"status": "online", **self.snapshots.get(h["id"], {})}, {"grokbot": {"version": "0.77.0"}})
+            from . import demo as demo_module
+            demo_module.software_checks(self.app_updates, self.snapshots, updates.tailscale_plan)
+            self.behind.since = {"lab": {"claude": time.time() - 9 * 3600}}
+            self.install_history = demo_module.install_histories()
             self.agent_usage = agent_quota.demo_usage()
             self.render_agents()
-            self.render_detail()
+            self.populate_hosts()
         if load_error:
             self.toast("Configuration was not loaded: " + load_error)
 
@@ -659,6 +689,7 @@ class Fleetlight(Adw.Application):
         entries = (("check", lambda: self.check(), ["<Control>r", "F5"]),
                    ("search", lambda: self.search.grab_focus(), ["<Control>f"]),
                    ("overview", lambda: self.show_page(OVERVIEW), ["<Control>Home"]),
+                   ("software", lambda: self.show_page(SOFTWARE), ["<Control>s"]),
                    ("settings", lambda: self.settings(), ["<Control>comma"]),
                    ("add", lambda: self.add_computer(), ["<Control>n"]),
                    ("move-up", lambda: self.shift_host(-1), ["<Alt>Up"]),
@@ -983,6 +1014,7 @@ class Fleetlight(Adw.Application):
                 "cpu_temperature", "fan", "battery") if key in current}}
         snapshot = {**snapshot, "service_regressions": self.service_watch.observe(snapshot),
                     "memory_runaways": self.memory_watch.observe(snapshot), "oom_events": self.oom_watch.observe(snapshot),
+                    "stuck_updates": self.stuck_updates(snapshot),
                     "crashes_seen_until": self.crash_acks.get(snapshot["id"], 0)}
         pending = self.pending_restarts.get(snapshot["id"])
         if pending and pending.get("boot_id") and snapshot.get("status") == "online" and snapshot.get("boot_id") and snapshot["boot_id"] != pending.get("boot_id"):
@@ -1089,7 +1121,7 @@ class Fleetlight(Adw.Application):
             for ident, records in histories.items():
                 if isinstance(records, list):
                     self.install_history[ident] = records
-        if self.selected in self.install_history:
+        if self.selected in self.install_history or self.selected == SOFTWARE:
             self.render_detail()
         return GLib.SOURCE_REMOVE
 
@@ -1267,6 +1299,11 @@ class Fleetlight(Adw.Application):
         if not query:
             entries.append({"id": OVERVIEW, "title": "Fleet overview", "detail": summary, "detail_css": "muted",
                             "icon": "view-grid-symbolic", "badge": str(attention_total) if attention_total else None})
+            table = self.software_table()
+            entries.append({"id": SOFTWARE, "title": "Software", "detail": software.summary(table),
+                            "detail_css": "warning" if table["counts"]["stuck"] else "muted",
+                            "icon": "view-list-symbolic",
+                            "badge": str(table["counts"]["stuck"]) if table["counts"]["stuck"] else None})
         self.tray_info = (summary, attention_total)
         self.refresh_tray()
         if host_entries:
@@ -1563,6 +1600,9 @@ class Fleetlight(Adw.Application):
         if self.selected == OVERVIEW:
             self.render_overview()
             return
+        if self.selected == SOFTWARE:
+            self.render_software()
+            return
         site = next((item for item in sites.configured(self.configuration) if item["id"] == self.selected), None)
         if site is not None:
             self.render_site(site)
@@ -1571,6 +1611,211 @@ class Fleetlight(Adw.Application):
         if host is None:
             return
         self.render_host(host)
+
+    def software_table(self):
+        """Every program on every computer, as software.matrix lays it out."""
+        hosts = self.configuration["hosts"]
+        views = {host["id"]: self.view(host["id"]) for host in hosts}
+        views = {ident: ({**data, "status": "offline"} if data.get("cached") else data) for ident, data in views.items()}
+        if not self.demo:
+            self.behind.observe(hosts, self.snapshots, self.app_updates)
+        return software.matrix(hosts, views, self.app_updates, self.behind.since,
+                               automatic=self.demo or config.auto_updates_enabled(self.configuration), last_jobs=self.last_jobs)
+
+    def stuck_updates(self, snapshot):
+        """Programs on this computer that nothing is going to update; they join its problems."""
+        if self.demo or snapshot.get("status") != "online":
+            return []
+        ident = snapshot["id"]
+        return software.stuck_updates(snapshot, self.app_updates.get(ident), self.behind.since.get(ident),
+                                      automatic=config.auto_updates_enabled(self.configuration),
+                                      last_job=self.last_jobs.get(ident))
+
+    def render_software(self):
+        self.metric_widgets = None
+        self.overview_widgets = {}
+        self.chart = None
+        clear(self.content)
+        table = self.software_table()
+        counts, rows, columns = table["counts"], table["rows"], table["columns"]
+        automatic = self.demo or config.auto_updates_enabled(self.configuration)
+        self.page_title.set_title("Software")
+        self.page_title.set_subtitle(f"{table['settled']} of {len(rows)} computers fully up to date")
+        title, tone = software.headline(table)
+        ring = FleetRing([(counts["current"], "good"), (counts["ready"], "accent"), (counts["waiting"], None), (counts["stuck"], "warning")],
+                         f"{table['settled']}/{len(rows)}", "up to date")
+        ring.set_tooltip_text(f"{counts['current']} up to date · {counts['ready']} on the way · "
+                              f"{counts['waiting']} waiting for a publisher · {counts['stuck']} not updating")
+        checked = [plan.get("checked_at") for plans in self.app_updates.values() if isinstance(plans, dict)
+                   for plan in plans.values() if isinstance(plan, dict) and plan.get("checked_at")]
+        lines = [" · ".join([f"{len(columns)} programs on {len(rows)} computer" + ("s" if len(rows) != 1 else ""),
+                             "Releases " + age(max(checked)).lower() if checked else "Releases not checked yet"])]
+        hero, words = self.hero_card(ring, "SOFTWARE", title, lines, tone)
+        stats = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, homogeneous=True)
+        stats.set_margin_top(8)
+        for icon_name, value, caption, css in (
+                ("object-select-symbolic", str(counts["current"]), "up to date", "good" if counts["current"] else None),
+                ("software-update-available-symbolic", str(counts["ready"]), "on the way", "accent-text" if counts["ready"] else None),
+                ("preferences-system-time-symbolic", str(counts["waiting"]), "waiting for a publisher", None),
+                ("dialog-warning-symbolic", str(counts["stuck"]), "not updating", "warning" if counts["stuck"] else None)):
+            stats.append(self.stat(icon_name, value, caption, css))
+        words.append(stats)
+        self.content.append(hero)
+
+        heading = box(True, 2)
+        heading.append(label("Every program, every computer", "section-title"))
+        heading.append(label("The installed version of each. Under a program's name is its newest release. Select a version to open that computer.", "muted", wrap=True))
+        self.content.append(heading)
+        grid = Gtk.Grid(column_spacing=2, row_spacing=3, hexpand=True)
+        grid.attach(label("COMPUTER", "eyebrow"), 0, 0, 1, 1)
+        for position, column in enumerate(columns, 1):
+            head = box(True, 0)
+            head.set_hexpand(True)
+            head.set_margin_start(9)
+            head.set_margin_bottom(4)
+            head.append(label(column["title"], "software-head"))
+            head.append(label(column["latest"] or ("packages" if column["kind"] == "system" else "—"), "small muted numeric"))
+            head.set_tooltip_text(column["name"] + (" · newest release " + column["latest"] if column["latest"] else ""))
+            grid.attach(head, position, 0, 1, 1)
+        for index, row in enumerate(rows):
+            host = row["host"]
+            line = 2 * index + 1
+            rule = Gtk.Separator()
+            rule.add_css_class("software-rule")
+            grid.attach(rule, 0, line, len(columns) + 1, 1)
+            data, _checked, online_host, _cached, _trouble, host_tone = self.host_state(host)
+            name = Gtk.Button(tooltip_text="Open " + host["name"])
+            name.add_css_class("flat")
+            name.add_css_class("software-name")
+            inside = box(False, 9)
+            dot = status_dot(host_tone)
+            dot.set_valign(Gtk.Align.CENTER)
+            inside.append(dot)
+            names = box(True, 0)
+            title_label = label(host["name"], "row-title")
+            title_label.set_ellipsize(3)
+            title_label.set_max_width_chars(20)
+            names.append(title_label)
+            note = label(system_label(data) if online_host else "Offline" if data else "Waiting for first check", "small muted")
+            note.set_ellipsize(3)
+            note.set_max_width_chars(22)
+            names.append(note)
+            inside.append(names)
+            name.set_child(inside)
+            name.connect("clicked", lambda _, target=host["id"]: self.show_page(target))
+            grid.attach(name, 0, line + 1, 1, 1)
+            for position, column in enumerate(columns, 1):
+                found = row["cells"][column["kind"]]
+                if found["tone"] == "absent":
+                    none = label("—", "software-none")
+                    none.set_margin_start(9)
+                    none.set_valign(Gtk.Align.CENTER)
+                    none.set_tooltip_text(column["name"] + " on " + host["name"] + "\n" + found["detail"])
+                    grid.attach(none, position, line + 1, 1, 1)
+                    continue
+                button = Gtk.Button(label=found["text"], halign=Gtk.Align.START, valign=Gtk.Align.CENTER)
+                button.add_css_class("software-cell")
+                button.add_css_class(found["tone"])
+                button.set_tooltip_text(column["name"] + " on " + host["name"] + "\n" + found["detail"])
+                button.connect("clicked", lambda _, target=host["id"]: self.show_page(target))
+                grid.attach(button, position, line + 1, 1, 1)
+        scroller = Gtk.ScrolledWindow(vscrollbar_policy=Gtk.PolicyType.NEVER, hscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
+                                      propagate_natural_height=True, propagate_natural_width=True)
+        scroller.set_child(grid)
+        card = box(True, 0)
+        card.add_css_class("card")
+        card.add_css_class("software-card")
+        card.append(scroller)
+        self.content.append(card)
+        legend = box(False, 20)
+        legend.set_margin_start(4)
+        for css, text in (("current", "Up to date"), ("ready", "Update on the way"),
+                          ("waiting", "Waiting for a publisher"), ("stuck", "Not updating")):
+            item = box(False, 7)
+            swatch = Gtk.Box(valign=Gtk.Align.CENTER)
+            swatch.add_css_class("swatch")
+            swatch.add_css_class(css)
+            item.append(swatch)
+            item.append(label(text, "small muted"))
+            legend.append(item)
+        self.content.append(legend)
+
+        def listed(found):
+            names = [host["name"] for host in found["hosts"]]
+            return ", ".join(names[:6]) + (" and %d more" % (len(names) - 6) if len(names) > 6 else "")
+
+        def have(found):
+            return " · " + ", ".join(found["installed"][:3]) + " installed" if found["installed"] else ""
+
+        def reason_of(found):
+            why = found["reason"] or found["detail"].split(" · ", 1)[-1]
+            if len(found["hosts"]) > 1:
+                why = why.replace("this computer's packages", "their packages")
+            return why[:1].upper() + why[1:]
+
+        def group_row(group, found, icon, css, suffix=None):
+            row = Adw.ActionRow(title=GLib.markup_escape_text(found["name"] + (" " + found["latest"] if found["latest"] else "")),
+                                subtitle=GLib.markup_escape_text(listed(found) + have(found) + "\n" + reason_of(found)))
+            row.set_subtitle_lines(3)
+            image = Gtk.Image.new_from_icon_name(icon)
+            if css:
+                image.add_css_class(css)
+            row.add_prefix(image)
+            if suffix is not None:
+                suffix.set_valign(Gtk.Align.CENTER)
+                row.add_suffix(suffix)
+            elif len(found["hosts"]) == 1:
+                row.set_activatable(True)
+                row.add_suffix(Gtk.Image.new_from_icon_name("go-next-symbolic"))
+                row.connect("activated", lambda _, target=found["hosts"][0]["id"]: self.show_page(target))
+            group.add(row)
+
+        stuck = software.groups(table, "stuck")
+        if stuck:
+            group = self.section("Not updating", "A newer release exists and nothing is going to install it")
+            for found in stuck:
+                since = None
+                if found["since"]:
+                    since = label("since " + time.strftime("%a %H:%M", time.localtime(found["since"])), "small muted")
+                group_row(group, found, "dialog-warning-symbolic", "warning", since if len(found["hosts"]) != 1 else None)
+        ready = software.groups(table, "ready")
+        if ready:
+            group = self.section("On the way", "Installed at the next automatic update" if automatic
+                                 else "Ready to install; automatic updates are off in Settings")
+            for found in ready:
+                button = None
+                kind = found["kind"]
+                if kind in JOB_KINDS and kind != "system" and not self.demo:
+                    pending, _ = updates.batch_candidates(self.configuration["hosts"], self.snapshots, self.app_updates, kind)
+                    if pending:
+                        button = Gtk.Button(label="Update now")
+                        button.add_css_class("suggested-action")
+                        button.set_sensitive(not self.busy and not self.update_checks_running and not self.active_jobs
+                                             and not (self.batch and self.batch.get("running")))
+                        button.connect("clicked", lambda _, selected=kind: self.request_batch(selected))
+                group_row(group, found, "software-update-available-symbolic", "accent-text", button)
+        waiting = software.groups(table, "waiting")
+        if waiting:
+            group = self.section("Waiting for a publisher",
+                                 "Released, but not yet offered by the channel these computers install from. Nothing to do.")
+            for found in waiting:
+                group_row(group, found, "preferences-system-time-symbolic", "muted")
+        installs = software.recent_installs(self.configuration["hosts"], self.install_history)
+        if installs:
+            group = self.section("Recently installed", "The latest releases this fleet took, newest first")
+            for entry in installs:
+                names = [host["name"] for host in entry["hosts"]]
+                where = ", ".join(names[:6]) + (" and %d more" % (len(names) - 6) if len(names) > 6 else "")
+                if entry["kind"] == "system" and entry["packages"]:
+                    where += " · up to %d package%s" % (entry["packages"], "" if entry["packages"] == 1 else "s")
+                row = self.event_row({"time": entry["at"], "message": "healthy"}, GLib.markup_escape_text(entry["title"]),
+                                     GLib.markup_escape_text(where), "%a %H:%M")
+                if len(entry["hosts"]) == 1:
+                    row.set_activatable(True)
+                    row.connect("activated", lambda _, target=entry["hosts"][0]["id"]: self.show_page(target))
+                group.add(row)
+        self.content.append(label("Releases are checked every 15 minutes. Fleetlight installs the command-line agents and the applications; "
+                                  "Linux packages, App Store builds and Tailscale arrive through their own channels.", "muted", wrap=True))
 
     def render_overview(self):
         self.metric_widgets = None
@@ -1860,6 +2105,16 @@ class Fleetlight(Adw.Application):
             self.update_row(apps, host, "grokbot", "Grok Bot", grokbot.get("version"), "web-browser-symbolic")
         else:
             self.package_row(apps, host, "grokbot", "Grok Bot", grokbot, "web-browser-symbolic")
+        if online and software.installed_version("tailscale", data):
+            found = software.cell("tailscale", data, self.app_updates.get(host["id"]))
+            row = Adw.ActionRow(title="Tailscale", subtitle=found["text"] + "\n" + found["detail"])
+            row.set_subtitle_lines(3)
+            row.add_prefix(Gtk.Image.new_from_icon_name("network-vpn-symbolic"))
+            if found["tone"] == "current":
+                current = label("Current", "good")
+                current.set_valign(Gtk.Align.CENTER)
+                row.add_suffix(current)
+            apps.add(row)
         active = self.job_for_host(host["id"])
         if active:
             progress = Gtk.ProgressBar()
@@ -2888,7 +3143,7 @@ class Fleetlight(Adw.Application):
             self.timer = GLib.timeout_add_seconds(candidate.get("refresh_seconds", 60), self.auto_check)
             self.sync_feed_server()
             dialog.close()
-            if self.selected not in {h["id"] for h in candidate["hosts"]} | {s["id"] for s in sites.configured(candidate)} | {OVERVIEW}:
+            if self.selected not in {h["id"] for h in candidate["hosts"]} | {s["id"] for s in sites.configured(candidate)} | {OVERVIEW, SOFTWARE}:
                 self.selected = OVERVIEW
             self.populate_hosts()
             self.render_agents()

@@ -49,6 +49,8 @@ def demo_data():
             "chatgpt": {"version": "1.0.0", "provider": "macOS app" if mac else "pacman", "status": "installed"},
             "grokbot": ({"version": None, "provider": None, "candidate": None, "status": "not detected"} if mac
                         else {"version": "0.75.8", "provider": "pacman", "candidate": "0.75.8", "status": "current in cached repository"}),
+            "tailscale": {"backend_state": "Running", "key_expiry": None, "version": "1.90.2" if index == 2 else "1.88.4",
+                          "method": "app-store" if mac else "apt" if index == 2 else "pacman"},
             "services": {s: "active" for s in host["services"]}, "package_manager": None if mac else "pacman",
             **activity(host["id"], mac), **extra}
     return {"version": 1, "refresh_seconds": 60, "hosts": hosts}, snapshots
@@ -79,3 +81,39 @@ def activity(ident, mac):
                     "io": quiet}
     return {"presence": presence, "crashes": crashes, "pressure": pressure,
             "journal_errors": {"count": 12, "capped": False, "top": [["kernel", 7], ["bluetoothd", 3], ["wpa_supplicant", 2]]}}
+
+
+def software_checks(checks, snapshots, tailscale_plan):
+    """Fictional variety for the Software page: one stuck update, some on the way, some waiting on a publisher."""
+    official = {"tailscale": {"version": "1.90.2", "app_store": "1.88.4"}}
+    for ident, plans in checks.items():
+        snapshot = snapshots.get(ident, {})
+        plans["tailscale"] = tailscale_plan({"status": "online", **snapshot}, official)
+        if snapshot.get("os") == "Linux":
+            waiting = ident == "server"
+            plans["system"] = {"state": "available" if waiting else "current", "provider": "pacman",
+                               "detail": "4 package updates" if waiting else "0 package updates",
+                               "packages": ["linux", "mesa", "openssl", "curl"] if waiting else []}
+            plans["restart"] = {"state": "current", "detail": "No restart requirement detected"}
+    if "lab" in checks:
+        checks["lab"]["claude"].update(state="unsupported", installed="0.9.4", latest="1.0.0", provider="unknown",
+                                       detail="This installation method requires a manual update")
+    if "server" in checks:
+        checks["server"]["opencode"].update(state="missing", installed=None, detail="Not installed")
+        checks["server"]["desktop"].update(state="missing", installed=None, detail="Not installed")
+    return checks
+
+
+def install_histories():
+    """Fictional recent installs for the Software page."""
+    now = time.time()
+
+    def record(kind, hours, *changes):
+        return {"id": "", "kind": kind, "state": "succeeded", "phase": "Verified", "started_at": now - hours * 3600 - 40,
+                "finished_at": now - hours * 3600, "changes": list(changes)}
+    claude, codex = "Claude CLI 0.9.9 → 1.0.0", "Codex CLI 0.9.8 → 1.0.0"
+    return {"local": [record("claude", 3, claude), record("cli", 27, codex),
+                      record("system", 20, "linux 6.16.3 -> 6.16.4", "mesa 25.2.1 -> 25.2.2", "curl 8.15.0 -> 8.16.0")],
+            "studio": [record("claude", 3.1, claude), record("desktop", 50, "ChatGPT 0.9.6 → 1.0.0")],
+            "server": [record("claude", 2.9, claude), record("cli", 26.5, codex)],
+            "lab": [record("cli", 26.8, codex), record("system", 19.5, "linux 6.16.3 -> 6.16.4", "openssl 3.5.1 -> 3.5.2")]}

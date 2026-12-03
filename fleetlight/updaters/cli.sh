@@ -8,7 +8,7 @@ shell_bin=${SHELL:-/bin/sh}
 # Follow the interactive user's active installation, rather than an unrelated global npm copy.
 # Omarchy 4.6 puts account dispatchers first on PATH: scripts named after the agents that run the real
 # program found further along. The installation to update is that real program.
-past_dispatchers='PATH=$(printf %s "$PATH" | sed -e "s|$HOME/.local/share/omarchy/agent-accounts/bin:||g" -e "s|:$HOME/.local/share/omarchy/agent-accounts/bin\$||"); '
+past_dispatchers='PATH=$(printf %s "$PATH" | tr ":" "\n" | grep -vF /omarchy/agent-accounts/bin | paste -sd: -); '
 active_path=$("$shell_bin" -ic "${past_dispatchers}command -v codex" 2>/dev/null | tail -n 1 | tr -d '\r')
 if [ ! -x "$active_path" ]; then
   active_path=$(eval "${past_dispatchers}command -v codex" 2>/dev/null || true)

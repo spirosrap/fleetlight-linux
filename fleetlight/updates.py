@@ -32,6 +32,9 @@ AGY_RELEASE = "https://github.com/google-antigravity/antigravity-cli/releases/la
 OPENCODE_REGISTRY = "https://registry.npmjs.org/@opencode/cli/latest"
 # x.ai's stable channel for the Grok CLI (Grok Build): plain text, read by its installer, its `grok update` and mise.
 GROK_RELEASE = "https://x.ai/cli/stable"
+# Tailscale's stable release, and the build Apple's store offers for the Macs that install it from there.
+TAILSCALE_RELEASE = "https://pkgs.tailscale.com/stable/?mode=json"
+TAILSCALE_APP_STORE = "https://itunes.apple.com/lookup?id=1475387142"
 
 
 MAX_PARALLEL_UPDATES = 3
@@ -138,6 +141,24 @@ def releases():
             result["grok"] = {"version": parse_grok_release(response.read(100_000).decode("utf-8", errors="replace"))}
     except Exception:
         result["grok"] = {"error": "Could not check the official Grok CLI release"}
+    try:
+        request = urllib.request.Request(TAILSCALE_RELEASE, headers={"User-Agent": "Fleetlight/0.2"})
+        with urllib.request.urlopen(request, timeout=20) as response:
+            data = json.loads(response.read(4_000_000))
+        latest = data.get("TarballsVersion") or data.get("Version")
+        if not version(latest):
+            raise ValueError("Invalid Tailscale version")
+        result["tailscale"] = {"version": latest}
+        try:
+            request = urllib.request.Request(TAILSCALE_APP_STORE, headers={"User-Agent": "Fleetlight/0.2"})
+            with urllib.request.urlopen(request, timeout=20) as response:
+                listed = json.loads(response.read(1_000_000)).get("results") or [{}]
+            if version(listed[0].get("version")):
+                result["tailscale"]["app_store"] = listed[0]["version"]
+        except Exception:
+            pass
+    except Exception:
+        result["tailscale"] = {"error": "Could not check the official Tailscale release"}
     return result
 
 
@@ -209,6 +230,26 @@ def grokbot_plan(snapshot, official):
     return result
 
 
+def tailscale_plan(snapshot, official):
+    """Installed Tailscale against Tailscale's stable release. Fleetlight never installs it: it arrives with the
+    Linux packages, from the Mac App Store, or by Tailscale's own updater, and the plan says which."""
+    info = snapshot.get("tailscale") if isinstance(snapshot.get("tailscale"), dict) else {}
+    release = official.get("tailscale") or {}
+    method = info.get("method")
+    result = plan(info.get("version"), release.get("version"), method, release.get("error", "Official Tailscale release"))
+    if result["state"] == "missing":
+        result["detail"] = "Not installed"
+    elif result["state"] == "available" and method in ("pacman", "apt"):
+        result.update(state="packaged", detail="Update available · installs with Linux packages")
+    elif result["state"] == "available" and method == "app-store":
+        result.update(state="packaged", candidate=release.get("app_store"), detail="Update available · installs from the App Store")
+    elif result["state"] == "available":
+        result.update(state="waiting", detail=str(release.get("version")) + " is released · Tailscale installs its own updates")
+    if snapshot.get("status") != "online":
+        result.update(state="offline", detail="Computer is offline")
+    return result
+
+
 def plan(installed, latest, provider, detail="", build=None, installed_build=None, protected=False):
     status = "unknown"
     if version(installed) and version(latest):
@@ -254,7 +295,7 @@ def check_host(host, snapshot, official):
         return {"cli": cli, "desktop": {**cli, "installed": None, "latest": None},
                 "claude": {**cli, "installed": snapshot.get("claude"), "latest": (official.get("claude") or {}).get("version")},
                 **{kind: tool_plan(kind, snapshot, official) for kind in CLI_TOOLS},
-                "grokbot": grokbot_plan(snapshot, official)}
+                "grokbot": grokbot_plan(snapshot, official), "tailscale": tailscale_plan(snapshot, official)}
     app = snapshot.get("chatgpt", {})
     if snapshot.get("os") == "Darwin":
         release = official.get("desktop", {})
@@ -283,7 +324,7 @@ def check_host(host, snapshot, official):
     if snapshot.get("status") != "online":
         claude.update(state="offline", detail="Computer is offline")
     result = {"cli": cli, "desktop": desktop, "claude": claude, **{kind: tool_plan(kind, snapshot, official) for kind in CLI_TOOLS},
-              "grokbot": grokbot_plan(snapshot, official)}
+              "grokbot": grokbot_plan(snapshot, official), "tailscale": tailscale_plan(snapshot, official)}
     if snapshot.get("os") == "Linux":
         result.update(check_system(host))
     return result

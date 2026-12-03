@@ -16,9 +16,25 @@ All screenshots use fictional demo data. The parallel update view shows three si
 
 ![Computer details with circular gauges, interactive resource history and top processes](docs/screenshot-computer.png)
 
+**Software on every computer**
+
+![The Software page: each program's installed version on each computer, with updates on the way, waiting on a publisher, or not happening](docs/screenshot-software.png)
+
 **Three simultaneous updates**
 
 ![Three computers updating concurrently, with their phases and the Stop queued updates control](docs/screenshot-parallel-updates.png)
+
+## Version 0.12.0
+
+- **Software**, a new page under Fleet overview (Ctrl+S): one table with every program on every computer. Each cell is the installed version; under each program's name is its newest release. A version that is behind is marked by what will happen to it: an update on the way, waiting for a publisher (released, but the distribution or the App Store does not offer it yet), or not updating. Selecting a version opens that computer.
+- Under the table the same facts are grouped in words: what is not updating and why, what is on the way (with an Update now button), what is waiting and on whom, and what the fleet installed lately, one line per release with the computers that took it.
+- An update that is not going to happen is now a problem Fleetlight raises itself. An installation it cannot update ("requires a manual update"), an application the account cannot replace, or a release still waiting six hours after it appeared with automatic updates on, puts the computer on the attention list and sends one notification, worded so it is not sent again at every check. Twice this week Claude Code stopped updating on four computers and the only sign was a quiet line on each computer's page.
+- Tailscale is tracked: its version on each computer against Tailscale's stable release, and where its updates come from (Linux packages, the Mac App Store, or Tailscale's own updater). Fleetlight does not install it; the page says whether the newer release is coming with the next package update or whether the channel has not published it yet. It has a row on each computer's page too.
+- The Software entry in the sidebar sums the table up in a line and carries a badge when something is not updating.
+
+## Version 0.11.4
+
+- Omarchy 4.6.0rc3 moved its account dispatchers from `~/.local/share/omarchy/agent-accounts/bin` to `~/.local/state/omarchy/agent-accounts/bin`. Fleetlight knew the folder by its full path, so it took the dispatcher for the installation again and Claude Code stopped updating on those computers ("This installation method requires a manual update"). The folder is now known by the end of its path, the way Omarchy's own scripts pick it out, wherever it is kept.
 
 ## Version 0.11.3
 

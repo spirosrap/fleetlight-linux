@@ -192,7 +192,7 @@ class HistoryAndActionTests(unittest.TestCase):
         payload = json.dumps({"BackendState": "Running", "Version": "1.104.1-t1234", "Self": {"KeyExpiry": "0001-01-01T00:00:00Z"}})
         with patch("fleetlight.probe.command", return_value=payload), patch("fleetlight.probe.shutil.which", return_value="/usr/bin/tailscale"), \
                 patch("fleetlight.probe.os.path.exists", return_value=True):
-            self.assertEqual(probe.tailscale("Linux"), {"backend_state": "Running", "version": "1.104.1", "key_expiry": None})
+            self.assertEqual(probe.tailscale("Linux"), {"backend_state": "Running", "version": "1.104.1", "key_expiry": None, "method": "pacman"})
         with patch("fleetlight.probe.command", return_value=""), patch("fleetlight.probe.shutil.which", return_value="/usr/bin/tailscale"), \
                 patch("fleetlight.probe.os.path.exists", return_value=True):
             self.assertIsNone(probe.tailscale("Linux"))

@@ -345,21 +345,35 @@ def tailscale(system):
     expiry = node.get("KeyExpiry")
     # Tailscale reports the zero time when key expiry is disabled for the node.
     return {"backend_state": status.get("BackendState"), "version": str(status.get("Version") or "").split("-")[0] or None,
-            "key_expiry": expiry if isinstance(expiry, str) and not expiry.startswith("0001") else None}
+            "key_expiry": expiry if isinstance(expiry, str) and not expiry.startswith("0001") else None,
+            "method": tailscale_method(system, executable)}
+
+
+def tailscale_method(system, executable):
+    """Where Tailscale's updates come from: the distribution's packages, the Mac App Store, or Tailscale itself."""
+    if system == "Darwin":
+        application = executable.split("/Contents/")[0] if "/Contents/" in executable else "/Applications/Tailscale.app"
+        return "app-store" if os.path.isdir(application + "/Contents/_MASReceipt") else "standalone"
+    resolved = os.path.realpath(executable)
+    if shutil.which("pacman") and command(["pacman", "-Qqo", resolved]):
+        return "pacman"
+    if shutil.which("dpkg-query") and command(["dpkg-query", "-S", resolved]):
+        return "apt"
+    return "standalone"
 
 
 # Omarchy 4.6 puts a folder of account dispatchers first on PATH: scripts named claude, codex and grok
 # that choose the subscription account and then run the real program found further along. How a
 # program is installed and updated is a question about that real program, so lookups skip the folder.
-DISPATCHERS = ".local/share/omarchy/agent-accounts/bin"
-PAST_DISPATCHERS = ('PATH=$(printf %s "$PATH" | sed -e "s|$HOME/' + DISPATCHERS + ':||g" -e "s|:$HOME/'
-                    + DISPATCHERS + '\\$||"); ')
+# The folder has moved between releases (~/.local/share, then ~/.local/state in 4.6.0rc3), so it is
+# known by the end of its path, the way Omarchy's own scripts pick it out.
+DISPATCHERS = "/omarchy/agent-accounts/bin"
+PAST_DISPATCHERS = 'PATH=$(printf %s "$PATH" | tr ":" "\\n" | grep -vF ' + DISPATCHERS + ' | paste -sd: -); '
 
 
 def which(name):
     """shutil.which, looking past Omarchy's account dispatchers."""
-    skip = str(Path.home() / DISPATCHERS)
-    folders = [part for part in os.environ.get("PATH", os.defpath).split(os.pathsep) if part.rstrip("/") != skip]
+    folders = [part for part in os.environ.get("PATH", os.defpath).split(os.pathsep) if DISPATCHERS not in part]
     return shutil.which(name, path=os.pathsep.join(folders))
 
 
