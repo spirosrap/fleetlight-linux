@@ -226,18 +226,45 @@ def memory_filesystems(system, mounts=None):
     return sorted(result, key=lambda item: item["mount"])
 
 
-def process_times():
-    """Name, CPU ticks and resident pages of every process, read from /proc without subprocesses."""
+def process_times(root="/proc"):
+    """Name, CPU ticks, resident pages and shared pages of every process, read from /proc without subprocesses.
+
+    Shared pages are the part of the resident ones that is a file or shared memory, which other processes can hold too.
+    """
     result = {}
-    for path in glob.glob("/proc/[0-9]*/stat"):
+    for path in glob.glob(root + "/[0-9]*/stat"):
         try:
             with open(path) as stream:
                 raw = stream.read()
             end = raw.rindex(")")
             fields = raw[end + 2:].split()
-            result[path.split("/")[2]] = (raw[raw.index("(") + 1:end], int(fields[11]) + int(fields[12]), int(fields[21]))
+            pages = int(fields[21])
+            try:
+                with open(path + "m") as stream:
+                    shared = min(pages, int(stream.read().split()[2]))
+            except (OSError, ValueError, IndexError):
+                shared = 0
+            result[path.split("/")[-2]] = (raw[raw.index("(") + 1:end], int(fields[11]) + int(fields[12]), pages, shared)
         except (OSError, ValueError, IndexError):
             continue
+    return result
+
+
+def program_memory(processes, page):
+    """Bytes held by each program and how many processes it runs: {name: [bytes, count]}.
+
+    A browser runs dozens of processes that all map the same program file, so adding their resident sizes counts that
+    file once per process and can double the figure. Each process counts for what it holds alone, and the shared part
+    is counted once per program, at its largest.
+    """
+    result, shared = {}, {}
+    for name, _used, pages, common in processes:
+        entry = result.setdefault(name, [0, 0])
+        entry[0] += (pages - common) * page
+        entry[1] += 1
+        shared[name] = max(shared.get(name, 0), common * page)
+    for name, entry in result.items():
+        entry[0] += shared[name]
     return result
 
 
@@ -248,12 +275,9 @@ def top_processes(system, before=None, seconds=0, limit=5):
         ticks = os.sysconf("SC_CLK_TCK")
         page = os.sysconf("SC_PAGE_SIZE")
         own = str(os.getpid())
-        for pid, (name, used, pages) in process_times().items():
-            if pid == own:
-                continue
-            entry = resident.setdefault(name, [0, 0])
-            entry[0] += pages * page
-            entry[1] += 1
+        processes = {pid: row for pid, row in process_times().items() if pid != own}
+        resident = program_memory(processes.values(), page)
+        for pid, (name, used, _pages, _shared) in processes.items():
             old = (before or {}).get(pid)
             if old and old[0] == name and used > old[1] and seconds > 0:
                 cpu[name] = cpu.get(name, 0) + 100 * (used - old[1]) / ticks / seconds

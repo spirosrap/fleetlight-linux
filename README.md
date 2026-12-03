@@ -24,6 +24,10 @@ All screenshots use fictional demo data. The parallel update view shows three si
 
 ![Three computers updating concurrently, with their phases and the Stop queued updates control](docs/screenshot-parallel-updates.png)
 
+## Version 0.13.1
+
+- On Linux a program's memory is now what its processes hold alone, with the part they share counted once. A browser runs dozens of processes that all map the same program file, and adding up their sizes counted that file once per process: the Top memory list and the "memory grew" warning could show about twice what the browser really held.
+
 ## Version 0.13.0
 
 - The phone feed carries what the app's pages show, so the [Android companion](https://github.com/spirosrap/fleetlight-android) (1.17.0) can show it too. For each computer: CPU in use, temperature, fan, battery, swap, uptime, kernel, who is using it, pressure, storage, the busiest and largest programs, crashes and out-of-memory kills, failed units, every tracked program with its verdict from the Software table, the names of the packages waiting to be installed and the ones held back, and reachability over the last day by the hour.
