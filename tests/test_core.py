@@ -237,7 +237,7 @@ class DistributionNameTest(unittest.TestCase):
 
 
     def test_mise_command_wrapper_counts_as_mise_codex(self):
-        wrapper = "/home/u/.local/share/mise/command-wrappers/bin/codex"
+        wrapper = "/home/user/.local/share/mise/command-wrappers/bin/codex"
         with patch.object(probe, "codex_executable", return_value=wrapper), \
                 patch.object(probe.os.path, "realpath", return_value="/usr/bin/mise"):
             self.assertEqual(probe.codex_installation(), {"method": "mise"})

@@ -10,14 +10,14 @@ SUNSHINE = "user:app-dev.lizardbyte.app.Sunshine.service"
 
 
 def snapshot(services, boot="b1", at=100.0, changes=(), status="online"):
-    return {"id": "pop-os", "status": status, "boot_id": boot, "services": dict(services),
+    return {"id": "server", "status": status, "boot_id": boot, "services": dict(services),
             "package_activity": {"at": at, "changes": list(changes), "count": len(changes)}}
 
 
 class ServiceSpecTests(unittest.TestCase):
     def test_accepted_entries(self):
-        for spec in ("sshd", SUNSHINE, "com.spiros.WithingsScaleBar", "port:8766",
-                     "http://127.0.0.1:8766/bridge/v2", "https://pop-os.taild9dfaf.ts.net/"):
+        for spec in ("sshd", SUNSHINE, "com.example.ScaleBar", "port:8766",
+                     "http://127.0.0.1:8766/bridge/v2", "https://server.example.org/"):
             self.assertTrue(probe.valid_service(spec), spec)
         for spec in ("port:0", "port:70000", "-x", "a b", "user:", "ftp://x", "http://a,b", "/usr/bin/sshd"):
             self.assertFalse(probe.valid_service(spec), spec)
@@ -30,10 +30,10 @@ class ServiceSpecTests(unittest.TestCase):
 
     def test_labels(self):
         self.assertEqual(service_label(SUNSHINE), "Sunshine")
-        self.assertEqual(service_label("com.spiros.WithingsScaleBar"), "WithingsScaleBar")
+        self.assertEqual(service_label("com.example.ScaleBar"), "ScaleBar")
         self.assertEqual(service_label("plex-open-web.service"), "plex-open-web")
         self.assertEqual(service_label("port:5055"), "port 5055")
-        self.assertEqual(service_label("https://pop-os.example/"), "pop-os.example")
+        self.assertEqual(service_label("https://server.example/"), "server.example")
 
     def test_pacman_transaction_groups_nearby_upgrades(self):
         log = ("[2026-10-20T10:00:00+0200] [ALPM] upgraded old (1-1 -> 2-1)\n"
@@ -91,7 +91,7 @@ class ServiceWatchTests(unittest.TestCase):
     def test_offline_keeps_the_last_regressions(self):
         self.watch.observe(snapshot({SUNSHINE: "active"}), now=1000)
         self.watch.observe(snapshot({SUNSHINE: "failed"}, boot="b2"), now=1100)
-        self.assertIn(SUNSHINE, self.watch.observe({"id": "pop-os", "status": "offline"}, now=1200))
+        self.assertIn(SUNSHINE, self.watch.observe({"id": "server", "status": "offline"}, now=1200))
 
 
 if __name__ == "__main__":
@@ -105,8 +105,8 @@ class RestartScriptTests(unittest.TestCase):
         self.assertIn("systemctl --user restart app-dev.lizardbyte.app.Sunshine.service", script)
         self.assertIn("sudo -n systemctl restart plex-open-web.service",
                       actions.service_restart_script("Linux", "plex-open-web.service"))
-        self.assertIn('launchctl kickstart -k "gui/$(id -u)/"com.spiros.WithingsScaleBar',
-                      actions.service_restart_script("Darwin", "com.spiros.WithingsScaleBar"))
+        self.assertIn('launchctl kickstart -k "gui/$(id -u)/"com.example.ScaleBar',
+                      actions.service_restart_script("Darwin", "com.example.ScaleBar"))
         for system, spec in (("Linux", "port:22"), ("Linux", "https://x/"), ("Darwin", SUNSHINE), ("Linux", "a;b")):
             with self.assertRaises(ValueError):
                 actions.service_restart_script(system, spec)
