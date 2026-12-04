@@ -70,8 +70,10 @@ def activity(ident, mac):
                 "terminals": [], **presence}
     crashes = {"since": boot, "oom_kills": 0, "count": 0, "items": []}
     if ident == "lab":
-        crashes.update(count=2, items=[{"at": now - 26 * 3600, "name": "python3", "signal": 11},
-                                       {"at": now - 30 * 3600, "name": "jupyter-lab", "signal": 6}])
+        crashes.update(count=2, items=[{"at": now - 26 * 3600, "name": "python3", "signal": 11,
+                                        "command": "python3 train.py --epochs 40", "unit": "session-12.scope"},
+                                       {"at": now - 30 * 3600, "name": "jupyter-lab", "signal": 6,
+                                        "command": "jupyter-lab --no-browser", "unit": "jupyter.service"}])
     if mac:
         return {"presence": presence, "crashes": crashes, "pressure": {"memory_level": "normal"}}
     pressure = {"cpu": quiet, "memory": quiet, "io": quiet}
@@ -117,3 +119,27 @@ def install_histories():
             "studio": [record("claude", 3.1, claude), record("desktop", 50, "ChatGPT 0.9.6 → 1.0.0")],
             "server": [record("claude", 2.9, claude), record("cli", 26.5, codex)],
             "lab": [record("cli", 26.8, codex), record("system", 19.5, "linux 6.16.3 -> 6.16.4", "openssl 3.5.1 -> 3.5.2")]}
+
+
+def timeline(journal):
+    """Fictional entries for the Timeline page: a quiet fleet with one busy night."""
+    now = time.time()
+    for hours, host, kind, title, detail in (
+            (0.6, "lab", "problem", "Claude CLI is not updating: its updater has failed since yesterday", ""),
+            (2.9, "server", "install", "Claude CLI 0.9.9 → 1.0.0", ""),
+            (3.0, "local", "install", "Claude CLI 0.9.9 → 1.0.0", ""),
+            (3.1, "studio", "install", "Claude CLI 0.9.9 → 1.0.0", ""),
+            (5.2, "lab", "cleared", "Healthy again", "Cleared: CPU is saturated: tasks waited 84% of the last 5 minutes"),
+            (6.4, "lab", "problem", "CPU is saturated: tasks waited 84% of the last 5 minutes", ""),
+            (7.5, "studio", "online", "Back online", "After 6 h 10 min"),
+            (13.7, "studio", "offline", "Went offline", "SSH connection unavailable"),
+            (19.5, "lab", "install", "2 packages updated", "linux 6.16.3 → 6.16.4, openssl 3.5.1 → 3.5.2"),
+            (19.8, "lab", "restart", "Restarted", "The start before this one was 6 d earlier"),
+            (20.0, "local", "install", "3 packages updated", "linux 6.16.3 → 6.16.4, mesa 25.2.1 → 25.2.2, curl 8.15.0 → 8.16.0"),
+            (26.0, "lab", "crash", "python3 crashed", "invalid memory access · python3 train.py --epochs 40 · from a login session (terminal or SSH)"),
+            (26.5, "server", "install", "Codex CLI 0.9.8 → 1.0.0", ""),
+            (26.8, "lab", "install", "Codex CLI 0.9.8 → 1.0.0", ""),
+            (27.0, "local", "install", "Codex CLI 0.9.8 → 1.0.0", ""),
+            (30.0, "lab", "crash", "jupyter-lab crashed", "stopped itself (abort) · jupyter-lab --no-browser · from jupyter.service"),
+            (50.0, "studio", "install", "ChatGPT 0.9.6 → 1.0.0", "")):
+        journal.add(now - hours * 3600, host, kind, title, detail, now=now)

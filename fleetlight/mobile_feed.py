@@ -10,6 +10,7 @@ import threading
 import time
 
 from . import software
+from . import timeline
 from .monitor import (PRESSURE_LIMITS, clock, crash_issues, duration, issues, presence_summary, regression_cause,
                       service_issues, service_label)
 
@@ -19,6 +20,7 @@ METRICS_WINDOW_HOURS = 24
 METRICS_STEP_SECONDS = 1800
 COMPARISON_WINDOWS = (1, 6, 24)
 MAX_INCIDENTS = 30
+USUALLY_ONLINE = 0.9
 MAX_PACKAGES = 60
 AVAILABILITY_SLICES = 24
 HEALTHY_EVENT = "Connection and services healthy"
@@ -215,14 +217,15 @@ def stability(data, now):
     result = {}
     if isinstance(crashes, dict):
         items = [item for item in crashes.get("items") or [] if isinstance(item, dict)]
-        names = {}
-        for item in items:
-            names.setdefault(str(item.get("name") or "A program"), []).append(number(item.get("at")) or 0)
         seen_until = number(data.get("crashes_seen_until")) or 0
         events = [moment for moment in data.get("oom_events") or [] if number(moment) is not None]
         result.update(
             since=iso(crashes.get("since")), crashCount=whole(crashes.get("count", len(items))),
-            crashes=[{"name": redact(name), "count": len(times), "lastAt": iso(max(times))} for name, times in list(names.items())[:5]],
+            crashes=[{key: value for key, value in (
+                ("name", redact(group["name"])), ("count", group["count"]), ("lastAt", iso(group["last"])),
+                ("command", redact(group["command"]) if group["command"] and group["command"] != group["name"] else None),
+                ("origin", redact(group["origin"]) if group["origin"] else None), ("reason", group["reason"]))
+                if value is not None} for group in timeline.crash_groups(items)],
             crashAlert=bool(crash_issues(crashes, events, now, seen_until)),
             crashesDismissedAt=iso(seen_until) if seen_until and items else None,
             oomKills=crashes.get("oom_kills") if isinstance(crashes.get("oom_kills"), int) else None,
@@ -279,6 +282,11 @@ def host_entry(host, data, checks, availability, version, platform=None, cells=N
     """One computer as the phone shows it. `data` is this session's check, or {} before the first one."""
     status = data.get("status")
     entry = {"id": feed_id(host), "name": host["name"], "isPinned": False, "services": [], "warnings": []}
+    week = history.availability(host["id"], (time.time() if now is None else now) - 7 * 86400,
+                                time.time() if now is None else now, 1)[0] if history is not None else None
+    if week is not None:
+        # A computer that is nearly always there going away is news; a laptop asleep is not.
+        entry["usuallyOnline"] = week >= USUALLY_ONLINE
     if status != "online":
         state = {"offline": "offline", "access": "access", "unsupported": "attention"}.get(status, "unknown")
         entry.update(platform=platform or "Unknown", state=state, status=state,
@@ -347,14 +355,23 @@ def linux_update(host, data, checks):
     return {key: value for key, value in entry.items() if value is not None}
 
 
-def incidents(events, hosts):
-    """Status changes, newest first. Repeats of the same line for a computer are folded into the first."""
+def incidents(events, hosts, crashes_apart=False):
+    """Status changes, newest first. Repeats of the same line for a computer are folded into the first.
+    With `crashes_apart` the crash lines are left out: the timeline sends each crash as an event of its own."""
     known = {host["id"]: host for host in hosts}
     result, last = [], {}
     for event in events or []:
         if not isinstance(event, dict) or event.get("host") not in known or not isinstance(event.get("time"), (int, float)):
             continue
         message = str(event.get("message") or "")
+        if crashes_apart and message != HEALTHY_EVENT:
+            lines = [line for line in message.split("; ")
+                     if not timeline.CRASH_LINE.match(line) and not line.startswith("Out of memory")]
+            if not lines and event["host"] not in last:
+                # A crash alone is no status change, and nothing came before it to recover from.
+                last[event["host"]] = HEALTHY_EVENT
+                continue
+            message = "; ".join(lines) or HEALTHY_EVENT
         if last.get(event["host"]) == message:
             continue
         last[event["host"]] = message
@@ -367,6 +384,30 @@ def incidents(events, hosts):
                        "title": "Healthy again" if healthy else redact(first), "detail": redact(rest),
                        "startedAt": iso(event["time"])})
     return result[::-1][:MAX_INCIDENTS]
+
+
+def happenings(journal, hosts, limit=MAX_INCIDENTS):
+    """Crashes, installs and restarts from the timeline, newest first, in the shape of an incident."""
+    known = {host["id"]: host for host in hosts}
+    kinds = {"crash": ("crashed", "warning"), "install": ("installed", "info"), "restart": ("restarted", "info")}
+    entries = [entry for entry in journal or [] if isinstance(entry, dict) and entry.get("kind") in kinds
+               and entry.get("host") in known and isinstance(entry.get("time"), (int, float))]
+    result = []
+    for row in timeline.fold(entries, {ident: host["name"] for ident, host in known.items()}):
+        kind, severity = kinds[row["kind"]]
+        title = row["title"]
+        if row["times"] > 1:
+            title += " %d times" % row["times"]
+        detail = row["detail"]
+        if len(row["hosts"]) > 1:
+            detail = row["where"] + (" · " + detail if detail else "")
+        host = known[row["hosts"][0]]
+        result.append({key: value for key, value in (
+            ("id", feed_id(host) + "-" + kind + "-" + str(int(row["time"] * 1000))), ("hostId", feed_id(host)),
+            ("hostName", host["name"] if len(row["hosts"]) == 1 else "%d computers" % len(row["hosts"])),
+            ("kind", kind), ("severity", severity), ("title", redact(title)), ("detail", redact(detail)),
+            ("startedAt", iso(row["time"]))) if value is not None})
+    return result[:limit]
 
 
 def average(values):
@@ -490,7 +531,7 @@ def running_jobs(jobs, names):
 
 
 def document(configuration, snapshots, app_updates, history, version, now=None, refresh_ms=None, last_seen=None,
-             agents=None, site_status=None, table=None, installs=None, jobs=None, automatic=None):
+             agents=None, site_status=None, table=None, installs=None, jobs=None, automatic=None, journal=None):
     """The whole feed. `snapshots` holds this session's checks only, so a computer not checked yet reads as unknown;
     `last_seen` (each computer's last online check) only says what kind of computer an unreachable one is.
     `agents`, `site_status`, `table` (the Software table), `installs` and `jobs` add what the app shows beside the
@@ -530,7 +571,9 @@ def document(configuration, snapshots, app_updates, history, version, now=None, 
                     "alerts": states.count("attention"),
                     "updatesAvailable": sum(item["availableCount"] > 0 for item in updates),
                     "restartRequired": sum(item["restartRequired"] for item in updates)},
-        "hosts": entries, "linuxUpdates": updates, "incidents": incidents(history.events, hosts),
+        "hosts": entries, "linuxUpdates": updates,
+        "incidents": sorted(incidents(history.events, hosts, journal is not None) + happenings(journal, hosts),
+                            key=lambda item: item["startedAt"], reverse=True)[:2 * MAX_INCIDENTS],
         "metrics": [sample for host in hosts for sample in metrics(host, history.series.get(host["id"], []), now)],
         "timingComparisons": [item for host in hosts if not host.get("local")
                               for item in timing_comparisons(host, history.series.get(host["id"], []), now)],

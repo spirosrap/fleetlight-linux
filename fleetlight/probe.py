@@ -1103,6 +1103,25 @@ def jetsam_shortage(report):
     return not reasons or bool(reasons - JETSAM_OWN_LIMITS)
 
 
+def crash_causes(since):
+    """What each crashed program was running and which unit it ran in, by process number, from the journal's
+    own record of the crash. The list of crashes names only the program."""
+    raw = command(["journalctl", "-q", "--no-pager", "-o", "json", "--since=@" + str(int(since)), "-n", "200",
+                   "MESSAGE_ID=fc2e22bc6ee647b6b90729ab34a250b1",
+                   "--output-fields=COREDUMP_PID,COREDUMP_CMDLINE,COREDUMP_UNIT,COREDUMP_USER_UNIT"], timeout=6) \
+        if shutil.which("journalctl") else ""
+    found = {}
+    for line in raw.splitlines():
+        try:
+            entry = json.loads(line)
+            pid = int(entry.get("COREDUMP_PID"))
+        except (ValueError, TypeError, AttributeError):
+            continue
+        cause = {"command": entry.get("COREDUMP_CMDLINE"), "unit": entry.get("COREDUMP_USER_UNIT") or entry.get("COREDUMP_UNIT")}
+        found[pid] = {key: value[:240] for key, value in cause.items() if isinstance(value, str) and value}
+    return found
+
+
 def crashes(system, since):
     """Programs that crashed since boot, newest first, with out-of-memory kills.
 
@@ -1126,7 +1145,11 @@ def crashes(system, since):
             for row in rows if isinstance(rows, list) else []:
                 if isinstance(row, dict) and isinstance(row.get("time"), (int, float)):
                     items.append({"at": row["time"] / 1e6, "name": os.path.basename(str(row.get("exe") or "?"))[:48],
-                                  "signal": row.get("sig") if isinstance(row.get("sig"), int) else None})
+                                  "signal": row.get("sig") if isinstance(row.get("sig"), int) else None,
+                                  "pid": row.get("pid") if isinstance(row.get("pid"), int) else None})
+            causes = crash_causes(since) if items else {}
+            for item in items:
+                item.update(causes.get(item.pop("pid"), {}))
     elif system == "Darwin":
         jetsam = 0
         for folder in (Path.home() / "Library/Logs/DiagnosticReports", Path("/Library/Logs/DiagnosticReports")):

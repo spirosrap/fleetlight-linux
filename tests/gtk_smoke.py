@@ -28,8 +28,8 @@ def host_rows():
         row = app.host_list.get_row_at_index(index)
         if row is None:
             return rows
-        # The overview and the Software page have rows of their own above the computers.
-        if row.get_selectable() and row.host_id not in ("fleet", "software"):
+        # The overview, the Software page and the Timeline have rows of their own above the computers.
+        if row.get_selectable() and row.host_id not in ("fleet", "software", "timeline"):
             rows.append(row.host_id)
         index += 1
 
@@ -111,8 +111,10 @@ def verify():
         for title in ("Activity", "Pressure", "Stability"):
             assert find_widget(app.content, lambda w, t=title: isinstance(w, Adw.PreferencesGroup) and w.get_title() == t), title
         assert find_widget(app.content, lambda w: isinstance(w, Adw.ActionRow) and w.get_title() == "Sunshine stream")
-        assert find_widget(app.content, lambda w: isinstance(w, Adw.ActionRow) and w.get_title() == "Crashed programs"
-                           and "python3" in w.get_subtitle())
+        assert find_widget(app.content, lambda w: isinstance(w, Adw.ActionRow) and w.get_title() == "Crashed programs")
+        # Each crashed program says what it was running and where it was started.
+        assert find_widget(app.content, lambda w: isinstance(w, Adw.ActionRow) and w.get_title() == "python3"
+                           and "python3 train.py --epochs 40" in w.get_subtitle() and "login session" in w.get_subtitle())
         assert "Streaming to Moonlight" in app.host_footnote("lab", app.snapshots["lab"])
         # A crash today alerts until it is dismissed; the dismissal hides it from the alert and the row.
         saved_lab = dict(app.snapshots["lab"])
@@ -128,6 +130,32 @@ def verify():
         app.selected = "studio"
         app.render_detail()
         assert find_widget(app.content, lambda w: isinstance(w, Adw.ActionRow) and w.get_title() == "Memory pressure")
+        # The Timeline lists what happened by day, marks where the last look ended and filters by kind.
+        app.selected = "timeline"
+        app.render_detail()
+        assert app.page_title.get_title() == "Timeline"
+        assert find_widget(app.content, lambda w: isinstance(w, Adw.PreferencesGroup) and w.get_title() == "Today")
+        assert find_widget(app.content, lambda w: isinstance(w, Adw.ActionRow) and "python3 crashed" in w.get_title())
+        assert find_widget(app.content, lambda w: isinstance(w, Gtk.Label) and w.get_text().startswith("YOU WERE HERE UNTIL"))
+        app.timeline_filter = "crash"
+        app.render_detail()
+        assert find_widget(app.content, lambda w: isinstance(w, Adw.ActionRow) and "jupyter-lab crashed" in w.get_title())
+        assert find_widget(app.content, lambda w: isinstance(w, Adw.ActionRow) and "packages updated" in w.get_title()) is None
+        app.timeline_filter = "all"
+        app.selected = "fleet"
+        app.render_detail()
+        assert find_widget(app.content, lambda w: isinstance(w, Gtk.Button) and w.get_label() == "Open timeline")
+        # Coming back to the computer after a while starts the summary; a locked screen is not coming back.
+        saved_catch_up = (app.last_here, app.catch_up_from, app.catch_up_at)
+        app.last_here, app.catch_up_from = 1000.0, None
+        app.note_presence({"status": "online", "presence": {"locked": True}}, 5000.0)
+        assert app.catch_up_from is None and app.last_here == 1000.0
+        app.note_presence({"status": "online", "presence": {"locked": False, "displays_off": False}}, 5000.0)
+        assert app.catch_up_from == 1000.0 and app.last_here == 5000.0 and app.catching_up(5060.0) == 1000.0
+        app.note_presence({"status": "online", "presence": {}}, 5060.0)
+        assert app.catch_up_from == 1000.0 and app.last_here == 5060.0
+        assert app.catching_up(5000.0 + 3 * 3600) is None
+        app.last_here, app.catch_up_from, app.catch_up_at = saved_catch_up
         app.selected = "fleet"
         app.render_detail()
         app.selected = "local"

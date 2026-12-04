@@ -21,6 +21,7 @@ from .monitor import (History, MemoryWatch, OomWatch, PRESSURE_LIMITS, ServiceWa
 from .probe import CLI_TOOLS, collect_metrics
 from . import sites
 from . import software
+from . import timeline
 from .tray import Tray
 from . import updates
 from .update_job import APP_KINDS, CLI_KINDS, JOB_KINDS, KIND_NAMES, installation_changes, history_report
@@ -30,6 +31,11 @@ from .widgets import AvailabilityStrip, FittingLabel, FleetRing, MiniBars, Ring,
 ACTION_NAMES = {**KIND_NAMES, "restart": "required restarts"}
 OVERVIEW = "fleet"
 SOFTWARE = "software"
+TIMELINE = "timeline"
+# Away from this computer for this long (locked, displays off or asleep), and what happened meanwhile is summed up.
+AWAY_SECONDS = 15 * 60
+# The summary stays this long after coming back, unless it is dismissed.
+CATCH_UP_SECONDS = 2 * 3600
 WEBSITE = "https://github.com/spirosrap/fleetlight-linux"
 # History chart choices: field in the saved history, title, unit and axis limit (None scales to the data).
 CHART_METRICS = (("cpu", "CPU", "%", 100), ("memory", "Memory", "%", 100), ("disk", "Root disk", "%", 100),
@@ -92,6 +98,10 @@ button.host-card:hover > .card { background-color: color-mix(in srgb, var(--card
 .navigation-sidebar row.drop-before { box-shadow: inset 0 2px 0 var(--accent-bg-color); }
 .navigation-sidebar row.drop-after { box-shadow: inset 0 -2px 0 var(--accent-bg-color); }
 .timeline-dot { min-width: 8px; min-height: 8px; border-radius: 999px; background: currentColor; }
+.timeline-dot.accent { color: var(--accent-color); }
+.timeline-dot.quiet { opacity: 0.35; }
+.timeline-mark { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; color: var(--accent-color); }
+.catch-up { padding: 12px 16px; border-radius: 14px; background: alpha(var(--accent-bg-color), 0.10); }
 .software-card { padding: 6px 14px 12px 14px; border-radius: 16px; }
 .software-head { font-size: 12px; font-weight: 700; }
 .software-rule { opacity: 0.45; }
@@ -131,6 +141,7 @@ SHORTCUTS_UI = """<?xml version="1.0" encoding="UTF-8"?>
             <child><object class="GtkShortcutsShortcut"><property name="accelerator">&lt;Alt&gt;Up &lt;Alt&gt;Down</property><property name="title">Move the open computer up or down the sidebar</property></object></child>
             <child><object class="GtkShortcutsShortcut"><property name="accelerator">&lt;Control&gt;Home</property><property name="title">Show the fleet overview</property></object></child>
             <child><object class="GtkShortcutsShortcut"><property name="accelerator">&lt;Control&gt;s</property><property name="title">Show the software on every computer</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="accelerator">&lt;Control&gt;t</property><property name="title">Show what happened across the fleet</property></object></child>
             <child><object class="GtkShortcutsShortcut"><property name="accelerator">&lt;Alt&gt;1...9</property><property name="title">Open a computer by its position in the sidebar</property></object></child>
             <child><object class="GtkShortcutsShortcut"><property name="accelerator">&lt;Control&gt;n</property><property name="title">Add a computer</property></object></child>
           </object>
@@ -428,6 +439,13 @@ class Fleetlight(Adw.Application):
         # Whether "What changed" is open: one choice for every computer, kept across restarts.
         # None until the user toggles it, so pages open it only when there are changes to show.
         self.what_changed_expanded = None
+        # When someone was last at this computer, and the absence the overview is summing up: its start and end.
+        self.last_here = None
+        self.last_here_saved = 0
+        self.catch_up_from = None
+        self.catch_up_at = 0
+        self.timeline_filter = "all"
+        self.timeline_host = None
         self.batch = None
         self.pending_restarts = {}
         self.agent_usage = {}
@@ -504,9 +522,11 @@ class Fleetlight(Adw.Application):
         self.ui_state_path = config.state_path().with_name("ui-state.json")
         if not demo:
             try:
-                saved = json.loads(self.ui_state_path.read_text()).get("what_changed_expanded")
-                if isinstance(saved, bool):
-                    self.what_changed_expanded = saved
+                state = json.loads(self.ui_state_path.read_text())
+                if isinstance(state.get("what_changed_expanded"), bool):
+                    self.what_changed_expanded = state["what_changed_expanded"]
+                if isinstance(state.get("last_here"), (int, float)):
+                    self.last_here = state["last_here"]
             except (OSError, ValueError, TypeError, AttributeError):
                 pass
         if not demo:
@@ -526,6 +546,9 @@ class Fleetlight(Adw.Application):
         self.service_watch = ServiceWatch() if not demo else ServiceWatch(Path("/nonexistent/fleetlight-demo/service-watch.json"))
         self.memory_watch = MemoryWatch()
         self.behind = software.BehindWatch(persist=not demo)
+        self.journal = timeline.Journal(persist=not demo)
+        if self.journal.new and not demo:
+            self.journal.seed(self.history.events)
         self.oom_watch = OomWatch()
         self.feed_server = mobile_feed.FeedServer()
         self.check_started = None
@@ -544,6 +567,7 @@ class Fleetlight(Adw.Application):
         try:
             self.history.save()
             config.atomic_json(self.last_seen_path, self.last_seen, indent=None)
+            self.save_ui_state()
         except OSError:
             pass
 
@@ -584,6 +608,7 @@ class Fleetlight(Adw.Application):
         section.append("Check now", "app.check")
         section.append("Fleet overview", "app.overview")
         section.append("Software", "app.software")
+        section.append("Timeline", "app.timeline")
         section.append("Settings", "app.settings")
         menu.append_section(None, section)
         section = Gio.Menu()
@@ -679,6 +704,8 @@ class Fleetlight(Adw.Application):
             demo_module.software_checks(self.app_updates, self.snapshots, updates.tailscale_plan)
             self.behind.since = {"lab": {"claude": time.time() - 9 * 3600}}
             self.install_history = demo_module.install_histories()
+            demo_module.timeline(self.journal)
+            self.catch_up_from, self.catch_up_at = time.time() - 9 * 3600, time.time()
             self.agent_usage = agent_quota.demo_usage()
             self.render_agents()
             self.populate_hosts()
@@ -690,6 +717,7 @@ class Fleetlight(Adw.Application):
                    ("search", lambda: self.search.grab_focus(), ["<Control>f"]),
                    ("overview", lambda: self.show_page(OVERVIEW), ["<Control>Home"]),
                    ("software", lambda: self.show_page(SOFTWARE), ["<Control>s"]),
+                   ("timeline", lambda: self.show_page(TIMELINE), ["<Control>t"]),
                    ("settings", lambda: self.settings(), ["<Control>comma"]),
                    ("add", lambda: self.add_computer(), ["<Control>n"]),
                    ("move-up", lambda: self.shift_host(-1), ["<Alt>Up"]),
@@ -1032,6 +1060,10 @@ class Fleetlight(Adw.Application):
             if self.selected == snapshot["id"]:
                 self.render_detail()
         self.notify_change(snapshot["id"], current, snapshot)
+        if not self.demo:
+            self.journal.observe(snapshot)
+            if any(host.get("local") and host["id"] == snapshot["id"] for host in self.configuration["hosts"]):
+                self.note_presence(snapshot)
         self.snapshots[snapshot["id"]] = snapshot
         if snapshot.get("status") == "online":
             self.last_seen[snapshot["id"]] = snapshot
@@ -1047,6 +1079,7 @@ class Fleetlight(Adw.Application):
         # (dismissed crashes, service regressions), not the bare probe results.
         try:
             self.history.record({ident: self.snapshots[ident] for ident in checked if ident in self.snapshots}, previous or {})
+            self.journal.save({host["id"] for host in self.configuration["hosts"]})
         except OSError:
             warning = warning or "History could not be saved; live checks are still available"
         self.refresh_button.set_sensitive(True)
@@ -1087,7 +1120,7 @@ class Fleetlight(Adw.Application):
             self.feed_server.publish(mobile_feed.encode(mobile_feed.document(
                 self.configuration, self.snapshots, self.app_updates, self.history, __version__,
                 refresh_ms=self.last_refresh_ms, last_seen=self.last_seen, agents=self.agent_usage,
-                site_status=self.site_status, table=self.software_table(),
+                site_status=self.site_status, table=self.software_table(), journal=self.journal.entries,
                 installs=software.recent_installs(self.configuration["hosts"], self.install_history),
                 jobs=list(self.active_jobs.values()), automatic=config.auto_updates_enabled(self.configuration))))
         except (ValueError, TypeError, KeyError, AttributeError, IndexError):
@@ -1125,16 +1158,27 @@ class Fleetlight(Adw.Application):
             for ident, records in histories.items():
                 if isinstance(records, list):
                     self.install_history[ident] = records
-        if self.selected in self.install_history or self.selected == SOFTWARE:
+            self.record_installs(histories)
+        if self.selected in self.install_history or self.selected in (SOFTWARE, TIMELINE):
             self.render_detail()
         return GLib.SOURCE_REMOVE
 
     def receive_install_history(self, ident, records):
         if isinstance(records, list):
             self.install_history[ident] = records
+            self.record_installs({ident: records})
             if self.selected == ident:
                 self.render_detail()
         return GLib.SOURCE_REMOVE
+
+    def record_installs(self, histories):
+        if self.demo:
+            return
+        self.journal.add_installs(histories, KIND_NAMES)
+        try:
+            self.journal.save({host["id"] for host in self.configuration["hosts"]})
+        except OSError:
+            pass
 
     def refresh_install_history(self, host):
         def work():
@@ -1309,6 +1353,8 @@ class Fleetlight(Adw.Application):
                             "detail_css": "warning" if table["counts"]["stuck"] else "muted",
                             "icon": "view-list-symbolic",
                             "badge": str(table["counts"]["stuck"]) if table["counts"]["stuck"] else None})
+            entries.append({"id": TIMELINE, "title": "Timeline", "detail": timeline.today_summary(self.journal.entries),
+                            "detail_css": "muted", "icon": "document-open-recent-symbolic", "badge": None})
         self.tray_info = (summary, attention_total)
         self.refresh_tray()
         if host_entries:
@@ -1608,6 +1654,9 @@ class Fleetlight(Adw.Application):
         if self.selected == SOFTWARE:
             self.render_software()
             return
+        if self.selected == TIMELINE:
+            self.render_timeline()
+            return
         site = next((item for item in sites.configured(self.configuration) if item["id"] == self.selected), None)
         if site is not None:
             self.render_site(site)
@@ -1822,6 +1871,154 @@ class Fleetlight(Adw.Application):
         self.content.append(label("Releases are checked every 15 minutes. Fleetlight installs the command-line agents and the applications; "
                                   "Linux packages, App Store builds and Tailscale arrive through their own channels.", "muted", wrap=True))
 
+    def host_names(self):
+        return {host["id"]: host["name"] for host in self.configuration["hosts"]}
+
+    def catch_up_card(self):
+        """What happened while nobody was at this computer; nothing when nothing did."""
+        since = self.catching_up()
+        if not since:
+            return None
+        parts = timeline.digest(self.journal.entries, since, self.host_names())
+        if not parts:
+            return None
+        card = box(False, 12)
+        card.add_css_class("catch-up")
+        icon = Gtk.Image.new_from_icon_name("document-open-recent-symbolic")
+        icon.add_css_class("accent-text")
+        icon.set_valign(Gtk.Align.CENTER)
+        card.append(icon)
+        words = box(True, 1)
+        words.set_hexpand(True)
+        words.set_valign(Gtk.Align.CENTER)
+        words.append(label("WHILE YOU WERE AWAY · SINCE " + time.strftime("%a %H:%M", time.localtime(since)).upper(), "eyebrow"))
+        words.append(label(" · ".join(parts), "row-title", wrap=True))
+        card.append(words)
+        button = Gtk.Button(label="Open timeline", valign=Gtk.Align.CENTER)
+        button.connect("clicked", lambda *_: self.show_page(TIMELINE))
+        card.append(button)
+        close = Gtk.Button(icon_name="window-close-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Dismiss")
+        close.add_css_class("flat")
+        close.connect("clicked", lambda *_: self.dismiss_catch_up())
+        card.append(close)
+        return card
+
+    def pick_timeline(self, chosen=None, host=False):
+        if self.rebuilding_detail:
+            return
+        if chosen is not None:
+            self.timeline_filter = chosen
+        if host is not False:
+            self.timeline_host = host
+        # Not from inside the handler: rebuilding the page removes the control that is still emitting.
+        GLib.idle_add(lambda: self.render_detail() if self.selected == TIMELINE else None)
+
+    def render_timeline(self):
+        self.metric_widgets = None
+        self.overview_widgets = {}
+        self.chart = None
+        clear(self.content)
+        hosts = self.configuration["hosts"]
+        names = self.host_names()
+        entries = [entry for entry in self.journal.entries if entry["host"] in names]
+        now = time.time()
+        since = self.catching_up(now)
+        window = since or now - 86400
+        found = timeline.counts(entries, window)
+        self.page_title.set_title("Timeline")
+        self.page_title.set_subtitle("What happened across the fleet")
+        if since:
+            eyebrow = "WHILE YOU WERE AWAY · SINCE " + time.strftime("%a %H:%M", time.localtime(since)).upper()
+        else:
+            eyebrow = "THE LAST 24 HOURS"
+        parts = timeline.digest(entries, window, names)
+        title = "Nothing happened" if not parts else parts[0][:1].upper() + parts[0][1:]
+        oldest = min((entry["time"] for entry in entries), default=None)
+        lines = [" · ".join(parts[1:])] if len(parts) > 1 else []
+        lines.append("Kept for two weeks" + (" · goes back to " + time.strftime("%a %-d %b", time.localtime(oldest)) if oldest else ""))
+        icon = icon_tile("document-open-recent-symbolic", "accent", large=True)
+        hero, words = self.hero_card(icon, eyebrow, title, lines, "attention" if found["problem"] or found["crash"] else "quiet")
+        stats = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, homogeneous=True)
+        stats.set_margin_top(8)
+        for icon_name, value, caption, css in (
+                ("dialog-warning-symbolic", str(found["problem"]), "new problems", "warning" if found["problem"] else None),
+                ("process-stop-symbolic", str(found["crash"]), "crashes", "warning" if found["crash"] else None),
+                ("software-update-available-symbolic", str(found["install"]), "updates installed", "accent-text" if found["install"] else None),
+                ("system-reboot-symbolic", str(found["restart"]), "restarts", None)):
+            stats.append(self.stat(icon_name, value, caption, css))
+        words.append(stats)
+        self.content.append(hero)
+
+        bar = box(False, 10)
+        toggles = box(False, 0)
+        toggles.add_css_class("linked")
+        first = None
+        for key, name, _kinds in timeline.FILTERS:
+            toggle = Gtk.ToggleButton(label=name, active=key == self.timeline_filter)
+            if first is None:
+                first = toggle
+            else:
+                toggle.set_group(first)
+            toggle.connect("toggled", lambda button, picked=key: self.pick_timeline(chosen=picked) if button.get_active() else None)
+            toggles.append(toggle)
+        bar.append(toggles)
+        spacer = Gtk.Box(hexpand=True)
+        bar.append(spacer)
+        if self.timeline_host not in names:
+            self.timeline_host = None
+        picker = Gtk.DropDown.new_from_strings(["All computers"] + [host["name"] for host in hosts])
+        picker.set_selected(0 if self.timeline_host is None else 1 + [host["id"] for host in hosts].index(self.timeline_host))
+        picker.connect("notify::selected", lambda dropdown, _: self.pick_timeline(
+            host=None if dropdown.get_selected() == 0 else hosts[dropdown.get_selected() - 1]["id"]))
+        bar.append(picker)
+        self.content.append(bar)
+
+        rows = timeline.fold(timeline.matching(entries, self.timeline_filter, self.timeline_host), names)
+        if not rows:
+            status = Adw.StatusPage(icon_name="document-open-recent-symbolic", title="Nothing here yet",
+                                    description="Problems, crashes, installs and restarts appear here as the checks find them.")
+            status.set_vexpand(True)
+            self.content.append(status)
+            return
+        marked = since is None
+        for day, items in timeline.days(rows[:400], now):
+            group = self.section(day, None)
+            for row in items:
+                if not marked and row["time"] < since:
+                    marked = True
+                    mark = Adw.ActionRow(title="")
+                    mark.add_prefix(label("YOU WERE HERE UNTIL " + time.strftime("%a %H:%M", time.localtime(since)).upper(), "timeline-mark"))
+                    group.add(mark)
+                group.add(self.timeline_row(row))
+        if len(rows) > 400:
+            self.content.append(label("Showing the newest 400 of %d" % len(rows), "muted"))
+
+    def timeline_row(self, row):
+        title = row["title"] + (" ×%d" % row["times"] if row["times"] > 1 else "")
+        if self.timeline_host is None:
+            title = row["where"] + " · " + title if len(row["hosts"]) == 1 else title
+        detail = row["detail"]
+        if len(row["hosts"]) > 1:
+            detail = row["where"] + (" · " + detail if detail else "")
+        entry = Adw.ActionRow(title=GLib.markup_escape_text(title), subtitle=GLib.markup_escape_text(detail))
+        entry.set_title_lines(2)
+        entry.set_subtitle_lines(3)
+        dot = Gtk.Box(valign=Gtk.Align.CENTER)
+        dot.add_css_class("timeline-dot")
+        dot.add_css_class(timeline.TONES.get(row["kind"]) or "quiet")
+        entry.add_prefix(dot)
+        stamp = time.strftime("%H:%M", time.localtime(row["time"]))
+        if row["times"] > 1 and time.strftime("%H:%M", time.localtime(row["first"])) != stamp:
+            stamp = time.strftime("%H:%M", time.localtime(row["first"])) + "–" + stamp
+        when = label(stamp, "muted small numeric")
+        when.set_valign(Gtk.Align.CENTER)
+        entry.add_suffix(when)
+        if len(row["hosts"]) == 1:
+            entry.set_activatable(True)
+            entry.add_suffix(Gtk.Image.new_from_icon_name("go-next-symbolic"))
+            entry.connect("activated", lambda _, target=row["hosts"][0]: self.show_page(target))
+        return entry
+
     def render_overview(self):
         self.metric_widgets = None
         self.overview_widgets = {}
@@ -1875,6 +2072,9 @@ class Fleetlight(Adw.Application):
             stats.append(self.stat(icon_name, value, caption, css))
         words.append(stats)
         self.content.append(hero)
+        catch_up = self.catch_up_card()
+        if catch_up is not None:
+            self.content.append(catch_up)
         if trouble_by_id:
             group = self.section("Needs attention", "Select an item to open it")
             for ident, (name, trouble) in trouble_by_id.items():
@@ -2640,9 +2840,41 @@ class Fleetlight(Adw.Application):
         if self.demo:
             return
         try:
-            config.atomic_json(self.ui_state_path, {"what_changed_expanded": expanded})
+            self.save_ui_state()
         except OSError:
             pass
+
+    def save_ui_state(self):
+        config.atomic_json(self.ui_state_path, {"what_changed_expanded": self.what_changed_expanded,
+                                                "last_here": self.last_here})
+
+    def note_presence(self, snapshot, now=None):
+        """Follow whether someone is at this computer. Coming back after a while starts a summary of what
+        happened meanwhile: the window sits on a screen of its own for some, so focus says nothing."""
+        now = time.time() if now is None else now
+        presence = snapshot.get("presence") if isinstance(snapshot.get("presence"), dict) else {}
+        if snapshot.get("status") != "online" or presence.get("locked") or presence.get("displays_off"):
+            return
+        if self.last_here and now - self.last_here >= AWAY_SECONDS:
+            self.catch_up_from, self.catch_up_at = self.last_here, now
+        self.last_here = now
+        if not self.demo and now - self.last_here_saved >= 300:
+            self.last_here_saved = now
+            try:
+                self.save_ui_state()
+            except OSError:
+                pass
+
+    def catching_up(self, now=None):
+        """The moment the current summary starts from, or None when there is none to show."""
+        now = time.time() if now is None else now
+        if self.catch_up_from and now - self.catch_up_at < CATCH_UP_SECONDS and now - self.catch_up_from < timeline.KEEP:
+            return self.catch_up_from
+        return None
+
+    def dismiss_catch_up(self):
+        self.catch_up_from = None
+        self.render_detail()
 
     def install_records(self, host):
         active = self.job_for_host(host["id"])
@@ -3148,7 +3380,7 @@ class Fleetlight(Adw.Application):
             self.timer = GLib.timeout_add_seconds(candidate.get("refresh_seconds", 60), self.auto_check)
             self.sync_feed_server()
             dialog.close()
-            if self.selected not in {h["id"] for h in candidate["hosts"]} | {s["id"] for s in sites.configured(candidate)} | {OVERVIEW, SOFTWARE}:
+            if self.selected not in {h["id"] for h in candidate["hosts"]} | {s["id"] for s in sites.configured(candidate)} | {OVERVIEW, SOFTWARE, TIMELINE}:
                 self.selected = OVERVIEW
             self.populate_hosts()
             self.render_agents()
@@ -3440,19 +3672,14 @@ class Fleetlight(Adw.Application):
         if isinstance(crashes, dict):
             items = [item for item in crashes.get("items") or [] if isinstance(item, dict)]
             count = crashes.get("count", len(items))
-            names = {}
-            for item in items:
-                names.setdefault(str(item.get("name")), []).append(item.get("at") or 0)
-            lines = [name + (f" ×{len(times)}" if len(times) > 1 else "") + " · last " +
-                     time.strftime("%a %H:%M", time.localtime(max(times))) for name, times in list(names.items())[:5]]
-            row = Adw.ActionRow(title="Crashed programs", subtitle=GLib.markup_escape_text(
-                "\n".join(lines) if lines else "None; no core dumps or crash reports since boot"))
-            row.set_subtitle_lines(6)
             seen_until = data.get("crashes_seen_until") or 0
             recent = any(time.time() - (item.get("at") or 0) <= 86400 and (item.get("at") or 0) > seen_until for item in items)
-            if seen_until and items and not recent:
-                row.set_subtitle(row.get_subtitle() + GLib.markup_escape_text(
-                    "\nDismissed " + time.strftime("%a %H:%M", time.localtime(seen_until)) + "; a new crash alerts again"))
+            note = "None; no core dumps or crash reports since boot"
+            if items:
+                note = "What each was running is below."
+                if seen_until and not recent:
+                    note = "Dismissed " + time.strftime("%a %H:%M", time.localtime(seen_until)) + "; a new crash alerts again"
+            row = Adw.ActionRow(title="Crashed programs", subtitle=GLib.markup_escape_text(note))
             row.add_prefix(status_dot("warning" if recent else "good" if not items else None))
             if recent:
                 dismiss = Gtk.Button(label="Dismiss", valign=Gtk.Align.CENTER)
@@ -3464,6 +3691,21 @@ class Fleetlight(Adw.Application):
             amount.set_valign(Gtk.Align.CENTER)
             row.add_suffix(amount)
             group.add(row)
+            for found in timeline.crash_groups(items):
+                fresh = time.time() - found["last"] <= 86400 and found["last"] > seen_until
+                cause = timeline.crash_cause(found)
+                row = Adw.ActionRow(
+                    title=GLib.markup_escape_text(found["name"] + (" ×%d" % found["count"] if found["count"] > 1 else "")),
+                    subtitle=GLib.markup_escape_text("Last " + time.strftime("%a %H:%M", time.localtime(found["last"]))
+                                                     + ("\n" + cause if cause else "")))
+                row.set_subtitle_lines(4)
+                row.add_prefix(status_dot("warning" if fresh else None))
+                copy = Gtk.Button(icon_name="edit-copy-symbolic", valign=Gtk.Align.CENTER)
+                copy.add_css_class("flat")
+                copy.set_tooltip_text("Copy this crash as text, to paste where it can be looked into")
+                copy.connect("clicked", lambda *_, group_=found: self.copy_crash(host, data, group_))
+                row.add_suffix(copy)
+                group.add(row)
             kills = crashes.get("oom_kills")
             if isinstance(kills, int):
                 events = data.get("oom_events") or []
@@ -3485,6 +3727,10 @@ class Fleetlight(Adw.Application):
             amount.set_valign(Gtk.Align.CENTER)
             row.add_suffix(amount)
             group.add(row)
+
+    def copy_crash(self, host, data, group):
+        self.window.get_clipboard().set(timeline.crash_report(host["name"], system_label(data, ""), group))
+        self.toast("Crash details copied")
 
     def process_card(self, processes):
         """Busiest and largest programs side by side."""

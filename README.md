@@ -20,9 +20,20 @@ All screenshots use fictional demo data. The parallel update view shows three si
 
 ![The Software page: each program's installed version on each computer, with updates on the way, waiting on a publisher, or not happening](docs/screenshot-software.png)
 
+**What happened, by day**
+
+![The Timeline page: problems, crashes with what the program was running, installs and restarts across the fleet, with a marker at the moment you left the computer](docs/screenshot-timeline.png)
+
 **Three simultaneous updates**
 
 ![Three computers updating concurrently, with their phases and the Stop queued updates control](docs/screenshot-parallel-updates.png)
+
+## Version 0.14.0
+
+- **Timeline.** A new page (Ctrl+T) lists what happened across the fleet, by day, for the last two weeks: problems that began and cleared, crashes, installs, restarts, and computers that went away and came back. The same thing repeating on one day is one row with a count, and a release installed on several computers is one row naming them. Filter by kind or by computer; select a row to open that computer.
+- **While you were away.** When you come back to this computer after a quarter of an hour or more (it was locked, its displays were off, or it was asleep), the overview says in one line what happened meanwhile (new problems, crashes, updates installed, restarts), and the Timeline marks the moment you left. The line stays for two hours or until dismissed.
+- **Crashes say what crashed.** Each crashed program on a computer's page now shows how it stopped, what it was running and where it was started from (a login session, or the service it ran in), read from the journal's own record of the crash. One program doing two different things is listed as two. A copy button puts the crash in the clipboard as text.
+- The phone feed carries the crash causes, the Timeline's crashes, installs and restarts as events, and whether each computer is usually online (it answered at least nine checks in ten over the past week), which Fleetlight for Android 1.18 uses to decide whether a computer going away is worth an alert.
 
 ## Version 0.13.2
 
