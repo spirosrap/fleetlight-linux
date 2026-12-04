@@ -170,6 +170,7 @@ class MobileFeedTests(unittest.TestCase):
                   "cursor": {"id": "cursor", "name": "Cursor", "state": "ok", "remaining_percent": 94, "windows": []}}
         sites = {"shop": {"id": "shop", "name": "Shop", "url": "https://shop.example.org/status.json", "state": "stale",
                           "generated_at": NOW - 9 * 3600, "product_count": 412, "checked_at": NOW - 20,
+                          "collection_method": "firefox_fallback",
                           "issues": ["Shop last updated 9 hours ago (alert after 4 hours)"],
                           "detail": "Shop last updated 9 hours ago (alert after 4 hours)"}}
         installs = [{"kind": "claude", "title": "Claude CLI 2.1.330", "hosts": fleet_["hosts"], "at": NOW - 86400, "packages": 0}]
@@ -255,7 +256,7 @@ class MobileFeedTests(unittest.TestCase):
                                           "detail": "Shop last updated 9 hours ago (alert after 4 hours)",
                                           "issues": ["Shop last updated 9 hours ago (alert after 4 hours)"],
                                           "checkedAt": mobile_feed.iso(NOW - 20), "generatedAt": mobile_feed.iso(NOW - 9 * 3600),
-                                          "productCount": 412}])
+                                          "productCount": 412, "collectionMethod": "firefox_fallback"}])
         found = feed["software"]
         self.assertEqual((found["headline"], found["tone"], found["counts"]["stuck"]), ("2 updates are not happening", "attention", 2))
         self.assertEqual([(item["name"], item["latest"], item["hosts"]) for item in found["stuck"]],

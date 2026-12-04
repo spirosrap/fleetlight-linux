@@ -11,6 +11,7 @@ import time
 
 from . import software
 from . import timeline
+from .sites import method_of
 from .monitor import (PRESSURE_LIMITS, clock, crash_issues, duration, issues, presence_summary, regression_cause,
                       service_issues, service_label)
 
@@ -488,7 +489,7 @@ def websites(sites, status):
                  "state": str(found.get("state") or "unknown"), "detail": redact(found.get("detail") or "Not checked yet"),
                  "issues": [redact(line) for line in found.get("issues") or [] if isinstance(line, str)],
                  "checkedAt": iso(found.get("checked_at")), "generatedAt": iso(found.get("generated_at")),
-                 "productCount": whole(found.get("product_count"))}
+                 "productCount": whole(found.get("product_count")), "collectionMethod": method_of(found)}
         result.append({key: value for key, value in entry.items() if value is not None})
     return result
 
