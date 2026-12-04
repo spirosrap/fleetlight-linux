@@ -1,6 +1,7 @@
 """HTTPS freshness checks for configured websites. Never follows non-HTTPS redirects."""
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
+from http.client import HTTPException
 import json
 import time
 from urllib.error import HTTPError, URLError
@@ -15,6 +16,7 @@ TIMESTAMP_KEYS = ("generated_at", "current.generated_at", "updated_at", "timesta
                   "stats.timestamp")
 FAILED_STATUS = {"failed", "error", "down", "stale", "unhealthy"}
 OK_STATUS = {"ok", "success", "healthy", "current"}
+COLLECTION_METHODS = {"direct_api": "Direct API", "firefox_fallback": "Firefox fallback"}
 
 
 class HttpsRedirectHandler(HTTPRedirectHandler):
@@ -103,6 +105,7 @@ def evaluate(site, data, now=None, status_code=200):
     return {
         "id": site.get("id"), "name": name, "url": site.get("url"), "state": "stale" if issues else "ok",
         "status": reported if isinstance(reported, str) else None, "generated_at": generated,
+        "collection_method": method_of(data) if isinstance(reported, str) and reported.casefold() in OK_STATUS else None,
         "product_count": data.get("product_count") if isinstance(data, dict) else None,
         "status_code": status_code, "checked_at": now, "issues": issues,
         "detail": issues[0] if issues else name + " updated " + duration(now - (generated or now)) + " ago",
@@ -111,6 +114,11 @@ def evaluate(site, data, now=None, status_code=200):
 
 def time_now(now=None):
     return time.time() if now is None else now
+
+
+def method_of(data):
+    method = data.get("collection_method")
+    return method if isinstance(method, str) and method in COLLECTION_METHODS else None
 
 
 def fetch(url):
@@ -135,11 +143,22 @@ def check_one(site, now=None):
     name = site.get("name") or "Website"
     try:
         code, data = fetch(site["url"])
-        return evaluate(site, data, now=now, status_code=code)
+        result = evaluate(site, data, now=now, status_code=code)
     except HTTPError as error:
         return unreachable(site, name, "returned HTTP " + str(error.code), now, error.code)
     except (OSError, URLError, TimeoutError, ValueError, TypeError, json.JSONDecodeError, UnicodeDecodeError):
         return unreachable(site, name, "could not be checked", now)
+    metadata_url = site.get("catalogue_metadata_url")
+    if metadata_url and result["generated_at"] is not None and not result["collection_method"]:
+        # A failed attempt can still refer to the previously published full catalogue.
+        try:
+            _, metadata = fetch(metadata_url)
+            if (not metadata.get("partial_refresh") and
+                    parse_timestamp(metadata.get("generated_at")) == result["generated_at"]):
+                result["collection_method"] = method_of(metadata)
+        except (HTTPException, OSError, ValueError, TypeError):
+            pass  # Keep the primary freshness result if the optional metadata is unavailable.
+    return result
 
 
 def unreachable(site, name, reason, now, status_code=None):

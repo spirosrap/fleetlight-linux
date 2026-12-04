@@ -34,8 +34,40 @@ class SiteConfigTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             config.validate(value)
 
+    def test_catalogue_metadata_url_must_also_use_https(self):
+        value = config.default_config()
+        value["sites"] = [site(catalogue_metadata_url="http://example.com/metadata.json")]
+        with self.assertRaises(ValueError):
+            config.validate(value)
+
 
 class SiteFreshnessTests(unittest.TestCase):
+    def test_full_receipt_reports_its_method_in_one_request(self):
+        watched = site(catalogue_metadata_url="https://example.com/metadata.json")
+        for method in sites.COLLECTION_METHODS:
+            payload = {"status": "ok", "generated_at": 1000, "collection_method": method}
+            with self.subTest(method=method), patch("fleetlight.sites.fetch", return_value=(200, payload)) as fetch:
+                result = sites.check_one(watched, now=1100)
+                self.assertEqual(result["collection_method"], method)
+                self.assertEqual(result["state"], "ok")
+                fetch.assert_called_once_with(watched["url"])
+
+    def test_failure_keeps_alert_and_uses_only_matching_full_catalogue_metadata(self):
+        watched = site(catalogue_metadata_url="https://example.com/metadata.json")
+        failed = {"status": "failed", "generated_at": 1000, "collection_method": "direct_api"}
+        metadata = {"generated_at": 1000, "collection_method": "firefox_fallback"}
+        for response, expected in (
+            ((200, metadata), "firefox_fallback"),
+            ((200, dict(metadata, generated_at=1100)), None),
+            ((200, dict(metadata, partial_refresh={"updated_offers": 2})), None),
+            ((200, dict(metadata, collection_method="other")), None),
+            (TimeoutError(), None),
+        ):
+            with self.subTest(response=response), patch("fleetlight.sites.fetch", side_effect=[(200, failed), response]):
+                result = sites.check_one(watched, now=1100)
+                self.assertEqual(result["collection_method"], expected)
+                self.assertEqual(result["issues"], ["Example catalogue refresh failed"])
+
     def test_recent_ok_status_is_current(self):
         now = 1_000_000
         result = sites.evaluate(site(), {

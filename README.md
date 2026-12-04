@@ -317,6 +317,8 @@ Services are expected to run unless you turn off **Warn when stopped**. Optional
 
 Optional `sites` entries are checked from this computer over HTTPS. Point each one at a small JSON document with an update time such as `generated_at`. Fleetlight alerts when that time is older than `max_age_hours` (4 hours if omitted) or when the document reports a failed refresh. These checks do not use SSH.
 
+For a catalogue, a successful receipt can include `collection_method` with the value `direct_api` or `firefox_fallback`. Fleetlight shows the method in the website entry. An optional `catalogue_metadata_url` can supply the method if a later receipt omits it. The metadata must describe a full catalogue with the same `generated_at` timestamp.
+
 System updates can overwrite local application repairs. Confirmed terminal updates leave package selection, authentication and final confirmation to you. Unattended Linux package updates only run from **Update all Linux packages** or from Settings automatic updates, using existing passwordless sudo.
 
 `appearance` selects `"auto"`, `"dark"` or `"light"`; automatic prefers dark unless the desktop asks for light.

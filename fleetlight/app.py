@@ -1341,7 +1341,11 @@ class Fleetlight(Adw.Application):
             if filtering and not trouble:
                 continue
             state = status.get("state")
-            site_entries.append({"id": site["id"], "title": site["name"], "detail": status.get("detail") or "Website catalogue",
+            detail = status.get("detail") or "Website catalogue"
+            method = sites.COLLECTION_METHODS.get(status.get("collection_method"))
+            if method and state == "ok" and status.get("generated_at"):
+                detail = method + " · " + ago(status["generated_at"])
+            site_entries.append({"id": site["id"], "title": site["name"], "detail": detail,
                                  "detail_css": "warning" if trouble else "muted",
                                  "tone": "good" if state == "ok" else "warning" if state else None})
         entries = []
@@ -1543,6 +1547,9 @@ class Fleetlight(Adw.Application):
         updated = time.strftime("%a %d %b %H:%M", time.localtime(generated)) if generated else "Unknown"
         self.detail_row(card, "Last catalogue update", updated, "view-refresh-symbolic",
                         "warning" if trouble else "good" if state == "ok" else "muted")
+        method = sites.COLLECTION_METHODS.get(status.get("collection_method"))
+        if method or (site.get("catalogue_metadata_url") and status):
+            self.detail_row(card, "Last full refresh method", method or "Unknown", "dialog-information-symbolic")
         self.detail_row(card, "Age limit", str(site.get("max_age_hours", 4)) + " hours", "alarm-symbolic")
         if status.get("product_count") is not None:
             self.detail_row(card, "Products", str(status["product_count"]), "view-list-symbolic")

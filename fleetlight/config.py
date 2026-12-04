@@ -127,14 +127,17 @@ def validate(config):
             ids.add(ident)
             if not isinstance(site.get("name"), str) or not 1 <= len(site["name"]) <= 80:
                 raise ValueError("Website names must contain 1–80 characters")
-            url = site.get("url", "")
-            if not isinstance(url, str) or len(url) > 300:
-                raise ValueError("Website URLs must be HTTPS addresses without credentials")
-            parsed = urlparse(url)
-            if (parsed.scheme != "https" or parsed.username or parsed.password or not parsed.hostname
-                    or "." not in parsed.hostname or parsed.hostname.endswith(".")
-                    or not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", parsed.hostname)):
-                raise ValueError("Website URLs must be HTTPS addresses without credentials")
+            urls = [site.get("url", "")]
+            if "catalogue_metadata_url" in site:
+                urls.append(site["catalogue_metadata_url"])
+            for url in urls:
+                if not isinstance(url, str) or len(url) > 300:
+                    raise ValueError("Website URLs must be HTTPS addresses without credentials")
+                parsed = urlparse(url)
+                if (parsed.scheme != "https" or parsed.username or parsed.password or not parsed.hostname
+                        or "." not in parsed.hostname or parsed.hostname.endswith(".")
+                        or not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", parsed.hostname)):
+                    raise ValueError("Website URLs must be HTTPS addresses without credentials")
             age = site.get("max_age_hours", 4)
             if type(age) is not int or not 1 <= age <= 168:
                 raise ValueError("Website max_age_hours must be between 1 and 168")
