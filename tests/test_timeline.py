@@ -275,7 +275,7 @@ class FeedTests(unittest.TestCase):
 
     def test_a_crashed_program_carries_its_cause(self):
         found = mobile_feed.stability({"crashes": {"since": NOW - 86400, "items": [
-            {"name": "shell", "at": NOW - 60, "signal": 6, "command": "shell -p /home/alex/cover.qml", "unit": "session-9.scope"},
+            {"name": "shell", "at": NOW - 60, "signal": 6, "command": "shell -p /home/example/cover.qml", "unit": "session-9.scope"},
             {"name": "tool", "at": NOW - 90}]}}, NOW)
         self.assertEqual(found["crashes"], [
             {"name": "shell", "count": 1, "lastAt": mobile_feed.iso(NOW - 60), "command": "shell -p /home/[user]/cover.qml",
