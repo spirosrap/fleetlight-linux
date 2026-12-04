@@ -119,7 +119,15 @@ VERIFY:failed
         session_display=$(ls -t "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"/wayland-[0-9]* 2>/dev/null | grep -v '\.lock$' | head -n 1)
         session_display=${session_display##*/}
       fi
-      env OMARCHY_UPDATE_LOGGED=1 OMARCHY_PATH="${OMARCHY_PATH:-/usr/share/omarchy}" ${session_display:+WAYLAND_DISPLAY="$session_display"} omarchy-update -y >"$pacman_update_log" 2>&1
+      update_path=$PATH
+      if [ -z "$session_display" ]; then
+        # Nobody is logged in to a desktop, so there is no shell to restart: the cover would abort all the
+        # same. For this run only, the restart is a command that says so.
+        printf '#!/bin/sh\necho "No desktop session is open, so the shell was not restarted."\n' >"$pacman_work/omarchy-restart-shell"
+        chmod 700 "$pacman_work/omarchy-restart-shell"
+        update_path="$pacman_work:$PATH"
+      fi
+      env PATH="$update_path" OMARCHY_UPDATE_LOGGED=1 OMARCHY_PATH="${OMARCHY_PATH:-/usr/share/omarchy}" ${session_display:+WAYLAND_DISPLAY="$session_display"} omarchy-update -y >"$pacman_update_log" 2>&1
     else
       sudo -n env OMARCHY_ALLOW_DIRECT_PACMAN=1 pacman -Syu --noconfirm >"$pacman_update_log" 2>&1
     fi

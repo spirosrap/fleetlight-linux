@@ -24,6 +24,10 @@ All screenshots use fictional demo data. The parallel update view shows three si
 
 ![Three computers updating concurrently, with their phases and the Stop queued updates control](docs/screenshot-parallel-updates.png)
 
+## Version 0.13.2
+
+- An Omarchy computer left at its login screen no longer collects two quickshell crash reports with every update. Version 0.11.2 hands Omarchy's update the desktop session's display; with nobody logged in there is none to hand over, and the update's shell restart aborted and then waited a minute for a shell that could not start. Fleetlight now skips that restart for the run when no desktop session is open.
+
 ## Version 0.13.1
 
 - On Linux a program's memory is now what its processes hold alone, with the part they share counted once. A browser runs dozens of processes that all map the same program file, and adding up their sizes counted that file once per process: the Top memory list and the "memory grew" warning could show about twice what the browser really held.

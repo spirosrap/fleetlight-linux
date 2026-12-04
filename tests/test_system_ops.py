@@ -164,6 +164,26 @@ class SystemTests(unittest.TestCase):
             with patch.dict(system_ops.os.environ, {'PATH': '/usr/bin', 'XDG_RUNTIME_DIR': runtime}, clear=True):
                 self.assertNotIn('WAYLAND_DISPLAY', system_ops.omarchy_env())
 
+    def test_an_update_with_no_desktop_session_skips_the_shell_restart(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as runtime, tempfile.TemporaryDirectory() as directory:
+            with patch.dict(system_ops.os.environ, {'PATH': '/usr/bin', 'XDG_RUNTIME_DIR': runtime}, clear=True):
+                env = system_ops.omarchy_env(directory=directory)
+            self.assertTrue(env['PATH'].startswith(directory + ':/usr/share/omarchy/bin:'))
+            done = subprocess.run(['omarchy-restart-shell'], env=env, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0)
+            self.assertIn('No desktop session', done.stdout)
+
+    def test_an_update_with_a_desktop_session_keeps_the_shell_restart(self):
+        import socket
+        with tempfile.TemporaryDirectory() as runtime, tempfile.TemporaryDirectory() as directory:
+            with socket.socket(socket.AF_UNIX) as listener:
+                listener.bind(os.path.join(runtime, 'wayland-1'))
+            with patch.dict(system_ops.os.environ, {'PATH': '/usr/bin', 'XDG_RUNTIME_DIR': runtime}, clear=True):
+                env = system_ops.omarchy_env(directory=directory)
+            self.assertFalse(os.path.exists(os.path.join(directory, 'omarchy-restart-shell')))
+            self.assertTrue(env['PATH'].startswith('/usr/share/omarchy/bin:'))
+
     def test_omarchy_check_includes_aur_packages(self):
         def which(name):
             return '/usr/bin/' + name if name in ('omarchy-update', 'pacman', 'checkupdates', 'yay') else None

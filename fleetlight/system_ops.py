@@ -525,9 +525,7 @@ def install_distribution(manager, held=(), blocked=None):
     On Omarchy the AUR packages in `held` are left out, and `blocked` collects the ones that failed to build."""
     if manager == 'omarchy':
         options = {} if blocked is None else {'blocked': blocked}
-        if not held:
-            return install_with_one_redownload(['omarchy-update', '-y'], dict(options, env=omarchy_env()))
-        with tempfile.TemporaryDirectory(prefix='yay-', dir=state_directory()) as directory:
+        with tempfile.TemporaryDirectory(prefix='update-', dir=state_directory()) as directory:
             return install_with_one_redownload(['omarchy-update', '-y'], dict(options, env=omarchy_env(held, directory)))
     else:
         argv, options = {'pacman': ['sudo', '-n', 'env', 'OMARCHY_ALLOW_DIRECT_PACMAN=1', 'pacman', '-Syu', '--noconfirm'],
@@ -573,6 +571,14 @@ def omarchy_env(held=(), directory=None):
         if display:
             env['WAYLAND_DISPLAY'] = display
     env['PATH'] = env['OMARCHY_PATH'] + '/bin:' + env.get('PATH', '/usr/bin:/bin')
+    if not env.get('WAYLAND_DISPLAY') and directory:
+        # Nobody is logged in to a desktop (a computer left at its login screen), so there is no shell to
+        # restart: the cover would abort all the same and the restart then waits a minute for a shell that
+        # cannot start. For this run only, the restart is a command that says so.
+        skip = Path(directory) / 'omarchy-restart-shell'
+        skip.write_text('#!/bin/sh\necho "No desktop session is open, so the shell was not restarted."\n')
+        skip.chmod(0o700)
+        env['PATH'] = directory + ':' + env['PATH']
     yay = shutil.which('yay', path=env['PATH']) if held and directory else None
     if yay:
         # omarchy-update cannot be told to skip an AUR package, and one that cannot be built fails the whole
