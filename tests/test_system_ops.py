@@ -118,9 +118,11 @@ class SystemTests(unittest.TestCase):
     def test_omarchy_update_uses_full_omarchy_path(self):
         checked = {'state': 'available', 'packages': ['omarchy', 'yay-pkg'], 'manager': 'omarchy'}
         verified = {'state': 'current', 'packages': [], 'manager': 'omarchy', 'restart': {'required': False}}
+        # A desktop session is open here; without one the shell restart is replaced (tested further down).
         with patch.object(system_ops, 'check', side_effect=[checked, verified]), \
                 patch.object(system_ops, 'run', return_value=result()), \
                 patch.dict(system_ops.os.environ, {'PATH': '/usr/bin'}, clear=True), \
+                patch.object(system_ops, 'session_display', return_value='wayland-1'), \
                 patch.object(system_ops, 'call_watching', return_value=(0, False)) as install:
             self.assertEqual(system_ops.update(), 0)
         install.assert_called_once()
