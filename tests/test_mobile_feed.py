@@ -214,6 +214,13 @@ class MobileFeedTests(unittest.TestCase):
         self.assertIn("all stalled 5.5% over 1 min", memory["detail"])
         self.assertEqual(mobile_feed.pressure({"pressure": {"memory_level": "critical"}}),
                          [{"name": "Memory pressure", "detail": "Critical", "level": "bad"}])
+        stalled = {"io": {"some": {"avg10": 77.4, "avg60": 70.0, "avg300": 64.4}, "full": {"avg60": 65.5}}}
+        self.assertEqual(mobile_feed.pressure({"pressure": stalled})[0]["level"], "bad")
+        stalled["io"].update(waiting=[{"unit": "srv-archive.mount", "some": 34.3, "low_priority": False}],
+                             background=["nightly-archive.service"])
+        row = mobile_feed.pressure({"pressure": stalled})[0]
+        self.assertEqual((row["level"], row["percent"]), ("ok", 65.5))
+        self.assertTrue(row["detail"].endswith("all stalled 65.5% over 1 min · only background work is waiting: nightly-archive"))
         found = desk["stability"]
         self.assertEqual((found["crashCount"], found["crashAlert"], found["oomKills"], found["oomLastAt"]),
                          (3, True, 1, mobile_feed.iso(NOW - 1800)))

@@ -239,8 +239,60 @@ def pressure_issues(pressure):
     for resource, (kind, window, limit, message) in PRESSURE_LIMITS.items():
         value = ((pressure.get(resource) or {}).get(kind) or {}).get(window)
         if isinstance(value, (int, float)) and value >= limit:
+            if resource == "io" and io_background(pressure) is not None:
+                continue
             result.append(message.format(value))
     return result
+
+
+IO_HELD_UP = 10
+
+
+def io_background(pressure):
+    """The background jobs that alone account for a disk stall, or None when the stall is everybody's.
+
+    One low-priority copy onto a slow disk stalls "all tasks" on an otherwise idle computer, because it is the
+    only task there is. That is the job taking its time, not a fault. It only counts as that when a
+    low-priority job is running and no login session or ordinary service waits on the disk for a tenth of the
+    minute. The helper process of a mounted disk waits on behalf of whoever uses the disk, so it is not held
+    against a running job. Without the probe's breakdown nothing is assumed.
+    """
+    io = pressure.get("io") if isinstance(pressure, dict) else None
+    waiting = io.get("waiting") if isinstance(io, dict) else None
+    if not isinstance(waiting, list):
+        return None
+    waiting = [item for item in waiting if isinstance(item, dict)]
+    running = [str(name) for name in io.get("background") or [] if name]
+    jobs = running + [str(item.get("unit")) for item in waiting
+                      if item.get("low_priority") and item.get("unit") and str(item.get("unit")) not in running]
+    if not jobs:
+        return None
+    for item in waiting:
+        some = item.get("some")
+        if item.get("low_priority") or not isinstance(some, (int, float)) or some < IO_HELD_UP:
+            continue
+        if str(item.get("unit") or "").endswith(".mount"):
+            continue
+        return None
+    return jobs
+
+
+def unit_label(name):
+    """A unit as a person would name it: "nightly-archive.service" → "nightly-archive"."""
+    name = str(name)
+    for suffix in (".service", ".scope", ".timer"):
+        if name.endswith(suffix):
+            return name[:-len(suffix)]
+    return name
+
+
+def io_background_note(pressure):
+    """One sentence for the Disk I/O row when only background jobs are waiting, else None."""
+    jobs = io_background(pressure)
+    if jobs is None:
+        return None
+    names = ", ".join(unit_label(name) for name in jobs[:2]) + (" and others" if len(jobs) > 2 else "")
+    return "Only background work is waiting: " + names
 
 
 class OomWatch:

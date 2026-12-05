@@ -16,8 +16,9 @@ from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
 from . import __version__
 from . import actions, config, mobile_feed
 from . import agents as agent_quota
-from .monitor import (History, MemoryWatch, OomWatch, PRESSURE_LIMITS, ServiceWatch, clock, duration, issues, linux_update_issues,
-                      has_crash_issues, presence_summary, probe_host, refresh, regression_cause, service_label)
+from .monitor import (History, MemoryWatch, OomWatch, PRESSURE_LIMITS, ServiceWatch, clock, duration, io_background_note, issues,
+                      linux_update_issues, has_crash_issues, presence_summary, probe_host, refresh, regression_cause,
+                      service_label)
 from .probe import CLI_TOOLS, collect_metrics
 from . import sites
 from . import software
@@ -3637,10 +3638,14 @@ class Fleetlight(Adw.Application):
             subtitle = "Some waiting: " + " · ".join(parts)
             if full and resource != "cpu":
                 subtitle += "\nAll stalled: " + percent_text(full.get("avg60", 0.0)) + " over 1 min"
+            # A scheduled copy waiting on its own slow disk is said, not flagged.
+            background = io_background_note(pressure) if resource == "io" and shown >= limit / 2 else None
+            if background:
+                subtitle += "\n" + background
             row = Adw.ActionRow(title=title, subtitle=subtitle)
-            row.set_subtitle_lines(2)
+            row.set_subtitle_lines(3 if background else 2)
             row.add_prefix(Gtk.Image.new_from_icon_name(icon_name))
-            css = "bad" if shown >= limit else "warning" if shown >= limit / 2 else None
+            css = None if background else "bad" if shown >= limit else "warning" if shown >= limit / 2 else None
             bar = Gtk.ProgressBar(fraction=max(0, min(1, minute / 100)), valign=Gtk.Align.CENTER)
             bar.set_size_request(150, -1)
             if css:

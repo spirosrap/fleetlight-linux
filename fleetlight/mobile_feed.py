@@ -12,8 +12,8 @@ import time
 from . import software
 from . import timeline
 from .sites import method_of
-from .monitor import (PRESSURE_LIMITS, clock, crash_issues, duration, issues, presence_summary, regression_cause,
-                      service_issues, service_label)
+from .monitor import (PRESSURE_LIMITS, clock, crash_issues, duration, io_background_note, issues, presence_summary,
+                      regression_cause, service_issues, service_label)
 
 PORT = 8787
 PATHS = ("/mobile-feed.json", "/fleetlight/mobile-feed.json")
@@ -181,8 +181,11 @@ def pressure(data):
                                                (("10 s", "avg10"), ("1 min", "avg60"), ("5 min", "avg300")))
         if full and resource != "cpu":
             detail += " · all stalled " + f"{number(full.get('avg60')) or 0.0:.1f}% over 1 min"
+        background = io_background_note(report) if resource == "io" and shown >= limit / 2 else None
+        if background:
+            detail += " · " + redact(background[0].lower() + background[1:])
         rows.append({"name": title, "percent": round(minute, 1), "detail": detail,
-                     "level": "bad" if shown >= limit else "warning" if shown >= limit / 2 else "ok"})
+                     "level": "ok" if background else "bad" if shown >= limit else "warning" if shown >= limit / 2 else "ok"})
     return rows or None
 
 

@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fleetlight import probe
-from fleetlight.monitor import OomWatch, crash_issues, issues, presence_summary, pressure_issues
+from fleetlight.monitor import OomWatch, crash_issues, io_background, io_background_note, issues, presence_summary, pressure_issues
 
 
 class PresenceSummaryTests(unittest.TestCase):
@@ -92,6 +92,85 @@ class PressureTests(unittest.TestCase):
         self.assertEqual(found["cpu"]["some"], {"avg10": 1.5, "avg60": 2.25, "avg300": 0.1})
         self.assertEqual(found["memory"]["full"]["avg60"], 0.3)
         self.assertNotIn("io", found)
+
+    def stalled(self, **breakdown):
+        return {"io": {"some": {"avg60": 70.0}, "full": {"avg60": 65.5}, **breakdown}}
+
+    def test_a_background_copy_on_a_slow_disk_is_not_an_alert(self):
+        alert = ["Disk I/O stalled tasks 66% of the last minute"]
+        # Without the breakdown, and when nothing says a job is running, the stall is reported as before.
+        self.assertEqual(pressure_issues(self.stalled()), alert)
+        self.assertEqual(pressure_issues(self.stalled(waiting=[], background=[])), alert)
+        mount = {"unit": "srv-archive.mount", "some": 34.3, "low_priority": False}
+        self.assertEqual(pressure_issues(self.stalled(waiting=[mount], background=[])), alert)
+        # A low-priority job is running and only the disk's own helper waits with it.
+        copying = self.stalled(waiting=[mount], background=["nightly-archive.service"])
+        self.assertEqual(pressure_issues(copying), [])
+        self.assertEqual(io_background(copying), ["nightly-archive.service"])
+        self.assertEqual(io_background_note(copying), "Only background work is waiting: nightly-archive")
+        # The job itself waiting counts as a job even if it used no processor while the probe looked.
+        waiting_job = self.stalled(waiting=[{"unit": "backup.service", "some": 60.0, "low_priority": True}], background=[])
+        self.assertEqual(pressure_issues(waiting_job), [])
+        # A session or an ordinary service held up beside the job is everybody's problem again.
+        for unit in ("user-1000.slice", "smbd.service"):
+            shared = self.stalled(waiting=[mount, {"unit": unit, "some": 22.0, "low_priority": False}],
+                                  background=["nightly-archive.service"])
+            self.assertEqual(pressure_issues(shared), alert)
+            self.assertIsNone(io_background_note(shared))
+        # Waiting a little is not being held up.
+        slight = self.stalled(waiting=[mount, {"unit": "smbd.service", "some": 2.0, "low_priority": False}],
+                              background=["a.service", "b.service", "c.service"])
+        self.assertEqual(pressure_issues(slight), [])
+        self.assertEqual(io_background_note(slight), "Only background work is waiting: a, b and others")
+        # Memory and processor alerts are untouched.
+        self.assertEqual(pressure_issues({**copying, "memory": {"full": {"avg60": 12.4}}}),
+                         ["Memory is thrashing: tasks stalled 12% of the last minute"])
+
+    def test_probe_says_who_waits_on_the_disk(self):
+        def psi(some):
+            return "some avg10=0.00 avg60=%.2f avg300=0.00 total=1\nfull avg10=0.00 avg60=%.2f avg300=0.00 total=1\n" % (some, some)
+
+        with tempfile.TemporaryDirectory() as root:
+            groups = {"system.slice/archive.service": (0.0, ["11", "12"]), "system.slice/srv-disk.mount": (34.31, ["20"]),
+                      "system.slice/smbd.service": (0.01, ["30"]), "system.slice/idle-niced.service": (0.0, ["40"]),
+                      "user.slice/user-1000.slice": (2.5, ["50"]), "init.scope": (0.0, ["1"])}
+            for name, (some, pids) in groups.items():
+                directory = Path(root, name)
+                directory.mkdir(parents=True)
+                (directory / "io.pressure").write_text(psi(some))
+                (directory / "cgroup.procs").write_text("\n".join(pids) + "\n")
+            nice = {"11": 19, "12": 19, "20": 0, "30": 0, "40": 19, "50": 0, "1": 0}
+            real = probe.text
+
+            def text(path):
+                if path.startswith("/proc/"):
+                    pid = path.split("/")[2]
+                    return "%s (a b) c) S 1 %s" % (pid, " ".join(["0"] * 14 + [str(nice[pid])] + ["0"] * 20)) if pid in nice else ""
+                return real(path)
+
+            reads = {}
+
+            def cpu(path):
+                # Only the archive job uses the processor between the two readings.
+                reads[path] = reads.get(path, 0) + 1
+                return 1000 * reads[path] if path.endswith("archive.service") else 500
+
+            with patch.object(probe, "text", side_effect=text), patch.object(probe, "cgroup_cpu", side_effect=cpu):
+                found = probe.io_waiting(root, window=0)
+                self.assertIsNone(probe.io_waiting(root + "/missing", window=0))
+        self.assertEqual(found, {"waiting": [{"unit": "srv-disk.mount", "some": 34.31, "low_priority": False},
+                                             {"unit": "user-1000.slice", "some": 2.5, "low_priority": False}],
+                                 "background": ["archive.service"]})
+        self.assertEqual(pressure_issues({"io": {"full": {"avg60": 58.0}, **found}}), [])
+
+    def test_probe_looks_for_who_waits_only_under_pressure(self):
+        files = {"/proc/pressure/io": "some avg10=1.00 avg60=3.00 avg300=1.00 total=5\nfull avg10=0.00 avg60=2.00 avg300=0.00 total=0\n"}
+        with patch.object(probe, "text", side_effect=lambda path: files.get(path, "")), \
+                patch.object(probe, "io_waiting", return_value={"waiting": [], "background": ["x.service"]}) as scan:
+            self.assertNotIn("background", probe.pressure("Linux")["io"])
+            scan.assert_not_called()
+            files["/proc/pressure/io"] = files["/proc/pressure/io"].replace("avg60=2.00", "avg60=40.00")
+            self.assertEqual(probe.pressure("Linux")["io"]["background"], ["x.service"])
 
 
 class ProbeParsingTests(unittest.TestCase):

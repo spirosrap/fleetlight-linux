@@ -1201,6 +1201,80 @@ def journal_errors(system):
     return {"count": total, "capped": total >= 2000, "top": [list(item) for item in top]}
 
 
+IO_WAIT_SCAN_FROM = 10.0
+CGROUPS = "/sys/fs/cgroup"
+LOW_PRIORITY_NICE = 10
+
+
+def cgroup_some(path):
+    """Share of the last minute in which a task of this control group waited on the disk."""
+    for line in text(path + "/io.pressure").splitlines():
+        if line.startswith("some "):
+            for item in line.split()[1:]:
+                if item.startswith("avg60="):
+                    try:
+                        return float(item[6:])
+                    except ValueError:
+                        return 0.0
+    return 0.0
+
+
+def cgroup_low_priority(path):
+    """True when the control group has processes and every one of them runs at low priority (nice 10 or more)."""
+    seen = 0
+    for directory, _, files in os.walk(path):
+        if "cgroup.procs" not in files:
+            continue
+        for pid in text(directory + "/cgroup.procs").split()[:200]:
+            fields = text("/proc/" + pid + "/stat").rpartition(")")[2].split()
+            if len(fields) < 17:
+                continue
+            try:
+                if int(fields[16]) < LOW_PRIORITY_NICE:
+                    return False
+            except ValueError:
+                return False
+            seen += 1
+    return seen > 0
+
+
+def cgroup_cpu(path):
+    for line in text(path + "/cpu.stat").splitlines():
+        if line.startswith("usage_usec "):
+            try:
+                return int(line.split()[1])
+            except (IndexError, ValueError):
+                return None
+    return None
+
+
+def io_waiting(root=CGROUPS, window=0.25):
+    """Who is waiting on the disk: {"waiting": [{"unit", "some", "low_priority"}], "background": [unit, ...]}.
+
+    The system-wide figure says tasks stalled, not whose. Each service, mount and login session has its own
+    figure, so a scheduled copy held up by a slow disk can be told from everything on the computer being held
+    up. "background" lists the low-priority units that used the processor while this looked, which is to say
+    the jobs that are running now. Returns None where control groups are not laid out the systemd way.
+    """
+    if not os.path.isdir(root + "/system.slice"):
+        return None
+    paths = [path for pattern in ("/system.slice/*", "/user.slice/*", "/*") for path in glob.glob(root + pattern)
+             if os.path.isdir(path) and os.path.basename(path) not in ("system.slice", "user.slice")]
+    low = [path for path in paths if cgroup_low_priority(path)]
+    before = {path: cgroup_cpu(path) for path in low}
+    if low:
+        time.sleep(window)
+    background = [os.path.basename(path) for path in low
+                  if before[path] is not None and (cgroup_cpu(path) or 0) > before[path]]
+    waiting = []
+    for path in paths:
+        some = cgroup_some(path)
+        if some >= 1.0:
+            waiting.append({"unit": os.path.basename(path)[:80], "some": some, "low_priority": path in low})
+    waiting.sort(key=lambda item: -item["some"])
+    return {"waiting": waiting[:8], "background": [name[:80] for name in background[:5]]}
+
+
 def pressure(system):
     """Share of time tasks waited on CPU, memory or I/O (Linux PSI), as avg10/avg60/avg300 for "some" and "full".
 
@@ -1217,6 +1291,11 @@ def pressure(system):
                                         (item.split("=", 1) for item in parts[1:4] if "=" in item)}
             if values:
                 result[resource] = values
+        io = result.get("io") or {}
+        if (io.get("full") or {}).get("avg60", 0.0) >= IO_WAIT_SCAN_FROM:
+            found = io_waiting()
+            if found:
+                io.update(found)
         return result or None
     if system == "Darwin":
         level = command(["sysctl", "-n", "kern.memorystatus_vm_pressure_level"])

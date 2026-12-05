@@ -28,6 +28,10 @@ All screenshots use fictional demo data. The parallel update view shows three si
 
 ![Three computers updating concurrently, with their phases and the Stop queued updates control](docs/screenshot-parallel-updates.png)
 
+## Version 0.14.1
+
+- A scheduled copy onto a slow disk no longer raises "Disk I/O stalled". On an otherwise idle computer one low-priority job waiting on its disk stalls "all tasks", because it is the only task there is. When the stall crosses the limit Fleetlight now reads who is waiting, per service, mounted disk and login session. If a low-priority job (nice 10 or more) is running and no session or ordinary service waits on the disk for a tenth of the minute, the Pressure row still shows the figure and says "Only background work is waiting" with the job's name, and no alert is raised. Anything else held up beside the job alerts as before.
+
 ## Version 0.14.0
 
 - **Timeline.** A new page (Ctrl+T) lists what happened across the fleet, by day, for the last two weeks: problems that began and cleared, crashes, installs, restarts, and computers that went away and came back. The same thing repeating on one day is one row with a count, and a release installed on several computers is one row naming them. Filter by kind or by computer; select a row to open that computer.
@@ -150,7 +154,7 @@ All screenshots use fictional demo data. The parallel update view shows three si
 
 - **Activity**: each computer page says who is using it: the desktop session (locked, unlocked, displays off, idle time where the desktop reports it), a Moonlight client streaming from Sunshine (read from Sunshine's log), VNC, RDP or Screen Sharing viewers, and interactive SSH terminals. Fleetlight's own scripted SSH checks are not counted. The overview card shows it in place of "Healthy", and restart confirmations, single or batch, name computers that are in use.
 - **Stability**: programs that crashed since boot (systemd-coredump on Linux, crash reports on macOS), out-of-memory kills (the kernel's `oom_kill` counter, Jetsam reports on macOS) and error-level journal messages grouped by program. A crash in the last 24 hours and a new out-of-memory kill raise an alert; logged errors are shown but never alerted, since most computers log harmless ones.
-- **Pressure**: Linux pressure stall information (PSI) for CPU, memory and disk I/O, and macOS's memory pressure level. Alerts: memory fully stalled ≥10% of the last minute (thrashing), disk I/O fully stalled ≥30%, CPU waiting ≥80% of the last 5 minutes, or critical memory pressure on a Mac.
+- **Pressure**: Linux pressure stall information (PSI) for CPU, memory and disk I/O, and macOS's memory pressure level. Alerts: memory fully stalled ≥10% of the last minute (thrashing), disk I/O fully stalled ≥30% (unless only a low-priority background job is waiting on it), CPU waiting ≥80% of the last 5 minutes, or critical memory pressure on a Mac.
 
 ## Version 0.7.2
 
