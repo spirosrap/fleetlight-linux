@@ -307,9 +307,9 @@ class SettingsAndFeedTests(unittest.TestCase):
     def test_feed_carries_own_and_failed_jobs_without_home_folders(self):
         now = time.time()
         data = {"status": "online", "quiet_jobs": [], "scheduled_jobs": [
-            {"id": "backup.service", "name": "Back up /home/alex", "scope": "system", "own": True, "state": "failed",
+            {"id": "backup.service", "name": "Back up /home/example", "scope": "system", "own": True, "state": "failed",
              "scheduled": True, "ended": now - 60, "last": now - 70, "next": now + 3600, "streak": 2,
-             "reason": "rsync: /home/alex/photos: Permission denied", "schedule": {"calendar": ["*-*-* 03:30:00"]}},
+             "reason": "rsync: /home/example/photos: Permission denied", "schedule": {"calendar": ["*-*-* 03:30:00"]}},
             {"id": "man-db.service", "name": "Daily man-db regeneration", "scope": "system", "own": False, "state": "ok",
              "scheduled": True, "schedule": {"calendar": ["*-*-* 00:00:00"]}}]}
         rows = mobile_feed.scheduled_jobs(data, now)
