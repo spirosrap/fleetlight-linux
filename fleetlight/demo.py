@@ -1,4 +1,5 @@
 """Fictional screenshot data. Never includes personal infrastructure."""
+import re
 import time
 
 GIB = 1024**3
@@ -52,8 +53,65 @@ def demo_data():
             "tailscale": {"backend_state": "Running", "key_expiry": None, "version": "1.90.2" if index == 2 else "1.88.4",
                           "method": "app-store" if mac else "apt" if index == 2 else "pacman"},
             "services": {s: "active" for s in host["services"]}, "package_manager": None if mac else "pacman",
-            **activity(host["id"], mac), **extra}
+            "scheduled_jobs": scheduled_jobs(host["id"]), **activity(host["id"], mac), **extra}
     return {"version": 1, "refresh_seconds": 60, "hosts": hosts}, snapshots
+
+
+def scheduled_jobs(ident):
+    """Fictional timers and agents for the Scheduled jobs page: one backup failing, one long run, the rest fine."""
+    now = time.time()
+    day = 86400
+
+    def at(hour, minute, days=0):
+        today = time.localtime(now)
+        return time.mktime((today.tm_year, today.tm_mon, today.tm_mday + days, hour, minute, 0, 0, 0, -1))
+
+    def job(ident, name, own=True, calendar=(), every=None, last=None, seconds=None, state="ok", **more):
+        found = {"id": ident, "name": name, "scope": "system", "own": own,
+                 "schedule": {"calendar": list(calendar), "every": every, "after_start": False},
+                 "scheduled": True, "running": None, "last": last, "ended": last + (seconds or 0) if last else None,
+                 "seconds": seconds, "state": state, "exit": None, "result": None, "usual": seconds, "streak": 0 if state == "ok" else None,
+                 "last_success": last + (seconds or 0) if last and state == "ok" else None, "reason": None}
+        found.update(more)
+        if "next" not in more and calendar and re.fullmatch(r"\*-\*-\* \d\d:\d\d:00", calendar[0]):
+            hour, minute = int(calendar[0][6:8]), int(calendar[0][9:11])
+            found["next"] = at(hour, minute, 0 if at(hour, minute) > now else 1)
+        found.setdefault("next", None)
+        return found
+
+    def system(ident, name, calendar, last, seconds):
+        return job(ident, name, own=False, calendar=[calendar], last=last, seconds=seconds)
+
+    stock = [system("man-db.service", "Daily man-db regeneration", "*-*-* 00:00:00", at(0, 4), 5),
+             system("plocate-updatedb.service", "Update the plocate database", "*-*-* 00:00:00", at(0, 11), 14),
+             system("systemd-tmpfiles-clean.service", "Cleanup of Temporary Directories", "*-*-* 19:47:00", at(19, 47, -1), 1)]
+    if ident == "local":
+        return [job("home-backup.service", "Back up the home folder to the NAS", calendar=["*-*-* 02:30:00"], last=at(2, 30), seconds=372),
+                job("photo-sync.service", "Sync the photo library", every=900, last=now - 420, seconds=38, next=now + 480, scope="user")] + stock
+    if ident == "server":
+        return [job("db-dump.service", "Nightly database dump", calendar=["*-*-* 03:15:00"], last=at(3, 15), seconds=2, state="failed",
+                    exit=1, result="exit-code", streak=3, last_success=at(3, 16, -3), usual=95,
+                    reason="pg_dump: error: connection to server on socket \"/run/postgresql/.s.PGSQL.5432\" failed: No such file or directory"),
+                job("media-scan.service", "Scan the media library for new files", calendar=["*-*-* *:00:00"], last=now - 1500, seconds=None,
+                    running=now - 1500, usual=1140, next=now - 1500 + 3600),
+                dict(system("certbot.service", "Certbot", "*-*-* 00,12:00:00", at(0, 0), 3),
+                     next=at(12, 0) if at(12, 0) > now else at(0, 0, 1))] + stock
+    if ident == "lab":
+        started = time.localtime(now - 5 * 3600 - 600)
+        since_sunday = (time.localtime(now).tm_wday - 6) % 7
+        if at(3, 0, -since_sunday) > now:
+            since_sunday += 7
+        return [job("dataset-refresh.service", "Refresh the training datasets",
+                    calendar=["*-*-* %02d:%02d:00" % (started.tm_hour, started.tm_min)], last=now - 5 * 3600 - 600,
+                    running=now - 5 * 3600 - 600, usual=4200, next=now - 5 * 3600 - 600 + day),
+                job("pool-scrub.service", "Weekly scrub of the data pool", calendar=["Sun *-*-* 03:00:00"], last=at(3, 0, -since_sunday),
+                    seconds=9600, next=at(3, 0, 7 - since_sunday))] + stock
+    return [{"id": "com.example.photos-export", "name": "com.example.photos-export", "scope": "launchd", "own": True,
+             "schedule": {"calendar": [{"Hour": 23, "Minute": 0}], "every": None, "after_start": False}, "scheduled": True,
+             "running": None, "last": at(23, 0, -1), "ended": at(23, 4, -1), "state": "ok", "next": at(23, 0)},
+            {"id": "com.example.notes-sync", "name": "com.example.notes-sync", "scope": "launchd", "own": True,
+             "schedule": {"calendar": [], "every": 1800, "after_start": False}, "scheduled": True,
+             "running": None, "last": now - 600, "ended": now - 600, "state": "ok", "next": now + 1200}]
 
 
 def activity(ident, mac):

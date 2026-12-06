@@ -9,6 +9,7 @@ import re
 import threading
 import time
 
+from . import jobs
 from . import software
 from . import timeline
 from .sites import method_of
@@ -257,6 +258,27 @@ def applications(cells):
     return rows or None
 
 
+def scheduled_jobs(data, now):
+    """The user's own scheduled jobs and any that failed, as the Scheduled jobs page shows them."""
+    quiet = set(data.get("quiet_jobs") or [])
+    rows = []
+    for job in jobs.jobs_of(data):
+        if not jobs.notable(job, now):
+            continue
+        rows.append({key: value for key, value in (
+            ("id", redact(job["id"])), ("name", redact(jobs.title(job))),
+            ("state", "running" if job.get("running") else str(job.get("state") or "unknown")),
+            ("lastResult", str(job.get("state") or "unknown")), ("alerting", jobs.alerting(job, quiet, now)),
+            ("quiet", job["id"] in quiet), ("schedule", redact(jobs.schedule_text(job))),
+            ("detail", redact(jobs.outcome_text(job, now))), ("reason", redact(jobs.reason(job)) if jobs.reason(job) else None),
+            ("lastRunAt", iso(job.get("last"))), ("nextRunAt", iso(job.get("next")) if job.get("scheduled") is not False else None),
+            ("failuresInARow", job.get("streak") if job.get("state") == "failed" else None),
+            ("lastSuccessAt", iso(job.get("last_success"))), ("runningLong", jobs.running_long(job, now) or None))
+            if value is not None})
+    rows.sort(key=lambda row: (not row.get("alerting"), row.get("state") != "running", row["name"].casefold()))
+    return rows[:24] or None
+
+
 def host_details(host, data, cells, history, now):
     """What the app's page for a computer shows beyond the first-version feed. Every key is optional to the phone."""
     battery = data.get("battery") if isinstance(data.get("battery"), dict) else {}
@@ -277,6 +299,7 @@ def host_details(host, data, cells, history, now):
         "topCpu": programs(data, "cpu", "percent"), "topMemory": programs(data, "memory", "bytes"),
         "stability": stability(data, now), "applications": applications(cells),
         "failedUnits": [redact(unit) for unit in failed[:8]] or None,
+        "scheduledJobs": scheduled_jobs(data, now),
         "availability": [None if share is None else round(share, 2) for share in slices]
         if any(share is not None for share in slices) else None,
     }

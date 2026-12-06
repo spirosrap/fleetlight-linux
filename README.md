@@ -20,6 +20,10 @@ All screenshots use fictional demo data. The parallel update view shows three si
 
 ![The Software page: each program's installed version on each computer, with updates on the way, waiting on a publisher, or not happening](docs/screenshot-software.png)
 
+**Backups and other scheduled jobs**
+
+![The Scheduled jobs page: a failing nightly database dump with its reason, two jobs running (one much longer than usual) and each computer's own jobs with their schedule, next run and last result](docs/screenshot-jobs.png)
+
 **What happened, by day**
 
 ![The Timeline page: problems, crashes with what the program was running, installs and restarts across the fleet, with a marker at the moment you left the computer](docs/screenshot-timeline.png)
@@ -27,6 +31,13 @@ All screenshots use fictional demo data. The parallel update view shows three si
 **Three simultaneous updates**
 
 ![Three computers updating concurrently, with their phases and the Stop queued updates control](docs/screenshot-parallel-updates.png)
+
+## Version 0.15.0
+
+- **Scheduled jobs.** A new page (Ctrl+J) lists the jobs that run on a schedule across the fleet: systemd timers on Linux, the system's and the ones in your user session, and on a Mac the scheduled agents in `~/Library/LaunchAgents`. Each job shows its schedule in words ("Daily at 03:30", "Sundays at 04:30", "Every 6 h"), when it runs next, and how its last run went: when it ended, how long it took, or for a failure the exit status, how many runs in a row have failed, when the last good run was, and the line of its output most likely to say why ("Your data directory is invalid."). A job running far longer than it usually takes (three times as long, and half an hour more) is marked, without an alert. Failing and running jobs come first; your own jobs follow by computer, and the jobs that come with the system are a click away.
+- **A failed scheduled job is a problem.** A backup that stops working used to be one line in a computer's list of failed units; now it puts the computer on the attention list and sends one notification, worded the same until the job succeeds again. A failure more than a week old is listed without an alert, as is a job that runs every few minutes until it has failed twice in a row. A job running again after a failure shows as running, not failed; it is a problem again only if that run fails too (jobs that run every few minutes stay a problem through their runs, or they would alert at every run). Each computer's page lists its jobs with a **Warn when it fails** switch, kept in the computer's `quiet_jobs` list.
+- Runs are read from the journal: eight days of them for jobs that run daily or less often, a few hours for frequent ones, and for a failing job back to its last good run. Only your own jobs and failed ones are read; the rest is what systemd itself reports, so a check stays quick (0.1 to 0.4 s per computer here). A Mac reports each agent's last exit status; its last run is when it last wrote its log.
+- The phone feed carries each computer's own and failed jobs (`scheduledJobs`), with home folders and addresses removed as elsewhere.
 
 ## Version 0.14.1
 
@@ -253,6 +264,7 @@ All screenshots use fictional demo data. The parallel update view shows three si
 - Fleet-wide Linux package updates and confirmed restarts, with new-boot verification.
 - Durable update jobs with progress, verification and reconnect recovery.
 - Per-service **Warn when stopped** preferences for optional services.
+- Scheduled jobs (systemd timers, Mac launchd agents) with their schedule, next run and last result, and an alert when one fails, with a **Warn when it fails** switch per job.
 - A local history of status and service transitions, with recent changes on each computer's page.
 - Optional HTTPS website freshness checks for small JSON status documents, with **Needs attention** alerts when the catalogue is older than usual.
 - Explicit terminal, SFTP and copy-diagnostics actions.
@@ -318,6 +330,8 @@ SSH aliases are resolved by OpenSSH using your normal `~/.ssh/config`. Verify a 
 Service names refer to system-level systemd units. macOS service checks are currently unsupported. A missing configured service is reported as **not installed**, not healthy. Host probes run at most eight at once, time out after 25 seconds and never require sudo. Codex version lookup follows common system, mise and nvm paths. Application release checks run separately and refresh package metadata.
 
 Services are expected to run unless you turn off **Warn when stopped**. Optional services remain visible; inactive or uninstalled optional services are neutral, while an actual failed service still needs attention. Settings stores these preferences in each host's `optional_services` list.
+
+Scheduled jobs are found without configuration. A job whose **Warn when it fails** switch is off is kept in the host's `quiet_jobs` list by its unit name or launchd label, for example `"quiet_jobs": ["certbot.service"]`. Reading the runs of system jobs needs read access to the system journal (members of `adm`, `wheel` or `systemd-journal` have it on most distributions); without it Fleetlight uses what systemd reports for the current boot.
 
 Optional `sites` entries are checked from this computer over HTTPS. Point each one at a small JSON document with an update time such as `generated_at`. Fleetlight alerts when that time is older than `max_age_hours` (4 hours if omitted) or when the document reports a failed refresh. These checks do not use SSH.
 

@@ -312,6 +312,458 @@ def failed_units(system):
     return [line.split()[0] for line in raw.splitlines() if line.split()][:10]
 
 
+# Scheduled jobs: systemd timers on Linux (the system's and the user's), the user's own scheduled launchd agents on a Mac.
+# Journal message IDs systemd writes about units: starting; deactivated successfully; failed with a result; a start job
+# finished (done or failed, in JOB_RESULT); a start job failed. The user's manager writes only the first and the last two.
+JOB_STARTED, JOB_SUCCEEDED, JOB_FAILED, JOB_FINISHED, JOB_START_FAILED = (
+    "7d4958e842da4a758f6c1cdc7b36dcc5", "7ad2d189f7e94e70a38c781354912448", "d9b373ed55a64feb8242e02dbe79a49c",
+    "39f53479d3a045ac8e11786248231fbf", "be02cf6855d2428ba40df7e9d022f03d")
+JOB_OUTCOMES = (JOB_SUCCEEDED, JOB_FAILED, JOB_FINISHED, JOB_START_FAILED)
+# systemd reports one run's end twice ("Deactivated successfully", then "Finished"); reports this close are one.
+SAME_RUN_SECONDS = 5
+# How far back each job's runs are read, by how often it runs: a few runs of a frequent job are enough, and reading
+# a week of a job that runs every minute takes seconds. Jobs that run daily or less often are read over eight days.
+JOB_HISTORY_WINDOWS = ((600, 1800), (3600, 3 * 3600), (6 * 3600, 18 * 3600))
+JOB_HISTORY_SECONDS = 8 * 86400
+MAX_JOBS = 40
+MAX_FAILURE_STREAK = 400
+DISTRIBUTION_UNITS = ("/usr/lib/", "/lib/", "/usr/share/", "/run/")
+ERROR_WORDS = re.compile(r"(?i)error|fail|denied|exception|cannot|can't|could not|unable|not found|refused|timed out|"
+                         r"no such|invalid|not writable|permission|fatal")
+CRASH_SIGNALS = {4: "SIGILL", 6: "SIGABRT", 7: "SIGBUS", 8: "SIGFPE", 10: "SIGBUS", 11: "SIGSEGV"}
+
+
+def unit_time(value):
+    """A systemd timestamp ("@1796521421", microseconds, or "Sun 2026-12-06 20:34:12 EET") in seconds; None when unset."""
+    if isinstance(value, (int, float)):
+        return value / 1e6 if value > 0 else None
+    value = (value or "").strip()
+    if value.startswith("@"):
+        try:
+            return float(value[1:]) or None
+        except ValueError:
+            return None
+    match = re.match(r"(?:[A-Za-z]{3} )?(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})", value)
+    if not match:
+        return None
+    try:
+        return time.mktime(time.strptime(match[1], "%Y-%m-%d %H:%M:%S"))
+    except (ValueError, OverflowError):
+        return None
+
+
+def unit_blocks(raw):
+    """`systemctl show` output for several units, by unit name. Timer lists (TimersCalendar) keep every entry."""
+    found, current = {}, {}
+    for line in raw.splitlines() + [""]:
+        if not line.strip():
+            if current.get("Id"):
+                found[current["Id"]] = current
+            current = {}
+        elif "=" in line:
+            key, value = line.split("=", 1)
+            if key.startswith("Timers"):
+                current.setdefault(key, []).append(value)
+            else:
+                current[key] = value
+    return found
+
+
+def timer_schedule(timer):
+    """What a timer runs on: calendar expressions and repeat intervals, as systemd normalised them."""
+    calendar = []
+    for entry in timer.get("TimersCalendar") or []:
+        match = re.search(r"OnCalendar=(.*?) ;", entry)
+        if match:
+            calendar.append(match[1].strip())
+    every, startup = None, False
+    for entry in timer.get("TimersMonotonic") or []:
+        match = re.search(r"On(\w+)USec=([^;]+?) ;", entry)
+        if not match:
+            continue
+        if match[1] in ("UnitActive", "UnitInactive"):
+            every = timespan(match[2]) or every
+        else:
+            startup = True
+    return {"calendar": calendar[:4], "every": every, "after_start": startup and not calendar and not every}
+
+
+def timer_period(schedule, next_at=None, last_at=None):
+    """Roughly how often a timer fires, in seconds; 0 when it runs daily or less often. The calendar is read before
+    the gap between the last and next run, which a random delay can make look like minutes for a daily job."""
+    if schedule.get("every"):
+        return schedule["every"]
+    periods = []
+    for expression in schedule.get("calendar") or []:
+        match = re.search(r"(\S+):(\S+):\S+(?:\s+\S+)?$", expression)
+        if not match:
+            continue
+        hours, minutes = match.groups()
+        if "*" in minutes or "/" in minutes or "," in minutes:
+            periods.append(600)
+        elif hours == "*" or ".." in hours or "/" in hours:
+            periods.append(3600)
+        elif "," in hours:
+            periods.append(86400 // (hours.count(",") + 1))
+        else:
+            periods.append(0)
+    if periods:
+        return min((period for period in periods if period), default=0)
+    return next_at - last_at if next_at and last_at and next_at > last_at else 0
+
+
+def timespan(text):
+    """systemd's "1h 30min" or "2min" in seconds."""
+    units = {"us": 1e-6, "ms": 1e-3, "s": 1, "sec": 1, "min": 60, "m": 60, "h": 3600, "hr": 3600, "d": 86400,
+             "w": 604800, "month": 2629800, "y": 31557600}
+    total = 0.0
+    for amount, unit in re.findall(r"([\d.]+)\s*([a-z]+)", text or ""):
+        if unit not in units:
+            return None
+        total += float(amount) * units[unit]
+    return round(total) or None
+
+
+def journal_entries(arguments, timeout=5):
+    raw = command(["journalctl", "-q", "--no-pager", "-o", "json"] + arguments, timeout=timeout)
+    entries = []
+    for line in raw.splitlines():
+        try:
+            entry = json.loads(line)
+            entry["at"] = int(entry["__REALTIME_TIMESTAMP"]) / 1e6
+        except (ValueError, KeyError, TypeError):
+            continue
+        entries.append(entry)
+    return entries
+
+
+def unit_matches(units, user):
+    return (["--user"] if user else ["_PID=1"]) + [("USER_UNIT=" if user else "UNIT=") + unit for unit in units]
+
+
+def job_succeeded(entry):
+    """True for a report of a run that ended well, False for one that failed, None for anything else."""
+    kind = entry.get("MESSAGE_ID")
+    if kind == JOB_FINISHED:
+        return entry.get("JOB_RESULT") == "done"
+    return {JOB_SUCCEEDED: True, JOB_FAILED: False, JOB_START_FAILED: False}.get(kind)
+
+
+def outcome_matches():
+    return ["MESSAGE_ID=" + kind for kind in JOB_OUTCOMES]
+
+
+def job_runs(units, user, since):
+    """Each unit's runs read from the journal, oldest first: {"start", "end", "ok", "result"}."""
+    if not units:
+        return {}
+    # No -n here: with --since it makes journalctl walk back through every match first (1.5 s instead of 0.01 s).
+    entries = journal_entries(["--since=@" + str(int(since)), "--output-fields=MESSAGE_ID,UNIT,USER_UNIT,UNIT_RESULT,JOB_RESULT"]
+                              + unit_matches(units, user) + ["MESSAGE_ID=" + JOB_STARTED] + outcome_matches())
+    runs, started = {}, {}
+    for entry in sorted(entries, key=lambda item: item["at"]):
+        unit = entry.get("USER_UNIT" if user else "UNIT")
+        if unit not in units:
+            continue
+        if entry.get("MESSAGE_ID") == JOB_STARTED:
+            started[unit] = entry["at"]
+            continue
+        ok = job_succeeded(entry)
+        if ok is None:
+            continue
+        previous = (runs.get(unit) or [None])[-1]
+        if unit not in started and previous and entry["at"] - previous["end"] <= SAME_RUN_SECONDS:
+            if not ok:
+                previous["ok"] = False
+                previous["result"] = previous["result"] or entry.get("UNIT_RESULT") or entry.get("JOB_RESULT")
+            continue
+        runs.setdefault(unit, []).append({"start": started.pop(unit, None), "end": entry["at"], "ok": ok,
+                                          "result": None if ok else entry.get("UNIT_RESULT") or entry.get("JOB_RESULT")})
+    return runs
+
+
+def failure_streak(unit, user):
+    """Failed runs since the last good one, newest first, however far back the journal goes."""
+    entries = journal_entries(["-r", "-n", str(MAX_FAILURE_STREAK), "--output-fields=MESSAGE_ID,JOB_RESULT"]
+                              + unit_matches([unit], user) + outcome_matches())
+    count, first_failure, counted = 0, None, None
+    for entry in entries:
+        ok = job_succeeded(entry)
+        if ok is None:
+            continue
+        if ok:
+            return {"streak": count, "last_success": entry["at"], "failing_since": first_failure}
+        if counted is None or counted - entry["at"] > SAME_RUN_SECONDS:
+            count += 1
+            counted = first_failure = entry["at"]
+    if not count:
+        return {}
+    return {"streak": count, "last_success": None, "failing_since": first_failure,
+            "streak_capped": len(entries) >= MAX_FAILURE_STREAK}
+
+
+def json_message(value, depth=0):
+    """The first error, else message, in a JSON log line, looking a few levels in."""
+    if not isinstance(value, dict) or depth > 3:
+        return None
+    for key in ("error", "message", "msg"):
+        if isinstance(value.get(key), str) and value[key].strip():
+            return value[key].strip()
+    for inner in value.values():
+        found = json_message(inner, depth + 1)
+        if found:
+            return found
+    return None
+
+
+def failure_reason(lines):
+    """The line most likely to say why a run failed: a Python exception's own line, else the first that sounds like an
+    error. A log line written as JSON is read for its message."""
+    plain, structured = [], []
+    for line in lines:
+        if not isinstance(line, str):
+            continue
+        line = line.rstrip()
+        if line.lstrip().startswith("{"):
+            try:
+                inner = json.loads(line[line.index("{"):])
+            except ValueError:
+                inner = None
+            if isinstance(inner, dict):
+                message = json_message(inner)
+                if message:
+                    structured.append(message)
+                continue
+        if line.strip():
+            plain.append(line)
+    if any(line.startswith("Traceback (most recent call last)") for line in plain):
+        raised = [line for line in plain if not line[0].isspace() and not line.startswith("Traceback")]
+        if raised:
+            return raised[-1].strip()[:240]
+    errors = [line.strip() for line in plain if ERROR_WORDS.search(line)] + [line for line in structured if ERROR_WORDS.search(line)]
+    pick = errors[0] if errors else (structured or [line.strip() for line in plain] or [None])[-1]
+    return pick[:240] if pick else None
+
+
+def run_output(unit, user, start, end):
+    """What a run wrote to the journal, oldest first."""
+    if not start:
+        start = end - 600
+    entries = journal_entries(["--since=@" + str(int(start) - 1), "--until=@" + str(int(end) + 2), "--output-fields=MESSAGE", ("--user" if user else "_SYSTEMD_UNIT=" + unit)]
+                              + (["_SYSTEMD_USER_UNIT=" + unit] if user else []))
+    return [entry.get("MESSAGE") for entry in entries]
+
+
+def systemd_jobs(user=False, now=None):
+    now = time.time() if now is None else now
+    scope = ["--user"] if user else []
+    if user and not os.environ.get("XDG_RUNTIME_DIR"):
+        os.environ["XDG_RUNTIME_DIR"] = "/run/user/" + str(os.getuid())
+    raw = command(["systemctl"] + scope + ["list-timers", "--all", "--output=json", "--no-pager"])
+    try:
+        listed = json.loads(raw) if raw else []
+    except ValueError:
+        listed = []
+    if not isinstance(listed, list):
+        listed = []
+    timers = {}
+    for item in listed:
+        if isinstance(item, dict) and isinstance(item.get("unit"), str) and isinstance(item.get("activates"), str):
+            timers[item["unit"]] = {"service": item["activates"], "next": unit_time(item.get("next") or 0),
+                                    "last": unit_time(item.get("last") or 0)}
+    if not timers:
+        return []
+    names = list(timers)[:MAX_JOBS]
+    services = [timers[name]["service"] for name in names]
+    properties = ("--property=Id,Description,FragmentPath,ActiveState,SubState,Result,ExecMainStatus,ExecMainCode,"
+                  "ExecMainStartTimestamp,ExecMainExitTimestamp,TimersCalendar,TimersMonotonic")
+    # Before systemd 248 there is no --timestamp; unit_time reads the local wording as well.
+    shown = unit_blocks(command(["systemctl"] + scope + ["show", "--timestamp=unix", "--no-pager", properties] + names + services, timeout=6)
+                        or command(["systemctl"] + scope + ["show", "--no-pager", properties] + names + services, timeout=6))
+    # The journal is read for the user's own jobs and for any other that systemd reports failed; the distribution's
+    # jobs that ran well are described by systemd alone.
+    windows = {}
+    for name in names:
+        timer, unit = timers[name], timers[name]["service"]
+        path = shown.get(name, {}).get("FragmentPath") or ""
+        if (path and not path.startswith(DISTRIBUTION_UNITS)) or shown.get(unit, {}).get("ActiveState") == "failed" \
+                or shown.get(unit, {}).get("Result") not in (None, "", "success"):
+            period = timer_period(timer_schedule(shown.get(name, {})), timer["next"], timer["last"])
+            window = next((seconds for limit, seconds in JOB_HISTORY_WINDOWS if 0 < period <= limit), JOB_HISTORY_SECONDS)
+            windows.setdefault(window, []).append(unit)
+    runs = {}
+    for window, units in sorted(windows.items()):
+        runs.update(job_runs(units, user, now - window))
+    jobs = []
+    for name in names:
+        timer, unit = shown.get(name, {}), timers[name]["service"]
+        service = shown.get(unit, {})
+        path = timer.get("FragmentPath") or service.get("FragmentPath") or ""
+        job = {"id": unit, "timer": name, "scope": "user" if user else "system",
+               "name": (service.get("Description") or timer.get("Description") or unit)[:120],
+               "own": bool(path) and not path.startswith(DISTRIBUTION_UNITS),
+               "schedule": timer_schedule(timer), "next": timers[name]["next"],
+               "scheduled": timer.get("ActiveState") == "active", "running": None,
+               "last": timers[name]["last"], "state": "unknown", "ended": None, "seconds": None, "exit": None,
+               "result": None, "usual": None, "streak": None, "last_success": None, "reason": None}
+        active = service.get("ActiveState")
+        if active in ("activating", "deactivating", "reloading") or (active == "active" and service.get("SubState") == "running"):
+            job["running"] = unit_time(service.get("ExecMainStartTimestamp")) or job["last"] or now
+        history = runs.get(unit) or []
+        finished = {"start": None}
+        if history:
+            finished = history[-1]
+            job.update(state="ok" if finished["ok"] else "failed", ended=finished["end"],
+                       result=None if finished["ok"] else finished["result"],
+                       seconds=round(finished["end"] - finished["start"]) if finished["start"] else None)
+            if finished["start"]:
+                job["last"] = max(job["last"] or 0, finished["start"])
+            good = sorted(run["end"] - run["start"] for run in history if run["ok"] and run["start"])
+            job["usual"] = round(good[len(good) // 2]) if good else None
+            successes = [run["end"] for run in history if run["ok"]]
+            job["last_success"] = successes[-1] if successes else None
+            failures = 0
+            for run in reversed(history):
+                if run["ok"]:
+                    break
+                failures += 1
+            job["streak"] = failures
+            job["runs"] = len(history)
+        elif service.get("Result") and (service.get("ExecMainStartTimestamp") or "").strip():
+            # No journal to read (or nothing in it): systemd's own record of this boot's last run.
+            ok = service.get("Result") == "success"
+            ended = unit_time(service.get("ExecMainExitTimestamp"))
+            started = unit_time(service.get("ExecMainStartTimestamp"))
+            job.update(state="ok" if ok else "failed", ended=ended, result=None if ok else service.get("Result"),
+                       seconds=round(ended - started) if ended and started and ended >= started else None)
+        if job["state"] == "failed":
+            status = service.get("ExecMainStatus")
+            # systemd keeps the exit status of this boot's last run only; it belongs to the failure if the times agree.
+            if status and status.isdigit() and job["ended"] and abs((unit_time(service.get("ExecMainExitTimestamp")) or 0) - job["ended"]) < 5:
+                job["exit"] = int(status) if service.get("ExecMainCode") in ("1", None) else CRASH_SIGNALS.get(int(status), "signal " + status)
+            if job["last_success"] is None or job["streak"] == len(history):
+                job.update(failure_streak(unit, user))
+            job["reason"] = failure_reason(run_output(unit, user, finished["start"], job["ended"])) if job["ended"] else None
+        jobs.append(job)
+    return jobs
+
+
+def calendar_next(entries, now):
+    """The next time a launchd StartCalendarInterval fires, from a dict or a list of dicts, within a year."""
+    entries = [entry for entry in (entries if isinstance(entries, list) else [entries]) if isinstance(entry, dict)]
+    best = None
+    start = time.localtime(now)
+    for entry in entries:
+        for offset in range(0, 367):
+            day = time.localtime(time.mktime((start.tm_year, start.tm_mon, start.tm_mday + offset, 12, 0, 0, 0, 0, -1)))
+            weekday = (day.tm_wday + 1) % 7
+            if entry.get("Month") not in (None, day.tm_mon) or entry.get("Day") not in (None, day.tm_mday):
+                continue
+            if entry.get("Weekday") is not None and entry["Weekday"] % 7 != weekday:
+                continue
+            hours = [entry["Hour"]] if isinstance(entry.get("Hour"), int) else range(24)
+            minutes = [entry["Minute"]] if isinstance(entry.get("Minute"), int) else range(60)
+            found = None
+            for hour in hours:
+                for minute in minutes:
+                    moment = time.mktime((day.tm_year, day.tm_mon, day.tm_mday, hour, minute, 0, 0, 0, -1))
+                    if moment > now:
+                        found = moment
+                        break
+                if found:
+                    break
+            if found:
+                best = found if best is None else min(best, found)
+                break
+    return best
+
+
+def log_lines(path, size=8192):
+    """The last whole lines a job wrote to one of its log files."""
+    try:
+        with open(path, "rb") as stream:
+            stream.seek(0, os.SEEK_END)
+            start = max(0, stream.tell() - size)
+            stream.seek(start)
+            lines = stream.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return []
+    # A read that starts inside the file starts inside a line.
+    return (lines[1:] if start else lines)[-60:]
+
+
+def launchd_jobs(folder=None, now=None):
+    """The user's own launchd agents that run on a schedule, with their last exit status."""
+    now = time.time() if now is None else now
+    folder = Path(folder) if folder else Path.home() / "Library/LaunchAgents"
+    listed = {}
+    for line in command(["launchctl", "list"]).splitlines()[1:]:
+        parts = line.split("\t")
+        if len(parts) == 3:
+            listed[parts[2]] = (parts[0], parts[1])
+    jobs = []
+    try:
+        paths = sorted(folder.glob("*.plist"))
+    except OSError:
+        paths = []
+    for path in paths[:120]:
+        try:
+            with open(path, "rb") as stream:
+                plist = plistlib.load(stream)
+        except Exception:
+            continue
+        label = plist.get("Label") if isinstance(plist, dict) else None
+        calendar, interval = plist.get("StartCalendarInterval") if label else None, plist.get("StartInterval") if label else None
+        if not isinstance(label, str) or (calendar is None and not isinstance(interval, int)):
+            continue
+        logs = [plist.get(key) for key in ("StandardErrorPath", "StandardOutPath") if isinstance(plist.get(key), str)]
+        written = []
+        for log in logs:
+            try:
+                written.append((os.stat(log).st_mtime, log))
+            except OSError:
+                pass
+        last = max(written)[0] if written else None
+        pid, status = listed.get(label, ("-", None))
+        job = {"id": label, "scope": "launchd", "name": label, "own": True,
+               "schedule": {"calendar": calendar if isinstance(calendar, list) else [calendar] if isinstance(calendar, dict) else [],
+                            "every": interval if isinstance(interval, int) else None, "after_start": False},
+               "scheduled": label in listed and not plist.get("Disabled"), "running": True if pid.isdigit() else None,
+               "last": last, "ended": last, "state": "unknown", "seconds": None, "exit": None, "result": None,
+               "usual": None, "streak": None, "last_success": None, "reason": None,
+               "next": calendar_next(calendar, now) if calendar is not None else (last + interval if last and isinstance(interval, int) else None)}
+        if job["next"] and (job["next"] < now or (job["running"] and isinstance(interval, int))):
+            # A job that writes its log only now and then: its last entry says nothing about the next run.
+            job["next"] = None
+        code = int(status) if isinstance(status, str) and status.lstrip("-").isdigit() else None
+        if code is not None:
+            # Negative: ended by a signal. Being told to stop (logout, unload) is not a failure; a crash is.
+            failed = code > 0 or -code in CRASH_SIGNALS
+            job["state"] = "failed" if failed else "ok" if last else "unknown"
+            if failed:
+                job["exit"] = code if code > 0 else CRASH_SIGNALS[-code]
+                # The error log first; a log not written for a day before the other one is from an older run.
+                for moment, log in written:
+                    if last and moment >= last - 86400:
+                        job["reason"] = failure_reason(log_lines(log))
+                        if job["reason"]:
+                            break
+        jobs.append(job)
+    return jobs[:MAX_JOBS]
+
+
+def scheduled_jobs(system):
+    """Every scheduled job on this computer; None where there is no scheduler to ask."""
+    try:
+        if system == "Linux" and shutil.which("systemctl"):
+            return (systemd_jobs() + systemd_jobs(user=True))[:2 * MAX_JOBS]
+        if system == "Darwin" and shutil.which("launchctl"):
+            return launchd_jobs()
+    except Exception:
+        return None
+    return None
+
+
 def broadcast_address(name):
     try:
         import fcntl
@@ -1334,6 +1786,7 @@ def collect(services=()):
             "kernel": platform.release(), "checked_at": time.time(), **metrics,
             "cpus": os.cpu_count() or 1, "services": service_states,
             "disks": disks(system), "memory_filesystems": memory_filesystems(system), "processes": processes, "failed_units": failed_units(system),
+            "scheduled_jobs": scheduled_jobs(system),
             "package_activity": package_activity(system),
             "presence": presence(system), "crashes": crashes(system, boot_time(system)),
             "journal_errors": journal_errors(system), "pressure": pressure(system),

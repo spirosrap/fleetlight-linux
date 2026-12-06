@@ -28,8 +28,8 @@ def host_rows():
         row = app.host_list.get_row_at_index(index)
         if row is None:
             return rows
-        # The overview, the Software page and the Timeline have rows of their own above the computers.
-        if row.get_selectable() and row.host_id not in ("fleet", "software", "timeline"):
+        # The overview, the Software page, the Timeline and Scheduled jobs have rows of their own above the computers.
+        if row.get_selectable() and row.host_id not in ("fleet", "software", "timeline", "scheduled-jobs"):
             rows.append(row.host_id)
         index += 1
 
@@ -142,6 +142,23 @@ def verify():
         assert find_widget(app.content, lambda w: isinstance(w, Adw.ActionRow) and "jupyter-lab crashed" in w.get_title())
         assert find_widget(app.content, lambda w: isinstance(w, Adw.ActionRow) and "packages updated" in w.get_title()) is None
         app.timeline_filter = "all"
+        # Scheduled jobs: the failing backup first, the long run marked, the system's own jobs listed on request.
+        app.show_page("scheduled-jobs")
+        assert app.page_title.get_title() == "Scheduled jobs"
+        assert find_widget(app.content, lambda w: isinstance(w, Gtk.Label) and w.get_text() == "1 scheduled job is failing")
+        assert find_widget(app.content, lambda w: isinstance(w, Adw.PreferencesGroup) and w.get_title() == "Failing")
+        assert find_widget(app.content, lambda w: isinstance(w, Adw.ActionRow) and w.get_title() == "Home Server · Nightly database dump")
+        assert find_widget(app.content, lambda w: isinstance(w, Adw.ActionRow) and "Running much longer than usual" in w.get_subtitle())
+        assert find_widget(app.content, lambda w: isinstance(w, Adw.ActionRow) and w.get_title() == "Daily man-db regeneration") is None
+        app.jobs_show_all = True
+        app.render_detail()
+        assert find_widget(app.content, lambda w: isinstance(w, Adw.ActionRow) and w.get_title() == "Daily man-db regeneration")
+        app.jobs_show_all = False
+        assert "Scheduled job failed: Nightly database dump" in app.host_state(next(h for h in app.configuration["hosts"] if h["id"] == "server"))[4]
+        app.show_page("server")
+        assert find_widget(app.content, lambda w: isinstance(w, Adw.PreferencesGroup) and w.get_title() == "Scheduled jobs")
+        assert find_widget(app.content, lambda w: isinstance(w, Gtk.CheckButton) and w.get_label() == "Warn when it fails")
+        assert find_widget(app.content, lambda w: isinstance(w, Adw.ExpanderRow) and w.get_title() == "4 more from the system")
         app.selected = "fleet"
         app.render_detail()
         assert find_widget(app.content, lambda w: isinstance(w, Gtk.Button) and w.get_label() == "Open timeline")
@@ -165,7 +182,7 @@ def verify():
         app.search.set_text("")
         app.populate_hosts()
         app.attention.set_active(True)
-        # Only the computer with package updates waiting needs attention in the demo fleet.
+        # Only the computer with package updates waiting (and the failing backup) needs attention in the demo fleet.
         assert host_rows() == ["server"], {ident: app.host_state(next(h for h in app.configuration["hosts"] if h["id"] == ident))[4]
                                            for ident in host_rows()}
         assert app.selected == "fleet"

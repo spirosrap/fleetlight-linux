@@ -15,6 +15,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
 
 from . import __version__
 from . import actions, config, mobile_feed
+from . import jobs as schedule
 from . import agents as agent_quota
 from .monitor import (History, MemoryWatch, OomWatch, PRESSURE_LIMITS, ServiceWatch, clock, duration, io_background_note, issues,
                       linux_update_issues, has_crash_issues, presence_summary, probe_host, refresh, regression_cause,
@@ -33,6 +34,7 @@ ACTION_NAMES = {**KIND_NAMES, "restart": "required restarts"}
 OVERVIEW = "fleet"
 SOFTWARE = "software"
 TIMELINE = "timeline"
+JOBS = "scheduled-jobs"
 # Away from this computer for this long (locked, displays off or asleep), and what happened meanwhile is summed up.
 AWAY_SECONDS = 15 * 60
 # The summary stays this long after coming back, unless it is dismissed.
@@ -81,6 +83,7 @@ CSS = b"""
 .dot.good { background: var(--success-color); }
 .dot.warning { background: var(--warning-color); }
 .dot.bad { background: var(--error-color); }
+.dot.accent { background: var(--accent-bg-color); }
 progressbar trough, progressbar progress { min-height: 6px; border-radius: 3px; }
 progressbar.thin trough, progressbar.thin progress { min-height: 4px; border-radius: 2px; }
 progressbar.thin trough { min-width: 40px; }
@@ -143,6 +146,7 @@ SHORTCUTS_UI = """<?xml version="1.0" encoding="UTF-8"?>
             <child><object class="GtkShortcutsShortcut"><property name="accelerator">&lt;Control&gt;Home</property><property name="title">Show the fleet overview</property></object></child>
             <child><object class="GtkShortcutsShortcut"><property name="accelerator">&lt;Control&gt;s</property><property name="title">Show the software on every computer</property></object></child>
             <child><object class="GtkShortcutsShortcut"><property name="accelerator">&lt;Control&gt;t</property><property name="title">Show what happened across the fleet</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="accelerator">&lt;Control&gt;j</property><property name="title">Show the scheduled jobs on every computer</property></object></child>
             <child><object class="GtkShortcutsShortcut"><property name="accelerator">&lt;Alt&gt;1...9</property><property name="title">Open a computer by its position in the sidebar</property></object></child>
             <child><object class="GtkShortcutsShortcut"><property name="accelerator">&lt;Control&gt;n</property><property name="title">Add a computer</property></object></child>
           </object>
@@ -447,6 +451,7 @@ class Fleetlight(Adw.Application):
         self.catch_up_at = 0
         self.timeline_filter = "all"
         self.timeline_host = None
+        self.jobs_show_all = False
         self.batch = None
         self.pending_restarts = {}
         self.agent_usage = {}
@@ -610,6 +615,7 @@ class Fleetlight(Adw.Application):
         section.append("Fleet overview", "app.overview")
         section.append("Software", "app.software")
         section.append("Timeline", "app.timeline")
+        section.append("Scheduled jobs", "app.jobs")
         section.append("Settings", "app.settings")
         menu.append_section(None, section)
         section = Gio.Menu()
@@ -719,6 +725,7 @@ class Fleetlight(Adw.Application):
                    ("overview", lambda: self.show_page(OVERVIEW), ["<Control>Home"]),
                    ("software", lambda: self.show_page(SOFTWARE), ["<Control>s"]),
                    ("timeline", lambda: self.show_page(TIMELINE), ["<Control>t"]),
+                   ("jobs", lambda: self.show_page(JOBS), ["<Control>j"]),
                    ("settings", lambda: self.settings(), ["<Control>comma"]),
                    ("add", lambda: self.add_computer(), ["<Control>n"]),
                    ("move-up", lambda: self.shift_host(-1), ["<Alt>Up"]),
@@ -1045,6 +1052,10 @@ class Fleetlight(Adw.Application):
                     "memory_runaways": self.memory_watch.observe(snapshot), "oom_events": self.oom_watch.observe(snapshot),
                     "stuck_updates": self.stuck_updates(snapshot),
                     "crashes_seen_until": self.crash_acks.get(snapshot["id"], 0)}
+        if snapshot.get("status") == "online":
+            # From the settings as they are now: a check started before a change must not bring an alert back.
+            host = next((item for item in self.configuration["hosts"] if item["id"] == snapshot["id"]), {})
+            snapshot["quiet_jobs"] = list(host.get("quiet_jobs", []))
         pending = self.pending_restarts.get(snapshot["id"])
         if pending and pending.get("boot_id") and snapshot.get("status") == "online" and snapshot.get("boot_id") and snapshot["boot_id"] != pending.get("boot_id"):
             self.pending_restarts.pop(snapshot["id"], None)
@@ -1360,6 +1371,11 @@ class Fleetlight(Adw.Application):
                             "badge": str(table["counts"]["stuck"]) if table["counts"]["stuck"] else None})
             entries.append({"id": TIMELINE, "title": "Timeline", "detail": timeline.today_summary(self.journal.entries),
                             "detail_css": "muted", "icon": "document-open-recent-symbolic", "badge": None})
+            jobs_table = self.jobs_table()
+            failing = jobs_table["counts"]["failed"]
+            entries.append({"id": JOBS, "title": "Scheduled jobs", "detail": schedule.summary(jobs_table),
+                            "detail_css": "warning" if failing else "muted", "icon": "alarm-symbolic",
+                            "badge": str(failing) if failing else None})
         self.tray_info = (summary, attention_total)
         self.refresh_tray()
         if host_entries:
@@ -1664,6 +1680,9 @@ class Fleetlight(Adw.Application):
             return
         if self.selected == TIMELINE:
             self.render_timeline()
+            return
+        if self.selected == JOBS:
+            self.render_jobs()
             return
         site = next((item for item in sites.configured(self.configuration) if item["id"] == self.selected), None)
         if site is not None:
@@ -2026,6 +2045,184 @@ class Fleetlight(Adw.Application):
             entry.add_suffix(Gtk.Image.new_from_icon_name("go-next-symbolic"))
             entry.connect("activated", lambda _, target=row["hosts"][0]: self.show_page(target))
         return entry
+
+    def jobs_table(self, now=None):
+        hosts = self.configuration["hosts"]
+        return schedule.fleet(hosts, {host["id"]: self.view(host["id"]) for host in hosts}, now)
+
+    def pick_jobs(self, show_all):
+        if self.rebuilding_detail or show_all == self.jobs_show_all:
+            return
+        self.jobs_show_all = show_all
+        # Not from inside the handler: rebuilding the page removes the control that is still emitting.
+        GLib.idle_add(lambda: self.render_detail() if self.selected == JOBS else None)
+
+    def render_jobs(self):
+        self.metric_widgets = None
+        self.overview_widgets = {}
+        self.chart = None
+        clear(self.content)
+        now = time.time()
+        table = self.jobs_table(now)
+        counts, rows = table["counts"], table["rows"]
+        computers = table["computers"]
+        self.page_title.set_title("Scheduled jobs")
+        self.page_title.set_subtitle("Timers and scheduled agents on " + str(computers) + " computer" + ("s" if computers != 1 else ""))
+        title, tone = schedule.headline(table)
+        ring = FleetRing([(counts["ok"], "good"), (counts["failed"], "warning"), (counts["unknown"] + counts["quiet"], None)],
+                         str(counts["failed"] if counts["failed"] else counts["ok"]), "failing" if counts["failed"] else "ran well")
+        ring.set_tooltip_text(f"{counts['ok']} ran well · {counts['failed']} failing · "
+                              f"{counts['unknown'] + counts['quiet']} without a result or not warned about")
+        lines = [f"{len(rows)} jobs on {computers} computer" + ("s" if computers != 1 else "") + f" · {counts['own']} of them yours"]
+        upcoming = table["next"]
+        if upcoming:
+            lines.append("Next of yours: " + schedule.title(upcoming["job"]) + " on " + upcoming["host"]["name"] + ", "
+                         + schedule.when_text(upcoming["job"]["next"], now))
+        hero, words = self.hero_card(ring, "SCHEDULED JOBS", title, lines, tone)
+        stats = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, homogeneous=True)
+        stats.set_margin_top(8)
+        for icon_name, value, caption, css in (
+                ("object-select-symbolic", str(counts["ok"]), "ran well", "good" if counts["ok"] else None),
+                ("dialog-warning-symbolic", str(counts["failed"]), "failing", "warning" if counts["failed"] else None),
+                ("media-playback-start-symbolic", str(counts["running"]), "running now", "accent-text" if counts["running"] else None),
+                ("alarm-symbolic", str(counts["due"]), "due in 24 hours", None)):
+            stats.append(self.stat(icon_name, value, caption, css))
+        words.append(stats)
+        self.content.append(hero)
+        if not rows:
+            status = Adw.StatusPage(icon_name="alarm-symbolic", title="No scheduled jobs found",
+                                    description="systemd timers on Linux, and on a Mac the scheduled agents in "
+                                                "~/Library/LaunchAgents, appear here after the next check.")
+            status.set_vexpand(True)
+            self.content.append(status)
+            return
+
+        bar = box(False, 10)
+        toggles = box(False, 0)
+        toggles.add_css_class("linked")
+        first = None
+        for show_all, name in ((False, "Yours and failing"), (True, "All jobs")):
+            toggle = Gtk.ToggleButton(label=name, active=show_all == self.jobs_show_all)
+            if first is None:
+                first = toggle
+            else:
+                toggle.set_group(first)
+            toggle.connect("toggled", lambda button, picked=show_all: self.pick_jobs(picked) if button.get_active() else None)
+            toggles.append(toggle)
+        bar.append(toggles)
+        self.content.append(bar)
+
+        failing = [row for row in rows if row["alerting"]]
+        running = [row for row in rows if row["running"] and not row["alerting"]]
+        listed = {id(row) for row in failing + running}
+        if failing:
+            group = self.section("Failing", "Their last run failed. Each computer's page can stop the warning for a job.")
+            for row in failing:
+                group.add(self.job_row(row["host"], row["job"], now, with_host=True))
+        if running:
+            group = self.section("Running now", None)
+            for row in running:
+                group.add(self.job_row(row["host"], row["job"], now, with_host=True))
+        hidden = 0
+        for host in self.configuration["hosts"]:
+            mine = [row for row in rows if row["host"] is host and id(row) not in listed]
+            shown = [row for row in mine if self.jobs_show_all or row["own"] or row["quiet"] or row["long"]]
+            hidden += len(mine) - len(shown)
+            if not shown:
+                continue
+            stale = shown[0]["stale"]
+            seen = self.view(host["id"]).get("checked_at")
+            group = self.section(host["name"], ("As of the last check, " + ago(seen).lower()) if stale and seen else None)
+            shown.sort(key=lambda row: (row["job"].get("next") or float("inf"), schedule.title(row["job"]).casefold()))
+            for row in shown:
+                group.add(self.job_row(host, row["job"], now))
+        if hidden and not self.jobs_show_all:
+            note = label(f"{hidden} more jobs come with the systems themselves and ran well or have no result recorded. "
+                         "Choose All jobs to list them.", "muted", wrap=True)
+            self.content.append(note)
+
+    def job_row(self, host, job, now, with_host=False, toggle=False):
+        """One scheduled job: what it is, when it runs, how its last run went and, for a failure, why."""
+        quiet = set(host.get("quiet_jobs") or [])
+        name = schedule.title(job)
+        title = host["name"] + " · " + name if with_host else name
+        first = schedule.schedule_text(job)
+        upcoming = schedule.next_text(job, now)
+        if upcoming:
+            first += " · " + upcoming
+        lines = [first, schedule.outcome_text(job, now)]
+        if schedule.reason(job):
+            lines.append(schedule.reason(job))
+        if job.get("state") == "failed" and job["id"] in quiet:
+            lines.append("Not warning about this job")
+        elif schedule.unwarned(job, now):
+            lines.append(schedule.unwarned(job, now))
+        elif schedule.running_long(job, now):
+            lines.append("Running much longer than usual")
+        row = Adw.ActionRow(title=GLib.markup_escape_text(title), subtitle=GLib.markup_escape_text("\n".join(lines)))
+        row.set_title_lines(2)
+        row.set_subtitle_lines(5)
+        row.set_tooltip_text(job["id"] + {"user": " · runs in your user session", "launchd": " · launchd agent"}.get(job.get("scope"), ""))
+        tone = schedule.tone(job, quiet, now)
+        row.add_prefix(status_dot(tone))
+        if toggle:
+            warn = Gtk.CheckButton(label="Warn when it fails", valign=Gtk.Align.CENTER)
+            warn.set_active(job["id"] not in quiet)
+            warn.set_sensitive(not self.demo)
+            warn.connect("toggled", lambda button, ident=job["id"]: self.job_preference(host, ident, button.get_active()))
+            row.add_suffix(warn)
+        else:
+            row.set_activatable(True)
+            row.add_suffix(Gtk.Image.new_from_icon_name("go-next-symbolic"))
+            row.connect("activated", lambda _, target=host["id"]: self.show_page(target))
+        return row
+
+    def jobs_section(self, host, data):
+        """The computer's scheduled jobs: the user's own and any that failed, then the system's own, folded."""
+        found = schedule.jobs_of(data)
+        if not found:
+            return
+        now = time.time()
+        quiet = set(host.get("quiet_jobs") or [])
+        mac = data.get("os") == "Darwin"
+        group = self.section("Scheduled jobs", "Scheduled agents in ~/Library/LaunchAgents and how each last ended" if mac else
+                             "Timers, yours and the system's, and how each last run went. A failed run is a problem until the next good one.")
+        notable = [job for job in found if schedule.notable(job, now)]
+        rest = [job for job in found if not schedule.notable(job, now)]
+        notable.sort(key=lambda job: (not schedule.alerting(job, quiet, now), not (job.get("running")),
+                                      job.get("next") or float("inf")))
+        for job in notable:
+            group.add(self.job_row(host, job, now, toggle=True))
+        if rest:
+            unknown = sum(job.get("state") != "ok" for job in rest)
+            expander = Adw.ExpanderRow(title=f"{len(rest)} more from the system",
+                                       subtitle="All ran well" if not unknown else
+                                       f"{len(rest) - unknown} ran well · {unknown} with no result recorded")
+            expander.add_prefix(Gtk.Image.new_from_icon_name("alarm-symbolic"))
+            for job in sorted(rest, key=lambda job: job.get("next") or float("inf")):
+                expander.add_row(self.job_row(host, job, now, toggle=True))
+            group.add(expander)
+
+    def job_preference(self, host, ident, warn):
+        candidate = json.loads(json.dumps(self.configuration))
+        updated = next(h for h in candidate["hosts"] if h["id"] == host["id"])
+        quiet = set(updated.get("quiet_jobs", []))
+        quiet.discard(ident) if warn else quiet.add(ident)
+        if quiet:
+            updated["quiet_jobs"] = sorted(quiet)
+        else:
+            updated.pop("quiet_jobs", None)
+        try:
+            config.atomic_json(self.config_file or config.config_path(), config.validate(candidate))
+        except (ValueError, OSError):
+            self.toast("Could not save the job preference")
+            GLib.idle_add(lambda: self.render_detail() and False)
+            return
+        self.configuration = candidate
+        if host["id"] in self.snapshots:
+            self.snapshots[host["id"]] = dict(self.snapshots[host["id"]], quiet_jobs=sorted(quiet))
+        # Not from inside the handler: rebuilding the page removes the check button that is still emitting.
+        GLib.idle_add(lambda: self.populate_hosts() and False)
 
     def render_overview(self):
         self.metric_widgets = None
@@ -2397,6 +2594,8 @@ class Fleetlight(Adw.Application):
             services.add(row)
         if not host.get("services") and not isinstance(failed, list):
             services.add(label("No services configured. Add unit names, user:<unit>, port:<number> or URLs in Settings.", "muted", wrap=True))
+        if online:
+            self.jobs_section(host, data)
         controls = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, min_children_per_line=1,
                                max_children_per_line=4, row_spacing=8, column_spacing=8)
         terminal = icon_button("Open terminal", "utilities-terminal-symbolic")
@@ -3388,7 +3587,7 @@ class Fleetlight(Adw.Application):
             self.timer = GLib.timeout_add_seconds(candidate.get("refresh_seconds", 60), self.auto_check)
             self.sync_feed_server()
             dialog.close()
-            if self.selected not in {h["id"] for h in candidate["hosts"]} | {s["id"] for s in sites.configured(candidate)} | {OVERVIEW, SOFTWARE, TIMELINE}:
+            if self.selected not in {h["id"] for h in candidate["hosts"]} | {s["id"] for s in sites.configured(candidate)} | {OVERVIEW, SOFTWARE, TIMELINE, JOBS}:
                 self.selected = OVERVIEW
             self.populate_hosts()
             self.render_agents()

@@ -18,6 +18,8 @@ def state_path():
 
 
 AGENTS = ("codex", "cursor", "claude")
+# A systemd unit (system or user) or a launchd label, as the scheduled-jobs probe names them.
+JOB_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@:\\-]{0,199}")
 
 
 def default_config():
@@ -114,6 +116,10 @@ def validate(config):
         optional = host.get("optional_services", [])
         if not isinstance(optional, list) or any(not isinstance(s, str) or s not in services for s in optional):
             raise ValueError("optional_services must be a list of configured service names")
+        quiet = host.get("quiet_jobs", [])
+        if not isinstance(quiet, list) or len(quiet) > 80 or any(
+                not isinstance(job, str) or not JOB_NAME.fullmatch(job) for job in quiet):
+            raise ValueError("quiet_jobs must list scheduled job names (systemd units or launchd labels)")
     if "sites" in config:
         sites = config["sites"]
         if not isinstance(sites, list) or len(sites) > 16:

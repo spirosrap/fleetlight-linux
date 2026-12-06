@@ -12,6 +12,7 @@ import time
 import uuid
 
 from .config import atomic_json, state_path, validate
+from .jobs import issues as job_issues
 
 
 def run_process(argv, timeout=25):
@@ -78,7 +79,8 @@ def probe_host(host):
         if data.get("nonce") != nonce or data.get("schema") != 1:
             raise ValueError("Invalid probe receipt")
         data.pop("nonce", None)
-        data.update(optional_services=host.get("optional_services", []), id=host["id"], status="online", check_ms=round(1000 * (time.monotonic() - start)))
+        data.update(optional_services=host.get("optional_services", []), quiet_jobs=host.get("quiet_jobs", []),
+                    id=host["id"], status="online", check_ms=round(1000 * (time.monotonic() - start)))
         return data
     except (OSError, TimeoutError, ValueError, TypeError):
         return {**base, "error": "Check timed out or returned an invalid receipt"}
@@ -114,6 +116,7 @@ def issues(snapshot):
         if isinstance(item, dict) and item.get("name"):
             result.append(str(item["name"]) + " is not updating: " + str(item.get("reason") or "no update is being installed"))
     result.extend(service_issues(snapshot))
+    result.extend(job_issues(snapshot))
     result.extend(tailscale_issues(snapshot.get("tailscale")))
     result.extend(crash_issues(snapshot.get("crashes"), snapshot.get("oom_events"), seen_until=snapshot.get("crashes_seen_until") or 0))
     result.extend(pressure_issues(snapshot.get("pressure")))
