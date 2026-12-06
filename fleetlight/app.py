@@ -387,9 +387,11 @@ def reset_wordings(countdown, day, short_day):
 
 
 def plan_wordings(plan):
-    """A plan's name in capitals, then without its price, so "MAX 5X $100" narrows to "MAX 5X" rather than "MAX 5X $1…"."""
+    """A plan's name in capitals, then without its price, so "MAX 5X $100" narrows to "MAX 5X" rather than "MAX 5X $1…";
+    "X SUBSCRIPTION PREMIUM" narrows to its tier."""
     text = str(plan).upper()
-    return wordings(text, " ".join(word for word in text.split() if not word.startswith("$")))
+    bare = " ".join(word for word in text.split() if not word.startswith("$"))
+    return wordings(text, bare, bare.replace("X SUBSCRIPTION ", "", 1))
 
 
 def quota_tone(left):

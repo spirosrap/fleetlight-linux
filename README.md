@@ -32,6 +32,10 @@ All screenshots use fictional demo data. The parallel update view shows three si
 
 ![Three computers updating concurrently, with their phases and the Stop queued updates control](docs/screenshot-parallel-updates.png)
 
+## Version 0.15.1
+
+- Cursor's plans are sold as tiers of The X Subscription (with Grok, Grok Bot and X) since October 2026, and for an account on it Cursor names only the tier. The agent quota card said "Premium", which read as the old X Premium; it now says "X Subscription Premium" (likewise Plus, Super and Ultra), and narrows to the tier when space is short. Plans bought before the change keep their own names and prices.
+
 ## Version 0.15.0
 
 - **Scheduled jobs.** A new page (Ctrl+J) lists the jobs that run on a schedule across the fleet: systemd timers on Linux, the system's and the ones in your user session, and on a Mac the scheduled agents in `~/Library/LaunchAgents`. Each job shows its schedule in words ("Daily at 03:30", "Sundays at 04:30", "Every 6 h"), when it runs next, and how its last run went: when it ended, how long it took, or for a failure the exit status, how many runs in a row have failed, when the last good run was, and the line of its output most likely to say why ("Your data directory is invalid."). A job running far longer than it usually takes (three times as long, and half an hour more) is marked, without an alert. Failing and running jobs come first; your own jobs follow by computer, and the jobs that come with the system are a click away.

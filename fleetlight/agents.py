@@ -445,14 +445,23 @@ def summarize_cursor(payload, plan=None):
     return remaining, detail
 
 
+# Since 12 October 2026 Cursor is sold as a tier of The X Subscription, one plan with Grok, Grok Bot and X. For an account
+# on it ("isMerged") Cursor's plan info names only the tier and no price, so "Premium" alone read as the old X Premium.
+X_SUBSCRIPTION_TIERS = ("Plus", "Premium", "Super", "Ultra")
+
+
 def cursor_plan_name(payload):
     info = payload.get("planInfo") if isinstance(payload, dict) else None
     name = info.get("planName") if isinstance(info, dict) else None
     if not isinstance(name, str) or not name.strip():
         return None
+    name = name.strip()
     price = info.get("price")
     price = price.split("/")[0].strip() if isinstance(price, str) else ""
-    return name.strip() + (" " + price if price else "")
+    tier = next((tier for tier in X_SUBSCRIPTION_TIERS if tier.lower() == name.lower()), None)
+    if tier and not price and payload.get("isMerged") is True:
+        return "X Subscription " + tier
+    return name + (" " + price if price else "")
 
 
 def cursor_request(url, token):

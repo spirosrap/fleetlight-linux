@@ -157,6 +157,12 @@ class AgentQuotaTests(unittest.TestCase):
         self.assertIsNone(agents.cursor_plan_name({"planInfo": {"planName": "  "}}))
         self.assertIsNone(agents.cursor_plan_name({"planInfo": None}))
         self.assertIsNone(agents.cursor_plan_name([]))
+        # A Cursor plan sold as a tier of The X Subscription (October 2026) is named by the subscription.
+        merged = {"planInfo": {"planName": "Premium", "price": ""}, "isMerged": True}
+        self.assertEqual(agents.cursor_plan_name(merged), "X Subscription Premium")
+        self.assertEqual(agents.cursor_plan_name({**merged, "planInfo": {"planName": "super"}}), "X Subscription Super")
+        self.assertEqual(agents.cursor_plan_name({**merged, "isMerged": False}), "Premium")
+        self.assertEqual(agents.cursor_plan_name({**merged, "planInfo": {"planName": "Ultra", "price": "$200/mo"}}), "Ultra $200")
 
     def test_cursor_window_label_follows_the_plan_period(self):
         self.assertEqual(agents.cursor_window_label({"planInfo": {"includedUsagePeriod": "INCLUDED_USAGE_PERIOD_WEEKLY"}}), "weekly")
