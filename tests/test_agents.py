@@ -316,19 +316,24 @@ class AgentQuotaTests(unittest.TestCase):
             {"window": "weekly", "remaining_fraction": 0.42, "reset_time": "2030-01-06T11:10:07Z"},
             {"window": "5h", "remaining_fraction": 0.97, "reset_time": "2030-01-01T20:37:30Z"}]}])
         completed = mock.Mock(stdout=json.dumps(payload), stderr="", returncode=0)
+        # The tier is asked of agy itself; stubbed, so no test ever opens a session in a real agy.
         with mock.patch.object(agents, "which", return_value="/usr/bin/agy"), \
+                mock.patch.object(agents, "agy_tier", return_value="Google AI Pro"), \
+                mock.patch.dict(agents.google_profile, {"at": 0.0, "plan": None}), \
                 mock.patch.object(agents.subprocess, "run", return_value=completed) as run:
             result = agents.collect_google()
         command = run.call_args.args[0]
         self.assertEqual(command[1:3], ["--log-file", agents.os.devnull])
         self.assertEqual(command[3:], ["usage", "--json"])
-        self.assertEqual((result["name"], result["state"], result["remaining_percent"]), ("Google AI", "ok", 42))
+        self.assertEqual((result["name"], result["state"], result["remaining_percent"], result["plan"]),
+                         ("Google AI", "ok", 42, "Google AI Pro"))
 
     def test_google_ai_without_agy_or_a_sign_in_says_what_to_do(self):
         with mock.patch.object(agents, "which", return_value=None):
             self.assertIn("Install the Antigravity CLI", agents.collect_google()["detail"])
         signed_out = mock.Mock(stdout="", stderr="Error: not signed in. Run agy to log in.", returncode=1)
         with mock.patch.object(agents, "which", return_value="/usr/bin/agy"), \
+                mock.patch.object(agents, "agy_tier", return_value=None), \
                 mock.patch.object(agents.subprocess, "run", return_value=signed_out):
             result = agents.collect_google()
         self.assertEqual((result["state"], result["name"]), ("unavailable", "Google AI"))
@@ -341,3 +346,86 @@ class AgentQuotaTests(unittest.TestCase):
             agents.collect(["google"])
             agents.collect(["google"])
         self.assertEqual(len(calls), 1)
+
+    def test_google_ai_renewal_comes_from_the_configured_billing_day(self):
+        payload = self.agy_usage([{"name": "Gemini Models", "buckets": [
+            {"window": "weekly", "remaining_fraction": 0.5, "reset_time": "2030-01-06T11:10:07Z"}]}])
+        completed = mock.Mock(stdout=json.dumps(payload), stderr="", returncode=0)
+        with mock.patch.object(agents, "which", return_value="/usr/bin/agy"), \
+                mock.patch.object(agents, "agy_tier", return_value=None), \
+                mock.patch.object(agents.subprocess, "run", return_value=completed):
+            plain = agents.collect_google()
+            dated = agents.collect_google(billing_day=18)
+        # Google reports no renewal, so without a configured day the card shows none rather than a guess.
+        self.assertNotIn("renewal", plain)
+        renews = time.localtime(dated["renewal"]["at"])
+        self.assertEqual((renews.tm_mday, renews.tm_hour, renews.tm_min), (18, 0, 0))
+        self.assertGreater(dated["renewal"]["at"], time.time())
+        self.assertFalse(dated["renewal"]["ends"])
+        self.assertNotIn("estimated", dated["renewal"])
+
+    def test_the_quota_round_hands_each_agent_its_own_billing_day(self):
+        seen = {}
+        def google(**kwargs):
+            seen["google"] = kwargs
+            return {"id": "google", "state": "ok"}
+        def claude(**kwargs):
+            seen["claude"] = kwargs
+            return {"id": "claude", "state": "ok"}
+        with mock.patch.dict(agents.COLLECTORS, {"google": google, "claude": claude}), \
+                mock.patch.dict(agents.google_schedule, {"next": 0.0}), \
+                mock.patch.dict(agents.claude_schedule, {"next": 0.0, "delay": agents.CLAUDE_INTERVAL}):
+            agents.collect(["google", "claude"], claude_billing_day=9, google_billing_day=21)
+        self.assertEqual(seen, {"google": {"billing_day": 21}, "claude": {"billing_day": 9}})
+
+    FAKE_AGY = """#!/usr/bin/env python3
+import json, os, sys
+with open(os.environ["FAKE_AGY_LOG"], "a") as log:
+    log.write(json.dumps(sys.argv[1:]) + "\\n")
+if "acp" in sys.argv[1:]:
+    for line in sys.stdin:
+        message = json.loads(line)
+        result = {}
+        if message["method"] == "initialize":
+            result = {"protocolVersion": 1, "_meta": {"antigravity": {"tier": True}}}
+        elif message["method"] == "session/new":
+            result = {"sessionId": os.environ["FAKE_AGY_SESSION"], "_meta": {"antigravity": {"tier": {"name": "Google AI Pro", "id": "g1-pro-tier"}}}}
+        print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
+"""
+
+    def run_fake_agy(self, session):
+        import os, stat, tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            agy, log = os.path.join(folder, "agy"), os.path.join(folder, "calls")
+            with open(agy, "w") as handle:
+                handle.write(self.FAKE_AGY)
+            os.chmod(agy, stat.S_IRWXU)
+            with mock.patch.dict(os.environ, {"FAKE_AGY_LOG": log, "FAKE_AGY_SESSION": session}):
+                tier = agents.agy_tier(agy)
+            with open(log) as handle:
+                calls = [json.loads(line) for line in handle]
+        return tier, calls
+
+    def test_google_ai_tier_comes_from_agy_and_its_session_is_deleted_again(self):
+        session = "453e470d-8b4d-45d6-a0a7-37f9b72a3d2b"
+        tier, calls = self.run_fake_agy(session)
+        self.assertEqual(tier, "Google AI Pro")
+        self.assertEqual(calls, [["--log-file", agents.os.devnull, "acp"],
+                                 ["--log-file", agents.os.devnull, "conversations", "clean", "--yes", session]])
+
+    def test_only_a_well_formed_session_id_is_handed_to_agys_clean_command(self):
+        tier, calls = self.run_fake_agy("--older-than=0d")
+        self.assertEqual(tier, "Google AI Pro")
+        self.assertEqual(calls, [["--log-file", agents.os.devnull, "acp"]])
+
+    def test_google_ai_plan_is_asked_rarely_and_kept_when_agy_cannot_say(self):
+        answers = iter(["Google AI Pro", None])
+        with mock.patch.object(agents, "agy_tier", side_effect=lambda agy: next(answers)) as asked, \
+                mock.patch.dict(agents.google_profile, {"at": 0.0, "plan": None}):
+            self.assertEqual(agents.google_plan("/usr/bin/agy"), "Google AI Pro")
+            self.assertEqual(agents.google_plan("/usr/bin/agy"), "Google AI Pro")
+            self.assertEqual(asked.call_count, 1)
+            agents.google_profile["at"] = 0.0
+            self.assertEqual(agents.google_plan("/usr/bin/agy"), "Google AI Pro")
+            self.assertEqual(asked.call_count, 2)
+

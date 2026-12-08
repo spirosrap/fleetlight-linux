@@ -1,3 +1,3 @@
 """Fleetlight: a native Linux fleet dashboard."""
 
-__version__ = "0.16.0"
+__version__ = "0.16.1"

@@ -68,6 +68,18 @@ class ConfigurationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             config.validate(value)
 
+    def test_google_billing_day_is_optional_and_a_day_of_the_month(self):
+        self.assertIsNone(config.google_billing_day(config.default_config()))
+        value = config.default_config()
+        value["google_billing_day"] = 21
+        self.assertEqual(config.google_billing_day(config.validate(value)), 21)
+        value["google_billing_day"] = None
+        self.assertIsNone(config.google_billing_day(config.validate(value)))
+        for bad in (0, 32, "21", 21.0, True):
+            value["google_billing_day"] = bad
+            with self.assertRaises(ValueError):
+                config.validate(value)
+
     def test_claude_billing_day_is_optional_and_a_day_of_the_month(self):
         self.assertIsNone(config.claude_billing_day(config.default_config()))
         value = config.default_config()

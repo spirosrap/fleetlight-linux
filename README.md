@@ -32,6 +32,11 @@ All screenshots use fictional demo data. The parallel update view shows three si
 
 ![Three computers updating concurrently, with their phases and the Stop queued updates control](docs/screenshot-parallel-updates.png)
 
+## Version 0.16.1
+
+- The Google AI card names the subscription ("Google AI Pro", "Google AI Ultra"), narrowing to "AI PRO" and then "PRO" on a narrow card. agy reports the tier when it opens a session over the Agent Client Protocol, so Fleetlight opens one every six hours, reads the tier and has agy delete that session again (`agy conversations clean`, by its exact id), leaving the conversation list as it was.
+- **Google AI billing day.** Google reports no renewal date, so Settings › Agent quota has a Google AI billing day (`google_billing_day` in `fleet.json`, a day of the month like Claude's), and the card then says when the plan renews.
+
 ## Version 0.16.0
 
 - **Google AI quota.** A fourth agent card shows a Google AI subscription's allowance as the Antigravity CLI (`agy`) reports it: the Gemini models' 5-hour and weekly windows, with the Claude and GPT models Antigravity also offers folded into the same two rows as a second bar and percentage, so the row of cards keeps its height. A window nothing has used yet shows no reset time. It is read with `agy usage` every five minutes, without leaving a log file behind, and is off until you switch on Settings › Agent quota › Show Google AI (`"google": true` under `agents`). agy does not report the subscription's tier, so the card names no plan.

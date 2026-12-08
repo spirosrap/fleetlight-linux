@@ -8,11 +8,13 @@ import re
 from pathlib import Path
 import platform
 import queue
+import select
 import shutil
 import signal
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -30,6 +32,11 @@ NAMES = ("codex", "cursor", "claude", "google")
 # reports it. Each check starts agy for a few seconds, so read it as rarely as Claude's.
 GOOGLE_INTERVAL = 300
 google_schedule = {"next": 0.0}
+# The subscription's name ("Google AI Pro") as agy itself reports it when a session opens over the Agent
+# Client Protocol. The tier rarely changes, so it is asked every six hours and the last name found is kept.
+GOOGLE_TIER_INTERVAL = 6 * 3600
+google_profile = {"at": 0.0, "plan": None}
+SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 GOOGLE_WINDOWS = {"5h": 0, "daily": 1, "weekly": 2}
 CURSOR_USAGE = "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage"
 CURSOR_PLAN = "https://api2.cursor.sh/aiserver.v1.DashboardService/GetPlanInfo"
@@ -745,7 +752,89 @@ def summarize_google(payload):
     return windows
 
 
-def collect_google():
+class AcpClient:
+    """Requests to an Agent Client Protocol server on a process's standard input and output."""
+
+    def __init__(self, process):
+        self.process, self.buffer = process, b""
+
+    def line(self, deadline):
+        while b"\n" not in self.buffer:
+            remaining = deadline - time.time()
+            if remaining <= 0 or not select.select([self.process.stdout], [], [], remaining)[0]:
+                raise TimeoutError("agy acp")
+            chunk = os.read(self.process.stdout.fileno(), 65536)
+            if not chunk:
+                raise ConnectionError("agy acp")
+            self.buffer += chunk
+        line, self.buffer = self.buffer.split(b"\n", 1)
+        return line
+
+    def request(self, ident, method, params, deadline):
+        self.process.stdin.write((json.dumps({"jsonrpc": "2.0", "id": ident, "method": method, "params": params}) + "\n").encode())
+        self.process.stdin.flush()
+        while True:
+            try:
+                message = json.loads(self.line(deadline))
+            except ValueError:
+                continue
+            if isinstance(message, dict) and message.get("id") == ident:
+                if message.get("error"):
+                    raise ConnectionError(method)
+                return message.get("result") if isinstance(message.get("result"), dict) else {}
+
+
+def agy_tier(agy):
+    """The Google AI tier agy reports when a session opens, or None. agy keeps every session it opens, so the
+    one opened here, which never gets a prompt, is deleted again with agy's own command, by its exact id."""
+    session, tier = None, None
+    with tempfile.TemporaryDirectory(prefix="fleetlight-agy-") as folder:
+        try:
+            process = subprocess.Popen([agy, "--log-file", os.devnull, "acp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                       stderr=subprocess.DEVNULL, env=environment(), cwd=folder, bufsize=0)
+        except OSError:
+            return None
+        try:
+            client, deadline = AcpClient(process), time.time() + 40
+            client.request(1, "initialize", {"protocolVersion": 1, "clientCapabilities": {}}, deadline)
+            result = client.request(2, "session/new", {"cwd": folder, "mcpServers": []}, deadline)
+            session = result.get("sessionId")
+            meta = result.get("_meta") if isinstance(result.get("_meta"), dict) else {}
+            tier = (meta.get("antigravity") or {}).get("tier") if isinstance(meta.get("antigravity"), dict) else None
+            if isinstance(session, str):
+                try:
+                    client.request(3, "session/close", {"sessionId": session}, time.time() + 5)
+                except (TimeoutError, ConnectionError, OSError):
+                    pass
+        except (TimeoutError, ConnectionError, OSError, ValueError):
+            pass
+        finally:
+            process.kill()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            if isinstance(session, str) and SESSION_ID.fullmatch(session):
+                try:
+                    subprocess.run([agy, "--log-file", os.devnull, "conversations", "clean", "--yes", session],
+                                   capture_output=True, timeout=30, env=environment(), stdin=subprocess.DEVNULL)
+                except (OSError, subprocess.SubprocessError):
+                    pass
+    name = tier.get("name") if isinstance(tier, dict) else None
+    return name.strip() if isinstance(name, str) and name.strip() else None
+
+
+def google_plan(agy):
+    now = time.time()
+    if now - google_profile["at"] >= GOOGLE_TIER_INTERVAL:
+        google_profile["at"] = now
+        plan = agy_tier(agy)
+        if plan:
+            google_profile["plan"] = plan
+    return google_profile["plan"]
+
+
+def collect_google(billing_day=None):
     agy = which("agy")
     if not agy:
         return unavailable("google", "Install the Antigravity CLI (agy) and sign in to read Google AI quota") | {"name": "Google AI"}
@@ -767,8 +856,16 @@ def collect_google():
                   "Google AI usage could not be checked")
         return unavailable("google", detail) | {"name": "Google AI"}
     tightest = min(windows, key=lambda item: item["remaining_percent"])
-    return {"id": "google", "name": "Google AI", "state": "ok", "remaining_percent": tightest["remaining_percent"],
-            "detail": " · ".join(format_codex_window(item) for item in windows), "windows": windows}
+    result = {"id": "google", "name": "Google AI", "state": "ok", "remaining_percent": tightest["remaining_percent"],
+              "detail": " · ".join(format_codex_window(item) for item in windows), "windows": windows}
+    plan = google_plan(agy)
+    if plan:
+        result["plan"] = plan
+    # Neither agy nor any Google service Fleetlight reads reports the renewal, so it comes from Settings.
+    renewal = claude_configured_renewal(billing_day)
+    if renewal:
+        result["renewal"] = renewal
+    return result
 
 
 COLLECTORS = {"codex": collect_codex, "cursor": collect_cursor, "claude": collect_claude,
@@ -785,7 +882,7 @@ def schedule_claude(item, now):
     claude_schedule.update(next=now + delay, delay=delay)
 
 
-def collect(wanted=None, claude_billing_day=None):
+def collect(wanted=None, claude_billing_day=None, google_billing_day=None):
     now = time.time()
     names = [name for name in NAMES if name in (wanted or NAMES)
              and (name != "claude" or now >= claude_schedule["next"])
@@ -794,7 +891,8 @@ def collect(wanted=None, claude_billing_day=None):
     if not names:
         return result
     with ThreadPoolExecutor(max_workers=len(names)) as pool:
-        futures = {name: pool.submit(COLLECTORS[name], **({"billing_day": claude_billing_day} if name == "claude" and claude_billing_day else {}))
+        billing_days = {"claude": claude_billing_day, "google": google_billing_day}
+        futures = {name: pool.submit(COLLECTORS[name], **({"billing_day": billing_days[name]} if billing_days.get(name) else {}))
                    for name in names}
         for name, future in futures.items():
             try:
@@ -821,14 +919,12 @@ def demo_usage():
             ("codex", "Pro $200", [window("weekly", 64, 84)]),
             ("cursor", "Pro $20", [window("period", 41, 292, day=False)]),
             ("claude", "Max 5x $100", [window("5h", 72, 2.2), window("weekly", 90, 121)]),
-            ("google", "", [window("5h", 83, 3.1), window("5h Claude/GPT", 100, 3.1),
+            ("google", "Google AI Pro", [window("5h", 83, 3.1), window("5h Claude/GPT", 100, 3.1),
                             window("weekly", 58, 97), window("weekly Claude/GPT", 92, 97)])):
-        result[name] = {"id": name, "name": "Google AI" if name == "google" else name.title(), "state": "ok", "plan": plan or None,
+        result[name] = {"id": name, "name": "Google AI" if name == "google" else name.title(), "state": "ok", "plan": plan,
                         "remaining_percent": min(item["remaining_percent"] for item in windows),
                         "detail": " · ".join(format_codex_window(item) for item in windows), "windows": windows,
                         "renewal": {"at": now + 17 * 86400, "ends": False, "estimated": name == "claude"}}
-        if name == "google":
-            del result[name]["plan"], result[name]["renewal"]
     return result
 
 

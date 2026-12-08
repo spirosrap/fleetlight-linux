@@ -388,10 +388,11 @@ def reset_wordings(countdown, day, short_day):
 
 def plan_wordings(plan):
     """A plan's name in capitals, then without its price, so "MAX 5X $100" narrows to "MAX 5X" rather than "MAX 5X $1…";
-    "X SUBSCRIPTION PREMIUM" narrows to its tier."""
+    "X SUBSCRIPTION PREMIUM" narrows to its tier, "GOOGLE AI PRO" to "AI PRO" and then "PRO"."""
     text = str(plan).upper()
     bare = " ".join(word for word in text.split() if not word.startswith("$"))
-    return wordings(text, bare, bare.replace("X SUBSCRIPTION ", "", 1))
+    google = bare.removeprefix("GOOGLE ")
+    return wordings(text, bare, bare.replace("X SUBSCRIPTION ", "", 1), google, google.removeprefix("AI "))
 
 
 def quota_tone(left):
@@ -984,7 +985,7 @@ class Fleetlight(Adw.Application):
                 results[snapshot["id"]] = snapshot
                 GLib.idle_add(self.receive, snapshot)
             if wanted:
-                quota = threading.Thread(target=lambda: usage.update(agent_quota.collect(wanted, config.claude_billing_day(self.configuration))), daemon=True)
+                quota = threading.Thread(target=lambda: usage.update(agent_quota.collect(wanted, config.claude_billing_day(self.configuration), config.google_billing_day(self.configuration))), daemon=True)
                 quota.start()
             else:
                 quota = None
@@ -3430,7 +3431,8 @@ class Fleetlight(Adw.Application):
                    "auto_updates": config.auto_updates_enabled(self.configuration),
                    "mobile_feed": config.mobile_feed_enabled(self.configuration),
                    "agents": config.enabled_agents(self.configuration),
-                   "claude_billing_day": config.claude_billing_day(self.configuration)}
+                   "claude_billing_day": config.claude_billing_day(self.configuration),
+                   "google_billing_day": config.google_billing_day(self.configuration)}
 
         monitoring = Adw.PreferencesGroup(title="Monitoring", description="Full checks run for every computer on this interval. The local computer also refreshes live metrics every two seconds.")
         interval = Adw.SpinRow.new_with_range(15, 3600, 15)
@@ -3476,6 +3478,11 @@ class Fleetlight(Adw.Application):
         billing_day.set_subtitle("Day of the month the Claude plan renews, from claude.ai › Settings › Billing. 0 estimates it from the subscription's start date.")
         billing_day.set_value(initial["claude_billing_day"] or 0)
         agents_group.add(billing_day)
+        google_day = Adw.SpinRow.new_with_range(0, 31, 1)
+        google_day.set_title("Google AI billing day")
+        google_day.set_subtitle("Day of the month the Google AI plan renews, from Google One › Membership or Google Play › Subscriptions. 0 leaves the date off the card: Google does not report it.")
+        google_day.set_value(initial["google_billing_day"] or 0)
+        agents_group.add(google_day)
         page.add(agents_group)
 
         computers = Adw.PreferencesGroup(title="Computers", description="Reorder or remove a computer here, or add one with the + button. Computers can also be dragged in the sidebar. Names and services can be edited in the configuration file below.")
@@ -3559,7 +3566,8 @@ class Fleetlight(Adw.Application):
                           "auto_updates": auto_toggle.get_active(),
                           "mobile_feed": feed.get_active(),
                           "agents": {name: toggle.get_active() for name, toggle in agent_toggles.items()},
-                          "claude_billing_day": int(billing_day.get_value()) or None}
+                          "claude_billing_day": int(billing_day.get_value()) or None,
+                          "google_billing_day": int(google_day.get_value()) or None}
                 for key, value in chosen.items():
                     # A JSON edit wins unless the matching control was changed in this dialog.
                     if key == "appearance" and value == initial[key] and key not in candidate:
@@ -3568,6 +3576,11 @@ class Fleetlight(Adw.Application):
                         candidate[key] = value
                 if candidate.get("claude_billing_day") is None:
                     candidate.pop("claude_billing_day", None)
+                if candidate.get("google_billing_day") is None:
+                    candidate.pop("google_billing_day", None)
+                if config.google_billing_day(candidate) != initial["google_billing_day"]:
+                    # Google AI is read every five minutes; read it with the next check so the new date shows now.
+                    agent_quota.google_schedule["next"] = 0.0
                 if candidate.get("mobile_feed") is False:
                     candidate.pop("mobile_feed", None)
                 candidate = config.validate(candidate)

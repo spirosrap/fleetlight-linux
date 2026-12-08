@@ -38,6 +38,12 @@ def enabled_agents(configuration):
     return {name: bool(value.get(name, name not in AGENTS_OFF_BY_DEFAULT)) for name in AGENTS}
 
 
+def google_billing_day(configuration):
+    """Day of the month the Google AI plan renews (1-31), or None: nothing Fleetlight reads reports it."""
+    value = configuration.get("google_billing_day") if isinstance(configuration, dict) else None
+    return value if type(value) is int and 1 <= value <= 31 else None
+
+
 def claude_billing_day(configuration):
     """Day of the month the Claude plan renews (1-31), or None to estimate it from the subscription start."""
     value = configuration.get("claude_billing_day") if isinstance(configuration, dict) else None
@@ -84,6 +90,9 @@ def validate(config):
     if "claude_billing_day" in config and config["claude_billing_day"] is not None and (
             type(config["claude_billing_day"]) is not int or not 1 <= config["claude_billing_day"] <= 31):
         raise ValueError("claude_billing_day must be a day of the month between 1 and 31")
+    if "google_billing_day" in config and config["google_billing_day"] is not None and (
+            type(config["google_billing_day"]) is not int or not 1 <= config["google_billing_day"] <= 31):
+        raise ValueError("google_billing_day must be a day of the month between 1 and 31")
     if "agents" in config:
         agents = config["agents"]
         if not isinstance(agents, dict) or any(name not in AGENTS or type(enabled) is not bool for name, enabled in agents.items()):
