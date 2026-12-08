@@ -1238,7 +1238,10 @@ class Fleetlight(Adw.Application):
             body.set_hexpand(True)
             body.set_valign(Gtk.Align.CENTER)
             heading = box(False, 8)
-            heading.append(label(data.get("name") or name.title(), "row-title"))
+            title = label(data.get("name") or name.title(), "row-title")
+            if data.get("pool"):
+                title.set_tooltip_text(str(data["pool"]))
+            heading.append(title)
             if data.get("plan"):
                 plan = FittingLabel(plan_wordings(data["plan"]), "eyebrow", xalign=1)
                 plan.set_hexpand(True)
@@ -3466,8 +3469,10 @@ class Fleetlight(Adw.Application):
 
         agents_group = Adw.PreferencesGroup(title="Agent quota", description="Show remaining allowance from this computer’s signed-in sessions at the top of every page.")
         agent_toggles = {}
-        for name, title in (("codex", "Codex"), ("cursor", "Cursor"), ("claude", "Claude"), ("google", "Google AI")):
+        for name, title in (("codex", "Codex"), ("cursor", "Cursor or Grok"), ("claude", "Claude"), ("google", "Google AI")):
             toggle = Adw.SwitchRow(title="Show " + title)
+            if name == "cursor":
+                toggle.set_subtitle("Read through Cursor's sign-in. On The X Subscription the card is named Grok: Grok and Cursor share its weekly pool")
             if name == "google":
                 toggle.set_subtitle("Gemini, and the Claude and GPT models of Antigravity, read through the Antigravity CLI (agy)")
             toggle.set_active(initial["agents"][name])

@@ -531,6 +531,11 @@ def collect_cursor():
     plan = cursor_plan_name(plan_payload) if plan_payload else None
     if plan:
         result["plan"] = plan
+    if plan and plan.startswith("X Subscription "):
+        # On The X Subscription, Grok and Cursor draw on one weekly pool: the card is the subscription's, named
+        # after Grok, though Cursor's sign-in is what reads it.
+        result["name"] = "Grok"
+        result["pool"] = "One weekly pool for Grok and Cursor on The X Subscription, read through Cursor's sign-in"
     renewal = (cursor_renewal(plan_payload) if plan_payload else None) or cursor_renewal(payload)
     if renewal:
         result["renewal"] = renewal

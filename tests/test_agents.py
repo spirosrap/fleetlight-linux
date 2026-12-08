@@ -201,6 +201,9 @@ class AgentQuotaTests(unittest.TestCase):
                 mock.patch.object(agents, "cursor_request", side_effect=lambda url, token: requests[url]):
             result = agents.collect_cursor()
         self.assertEqual(result["plan"], "Premium")
+        # A Cursor plan of its own keeps the Cursor name.
+        self.assertEqual(result["name"], "Cursor")
+        self.assertNotIn("pool", result)
         self.assertEqual(result["windows"][0]["label"], "weekly")
         self.assertEqual(result["windows"][0]["reset_day"], time.strftime("%a %d %b %H:%M", time.localtime(int(reset))))
         self.assertAlmostEqual(result["windows"][0]["reset_at"], int(reset), delta=1)
@@ -428,4 +431,17 @@ if "acp" in sys.argv[1:]:
             agents.google_profile["at"] = 0.0
             self.assertEqual(agents.google_plan("/usr/bin/agy"), "Google AI Pro")
             self.assertEqual(asked.call_count, 2)
+
+    def test_an_x_subscription_card_is_named_grok_for_the_pool_grok_and_cursor_share(self):
+        reset = time.time() + 6 * 86400
+        usage = {"planUsage": {"totalPercentUsed": 8}, "billingCycleEnd": str(int(reset * 1000))}
+        plan = {"planInfo": {"planName": "Premium", "price": "", "includedUsagePeriod": "INCLUDED_USAGE_PERIOD_WEEKLY",
+                             "includedUsageResetsAt": str(int(reset * 1000))}, "isMerged": True}
+        requests = {agents.CURSOR_USAGE: usage, agents.CURSOR_PLAN: plan}
+        with mock.patch.object(agents, "cursor_token", return_value="token"), \
+                mock.patch.object(agents, "cursor_request", side_effect=lambda url, token: requests[url]):
+            result = agents.collect_cursor()
+        self.assertEqual((result["id"], result["name"], result["plan"]), ("cursor", "Grok", "X Subscription Premium"))
+        self.assertIn("Grok and Cursor", result["pool"])
+        self.assertEqual(result["remaining_percent"], 92)
 

@@ -32,6 +32,10 @@ All screenshots use fictional demo data. The parallel update view shows three si
 
 ![Three computers updating concurrently, with their phases and the Stop queued updates control](docs/screenshot-parallel-updates.png)
 
+## Version 0.16.2
+
+- On The X Subscription, Grok and Cursor draw on one weekly pool, so the card read through Cursor's sign-in is now named **Grok** for such an account, with a tooltip saying the pool is shared with Cursor. A Cursor plan of its own keeps the Cursor name. The setting is now Show Cursor or Grok.
+
 ## Version 0.16.1
 
 - The Google AI card names the subscription ("Google AI Pro", "Google AI Ultra"), narrowing to "AI PRO" and then "PRO" on a narrow card. agy reports the tier when it opens a session over the Agent Client Protocol, so Fleetlight opens one every six hours, reads the tier and has agy delete that session again (`agy conversations clean`, by its exact id), leaving the conversation list as it was.

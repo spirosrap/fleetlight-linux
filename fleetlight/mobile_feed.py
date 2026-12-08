@@ -497,6 +497,7 @@ def agent_quota(usage, enabled=None):
                  "remainingPercent": whole(item.get("remaining_percent")),
                  "detail": redact(item["detail"]) if item.get("state") != "ok" and item.get("detail") else None,
                  "stale": redact(item["stale"]) if item.get("stale") else None, "windows": windows,
+                 "pool": redact(item["pool"]) if item.get("pool") else None,
                  "renewalAt": iso(renewal.get("at")), "renewalEnds": bool(renewal.get("ends")) if renewal.get("at") else None,
                  "checkedAt": iso(item.get("checked_at"))}
         result.append({key: value for key, value in entry.items() if value is not None})
