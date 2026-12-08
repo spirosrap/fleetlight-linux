@@ -7,17 +7,19 @@ from fleetlight import agents, config
 
 
 class AgentQuotaTests(unittest.TestCase):
-    def test_defaults_enable_every_agent(self):
-        everything = {"codex": True, "cursor": True, "claude": True}
-        self.assertEqual(config.enabled_agents(config.default_config()), everything)
-        self.assertEqual(config.enabled_agents({"version": 1, "hosts": []}), everything)
+    def test_defaults_enable_every_agent_but_google_ai(self):
+        # Google AI is read through the Antigravity CLI, which most computers lack, so it waits to be switched on.
+        expected = {"codex": True, "cursor": True, "claude": True, "google": False}
+        self.assertEqual(config.enabled_agents(config.default_config()), expected)
+        self.assertEqual(config.enabled_agents({"version": 1, "hosts": []}), expected)
 
     def test_agent_toggles_are_validated(self):
         value = config.default_config()
         value["agents"] = {"codex": False, "cursor": True}
-        self.assertEqual(config.enabled_agents(config.validate(value)), {"codex": False, "cursor": True, "claude": True})
-        value["agents"] = {"claude": False}
-        self.assertEqual(config.enabled_agents(config.validate(value))["claude"], False)
+        self.assertEqual(config.enabled_agents(config.validate(value)),
+                         {"codex": False, "cursor": True, "claude": True, "google": False})
+        value["agents"] = {"claude": False, "google": True}
+        self.assertEqual(config.enabled_agents(config.validate(value)), {"codex": True, "cursor": True, "claude": False, "google": True})
         value["agents"] = {"gemini": True}
         with self.assertRaises(ValueError):
             config.validate(value)
@@ -277,3 +279,65 @@ class AgentQuotaTests(unittest.TestCase):
         self.assertIsNone(agents.codex_product_name({"entitlement": {"subscription_plan": "unknown"}}))
         self.assertIsNone(agents.codex_product_name({"entitlement": None}))
         self.assertIsNone(agents.codex_product_name([]))
+
+    def agy_usage(self, groups):
+        return {"conversation_id": "", "status": "SUCCESS", "response": "",
+                "command": {"name": "usage", "data": {"description": "", "groups": groups}}}
+
+    def test_google_ai_windows_fold_other_model_groups_into_the_gemini_rows(self):
+        payload = self.agy_usage([
+            {"name": "Gemini Models", "buckets": [
+                {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.5849, "reset_time": "2030-01-06T11:10:07Z"},
+                {"id": "gemini-5h", "window": "5h", "remaining_fraction": 1, "reset_time": "2030-01-01T20:37:30Z"}]},
+            {"name": "Claude and GPT models", "buckets": [
+                {"id": "3p-weekly", "window": "weekly", "remaining_fraction": 0.08, "reset_time": "2030-01-06T11:10:07Z"},
+                {"id": "3p-5h", "window": "5h", "remaining_fraction": 1, "reset_time": "1970-01-01T00:00:00Z"}]}])
+        windows = agents.summarize_google(payload)
+        self.assertEqual([(item["label"], item["remaining_percent"]) for item in windows],
+                         [("5h", 100), ("weekly", 58), ("5h Claude/GPT", 100), ("weekly Claude/GPT", 8)])
+        # A window nothing has used yet has not started: agy gives it the epoch, which is no reset at all.
+        self.assertIsNone(windows[2]["reset_at"])
+        self.assertEqual(windows[2]["reset"], "")
+        self.assertIsNotNone(windows[1]["reset_at"])
+
+    def test_google_ai_card_keeps_two_rows(self):
+        from fleetlight.app import group_windows
+        payload = self.agy_usage([
+            {"name": "Gemini Models", "buckets": [{"window": "weekly", "remaining_fraction": 0.6, "reset_time": "2030-01-06T11:10:07Z"},
+                                                  {"window": "5h", "remaining_fraction": 0.9, "reset_time": "2030-01-01T20:37:30Z"}]},
+            {"name": "Claude and GPT models", "buckets": [{"window": "weekly", "remaining_fraction": 1, "reset_time": "1970-01-01T00:00:00Z"},
+                                                          {"window": "5h", "remaining_fraction": 1, "reset_time": "1970-01-01T00:00:00Z"}]}])
+        rows = group_windows(agents.summarize_google(payload))
+        self.assertEqual([(row["label"], [extra["name"] for extra in row.get("extras", [])]) for row in rows],
+                         [("5h", ["Claude/GPT"]), ("weekly", ["Claude/GPT"])])
+
+    def test_google_ai_reads_agy_without_leaving_a_log_and_reports_the_tightest_window(self):
+        payload = self.agy_usage([{"name": "Gemini Models", "buckets": [
+            {"window": "weekly", "remaining_fraction": 0.42, "reset_time": "2030-01-06T11:10:07Z"},
+            {"window": "5h", "remaining_fraction": 0.97, "reset_time": "2030-01-01T20:37:30Z"}]}])
+        completed = mock.Mock(stdout=json.dumps(payload), stderr="", returncode=0)
+        with mock.patch.object(agents, "which", return_value="/usr/bin/agy"), \
+                mock.patch.object(agents.subprocess, "run", return_value=completed) as run:
+            result = agents.collect_google()
+        command = run.call_args.args[0]
+        self.assertEqual(command[1:3], ["--log-file", agents.os.devnull])
+        self.assertEqual(command[3:], ["usage", "--json"])
+        self.assertEqual((result["name"], result["state"], result["remaining_percent"]), ("Google AI", "ok", 42))
+
+    def test_google_ai_without_agy_or_a_sign_in_says_what_to_do(self):
+        with mock.patch.object(agents, "which", return_value=None):
+            self.assertIn("Install the Antigravity CLI", agents.collect_google()["detail"])
+        signed_out = mock.Mock(stdout="", stderr="Error: not signed in. Run agy to log in.", returncode=1)
+        with mock.patch.object(agents, "which", return_value="/usr/bin/agy"), \
+                mock.patch.object(agents.subprocess, "run", return_value=signed_out):
+            result = agents.collect_google()
+        self.assertEqual((result["state"], result["name"]), ("unavailable", "Google AI"))
+        self.assertIn("Sign in to the Antigravity CLI", result["detail"])
+
+    def test_google_ai_is_checked_every_five_minutes_not_every_round(self):
+        calls = []
+        with mock.patch.dict(agents.COLLECTORS, {"google": lambda: calls.append(1) or {"id": "google", "state": "ok"}}), \
+                mock.patch.dict(agents.google_schedule, {"next": 0.0}):
+            agents.collect(["google"])
+            agents.collect(["google"])
+        self.assertEqual(len(calls), 1)

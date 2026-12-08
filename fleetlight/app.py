@@ -399,11 +399,12 @@ def quota_tone(left):
 
 
 def layered_bar(window, extras):
-    """One thin bar; a model's own share is drawn over it in the accent colour, the shorter on top."""
+    """One thin bar; a model's own share is drawn over it in the accent colour, the shorter on top
+    (the window's own colour on top when they are level, so a full bar still reads as the window's)."""
     left = window["remaining_percent"]
     layers = [(left, quota_tone(left), str(window.get("label", "")))]
     layers += [(item["remaining_percent"], "model", item["name"]) for item in extras]
-    layers.sort(key=lambda layer: -layer[0])
+    layers.sort(key=lambda layer: (-layer[0], layer[1] != "model"))
     bars = []
     for fraction, tone, _ in layers:
         bar = Gtk.ProgressBar(fraction=max(0, min(1, fraction / 100)), hexpand=True, valign=Gtk.Align.CENTER)
@@ -3463,8 +3464,10 @@ class Fleetlight(Adw.Application):
 
         agents_group = Adw.PreferencesGroup(title="Agent quota", description="Show remaining allowance from this computer’s signed-in sessions at the top of every page.")
         agent_toggles = {}
-        for name, title in (("codex", "Codex"), ("cursor", "Cursor"), ("claude", "Claude")):
+        for name, title in (("codex", "Codex"), ("cursor", "Cursor"), ("claude", "Claude"), ("google", "Google AI")):
             toggle = Adw.SwitchRow(title="Show " + title)
+            if name == "google":
+                toggle.set_subtitle("Gemini, and the Claude and GPT models of Antigravity, read through the Antigravity CLI (agy)")
             toggle.set_active(initial["agents"][name])
             agent_toggles[name] = toggle
             agents_group.add(toggle)

@@ -32,6 +32,11 @@ All screenshots use fictional demo data. The parallel update view shows three si
 
 ![Three computers updating concurrently, with their phases and the Stop queued updates control](docs/screenshot-parallel-updates.png)
 
+## Version 0.16.0
+
+- **Google AI quota.** A fourth agent card shows a Google AI subscription's allowance as the Antigravity CLI (`agy`) reports it: the Gemini models' 5-hour and weekly windows, with the Claude and GPT models Antigravity also offers folded into the same two rows as a second bar and percentage, so the row of cards keeps its height. A window nothing has used yet shows no reset time. It is read with `agy usage` every five minutes, without leaving a log file behind, and is off until you switch on Settings › Agent quota › Show Google AI (`"google": true` under `agents`). agy does not report the subscription's tier, so the card names no plan.
+- Where a model's own share of a window is level with the window, the bar now keeps the window's colour on top.
+
 ## Version 0.15.2
 
 - Claude Code updates follow Claude Code's own release channel, the one its built-in updater and installer read. npm's `latest` tag can trail it by days (2.1.339 sat under `next` while npm still named 2.1.337), so Fleetlight held every computer one release back while Claude Code itself kept saying an update was available. npm is now read only when that channel can't be.
@@ -265,7 +270,7 @@ All screenshots use fictional demo data. The parallel update view shows three si
 - Desktop notifications for computers that go offline or recover, and for services that stop; optional and on by default.
 - Circular resource gauges, interactive history charts and availability strips on each computer's page.
 - Optional automatic Codex CLI, Claude CLI, ChatGPT and Linux package updates from Settings. Off by default; computers are not restarted automatically.
-- Show remaining Codex, Cursor and Claude quota from this computer's signed-in sessions, with Settings toggles for each agent.
+- Show remaining Codex, Cursor, Claude and Google AI quota from this computer's signed-in sessions, with Settings toggles for each agent (Google AI through the Antigravity CLI, off until switched on).
 - Direct, concurrent SSH monitoring. The local computer is checked without SSH.
 - CPU use, disks, memory and swap, uptime, temperature, fan status, battery charge, top processes, failed systemd units, configured services and application versions.
 - Installed/latest application versions and in-app Codex CLI, Claude CLI and ChatGPT update buttons, including remote Apple Silicon Macs. Grok Bot (the Omarchy `grok-bot` package on Linux, `Grok Bot.app` on a Mac) is listed against the official x.ai release. On Linux it updates with the Linux packages, and the row says when x.ai has published a version Omarchy has not packaged yet; on a Mac Fleetlight installs the release itself.

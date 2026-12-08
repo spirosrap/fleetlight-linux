@@ -17,14 +17,16 @@ def state_path():
     return Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "fleetlight" / "history.json"
 
 
-AGENTS = ("codex", "cursor", "claude")
+AGENTS = ("codex", "cursor", "claude", "google")
+# Google AI quota is read through the Antigravity CLI, which most computers lack: shown once switched on.
+AGENTS_OFF_BY_DEFAULT = ("google",)
 # A systemd unit (system or user) or a launchd label, as the scheduled-jobs probe names them.
 JOB_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@:\\-]{0,199}")
 
 
 def default_config():
     return {"version": 1, "refresh_seconds": 60, "auto_updates": False, "notifications": True,
-            "agents": {"codex": True, "cursor": True, "claude": True}, "hosts": [
+            "agents": {"codex": True, "cursor": True, "claude": True, "google": False}, "hosts": [
         {"id": "local", "name": "This Computer", "local": True, "services": []}
     ]}
 
@@ -33,7 +35,7 @@ def enabled_agents(configuration):
     value = configuration.get("agents") if isinstance(configuration, dict) else {}
     if not isinstance(value, dict):
         value = {}
-    return {name: bool(value.get(name, True)) for name in AGENTS}
+    return {name: bool(value.get(name, name not in AGENTS_OFF_BY_DEFAULT)) for name in AGENTS}
 
 
 def claude_billing_day(configuration):
@@ -85,7 +87,7 @@ def validate(config):
     if "agents" in config:
         agents = config["agents"]
         if not isinstance(agents, dict) or any(name not in AGENTS or type(enabled) is not bool for name, enabled in agents.items()):
-            raise ValueError("agents must enable or disable only Codex, Cursor and Claude")
+            raise ValueError("agents must enable or disable only Codex, Cursor, Claude and Google AI")
     hosts = config.get("hosts")
     if not isinstance(hosts, list) or not 1 <= len(hosts) <= 32:
         raise ValueError("Configure between 1 and 32 computers")

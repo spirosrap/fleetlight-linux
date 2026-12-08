@@ -1,4 +1,4 @@
-"""Local Codex, Cursor and Claude remaining-quota checks. Never persist session tokens."""
+"""Local Codex, Cursor, Claude and Google AI remaining-quota checks. Never persist session tokens."""
 from concurrent.futures import ThreadPoolExecutor
 from calendar import monthrange
 from datetime import datetime, timezone
@@ -25,7 +25,12 @@ from . import net
 net.install()
 
 
-NAMES = ("codex", "cursor", "claude")
+NAMES = ("codex", "cursor", "claude", "google")
+# Google AI quota (Gemini, and the Claude and GPT models Antigravity also offers) as the Antigravity CLI
+# reports it. Each check starts agy for a few seconds, so read it as rarely as Claude's.
+GOOGLE_INTERVAL = 300
+google_schedule = {"next": 0.0}
+GOOGLE_WINDOWS = {"5h": 0, "daily": 1, "weekly": 2}
 CURSOR_USAGE = "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage"
 CURSOR_PLAN = "https://api2.cursor.sh/aiserver.v1.DashboardService/GetPlanInfo"
 CLAUDE_USAGE = "https://api.anthropic.com/api/oauth/usage"
@@ -707,7 +712,67 @@ def collect_claude(billing_day=None):
     return result
 
 
-COLLECTORS = {"codex": collect_codex, "cursor": collect_cursor, "claude": collect_claude}
+def google_group_name(name):
+    """"Claude and GPT models" as "Claude/GPT", a short name with no spaces so it can follow a window label."""
+    words = [word for word in str(name or "").split() if word.lower() != "models"]
+    return "/".join(" ".join(words).split(" and ")).replace(" ", "-") or "other"
+
+
+def summarize_google(payload):
+    """Windows from `agy usage --json`: the Gemini group's as "5h" and "weekly", every other group's
+    as "5h Claude/GPT", so the card folds them into the same rows."""
+    data = payload.get("command", {}).get("data") if isinstance(payload, dict) and isinstance(payload.get("command"), dict) else None
+    groups = [group for group in (data or {}).get("groups") or [] if isinstance(group, dict)]
+    if not groups:
+        return []
+    primary = next((group for group in groups if str(group.get("name", "")).lower().startswith("gemini")), groups[0])
+    windows = []
+    for group in [primary] + [group for group in groups if group is not primary]:
+        suffix = "" if group is primary else " " + google_group_name(group.get("name"))
+        buckets = [bucket for bucket in group.get("buckets") or [] if isinstance(bucket, dict)]
+        for bucket in sorted(buckets, key=lambda item: GOOGLE_WINDOWS.get(str(item.get("window")), 9)):
+            try:
+                remaining = max(0, min(100, round(float(bucket.get("remaining_fraction")) * 100)))
+            except (TypeError, ValueError):
+                continue
+            label = str(bucket.get("window") or "limit") + suffix
+            reset = iso_timestamp(bucket.get("reset_time"))
+            # A window nothing has used yet has not started; agy gives it the epoch as its reset.
+            reset = reset if reset and reset > 86400 else None
+            windows.append(claude_window(label, remaining, None) if reset is None else
+                           {"label": label, "remaining_percent": remaining, "reset_at": reset,
+                            "reset": until(reset), "reset_day": reset_day(reset)})
+    return windows
+
+
+def collect_google():
+    agy = which("agy")
+    if not agy:
+        return unavailable("google", "Install the Antigravity CLI (agy) and sign in to read Google AI quota") | {"name": "Google AI"}
+    try:
+        # agy writes a log file per run; this check sends it nowhere, so the user's own session logs are kept.
+        completed = subprocess.run([agy, "--log-file", os.devnull, "usage", "--json"], capture_output=True, text=True,
+                                   timeout=40, env=environment(), stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return unavailable("google", "Google AI usage could not be checked") | {"name": "Google AI"}
+    try:
+        payload = json.loads(completed.stdout)
+    except ValueError:
+        payload = None
+    windows = summarize_google(payload) if isinstance(payload, dict) and payload.get("status") == "SUCCESS" else []
+    if not windows:
+        text = (completed.stdout + completed.stderr).lower()
+        detail = ("Sign in to the Antigravity CLI (agy) to read Google AI quota"
+                  if any(word in text for word in ("sign in", "signed in", "log in", "login", "auth")) else
+                  "Google AI usage could not be checked")
+        return unavailable("google", detail) | {"name": "Google AI"}
+    tightest = min(windows, key=lambda item: item["remaining_percent"])
+    return {"id": "google", "name": "Google AI", "state": "ok", "remaining_percent": tightest["remaining_percent"],
+            "detail": " · ".join(format_codex_window(item) for item in windows), "windows": windows}
+
+
+COLLECTORS = {"codex": collect_codex, "cursor": collect_cursor, "claude": collect_claude,
+              "google": collect_google}
 
 
 def schedule_claude(item, now):
@@ -723,7 +788,8 @@ def schedule_claude(item, now):
 def collect(wanted=None, claude_billing_day=None):
     now = time.time()
     names = [name for name in NAMES if name in (wanted or NAMES)
-             and (name != "claude" or now >= claude_schedule["next"])]
+             and (name != "claude" or now >= claude_schedule["next"])
+             and (name != "google" or now >= google_schedule["next"])]
     result = {}
     if not names:
         return result
@@ -737,6 +803,8 @@ def collect(wanted=None, claude_billing_day=None):
                 result[name] = unavailable(name, "Quota check failed")
     if "claude" in result:
         schedule_claude(result["claude"], now)
+    if "google" in result:
+        google_schedule["next"] = now + GOOGLE_INTERVAL
     return result
 
 
@@ -752,11 +820,15 @@ def demo_usage():
     for name, plan, windows in (
             ("codex", "Pro $200", [window("weekly", 64, 84)]),
             ("cursor", "Pro $20", [window("period", 41, 292, day=False)]),
-            ("claude", "Max 5x $100", [window("5h", 72, 2.2), window("weekly", 90, 121)])):
-        result[name] = {"id": name, "name": name.title(), "state": "ok", "plan": plan,
+            ("claude", "Max 5x $100", [window("5h", 72, 2.2), window("weekly", 90, 121)]),
+            ("google", "", [window("5h", 83, 3.1), window("5h Claude/GPT", 100, 3.1),
+                            window("weekly", 58, 97), window("weekly Claude/GPT", 92, 97)])):
+        result[name] = {"id": name, "name": "Google AI" if name == "google" else name.title(), "state": "ok", "plan": plan or None,
                         "remaining_percent": min(item["remaining_percent"] for item in windows),
                         "detail": " · ".join(format_codex_window(item) for item in windows), "windows": windows,
                         "renewal": {"at": now + 17 * 86400, "ends": False, "estimated": name == "claude"}}
+        if name == "google":
+            del result[name]["plan"], result[name]["renewal"]
     return result
 
 
