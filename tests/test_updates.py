@@ -1015,5 +1015,31 @@ Unpacking hello (1.0)…
         self.assertIn('UPDATE:unsupported-processor', Path(updates.ROOT / 'updaters/cli_tool.sh').read_text())
 
 
+    def test_claude_release_follows_claude_codes_own_channel_before_npm(self):
+        # npm kept "latest" at 2.1.337 for days while Claude Code's own channel offered 2.1.339.
+        class Answer:
+            def __init__(self, body): self.body = body
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def read(self, limit=-1): return self.body
+
+        def answer(channel=None, npm=None):
+            def urlopen(request, timeout=None):
+                body = channel if request.full_url == updates.CLAUDE_RELEASE else npm
+                if body is None:
+                    raise OSError("unreachable")
+                return Answer(body)
+            return urlopen
+
+        npm = json.dumps({"version": "2.1.337"}).encode()
+        with patch.object(updates.urllib.request, 'urlopen', answer(b"2.1.339\n", npm)):
+            self.assertEqual(updates.claude_release(), {"version": "2.1.339"})
+        with patch.object(updates.urllib.request, 'urlopen', answer(None, npm)):
+            self.assertEqual(updates.claude_release(), {"version": "2.1.337"})
+        with patch.object(updates.urllib.request, 'urlopen', answer(b"<html>busy</html>", npm)):
+            self.assertEqual(updates.claude_release(), {"version": "2.1.337"})
+        with patch.object(updates.urllib.request, 'urlopen', answer()):
+            self.assertIn("error", updates.claude_release())
+
 if __name__ == '__main__':
     unittest.main()

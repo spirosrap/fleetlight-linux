@@ -20,6 +20,9 @@ from .update_job import APP_KINDS, CLI_KINDS, ERRORS, JOB_KINDS, KIND_NAMES, ver
 net.install()
 ROOT = Path(__file__).parent
 REGISTRY = "https://registry.npmjs.org/@openai/codex/latest"
+# Claude Code's own updater and installer read this channel. npm's "latest" tag can trail it by days
+# (the release sits under "next" meanwhile), so npm is only the fallback.
+CLAUDE_RELEASE = "https://downloads.claude.ai/claude-code-releases/latest"
 CLAUDE_REGISTRY = "https://registry.npmjs.org/@anthropic-ai/claude-code/latest"
 APPCAST = "https://persistent.oaistatic.com/codex-app-prod/appcast.xml"
 # Grok Bot is built on Cursor's update service; "sand" is its internal product name.
@@ -83,6 +86,28 @@ def parse_appcast(raw):
     return {"version": release, "build": build}
 
 
+def claude_release():
+    """The Claude Code release its own updater offers, or npm's when that channel can't be read."""
+    try:
+        request = urllib.request.Request(CLAUDE_RELEASE, headers={"User-Agent": "Fleetlight/0.2"})
+        with urllib.request.urlopen(request, timeout=20) as response:
+            text = response.read(100).decode("ascii").strip()
+        if not version(text):
+            raise ValueError("Invalid Claude CLI version")
+        return {"version": text}
+    except Exception:
+        pass
+    try:
+        request = urllib.request.Request(CLAUDE_REGISTRY, headers={"User-Agent": "Fleetlight/0.2"})
+        with urllib.request.urlopen(request, timeout=20) as response:
+            data = json.loads(response.read(1_000_000))
+        if not version(data.get("version")):
+            raise ValueError("Invalid Claude CLI version")
+        return {"version": data["version"]}
+    except Exception:
+        return {"error": "Could not check the official Claude Code release"}
+
+
 def releases():
     result = {}
     try:
@@ -94,15 +119,7 @@ def releases():
         result["cli"] = {"version": data["version"]}
     except Exception:
         result["cli"] = {"error": "Could not check the official npm registry"}
-    try:
-        request = urllib.request.Request(CLAUDE_REGISTRY, headers={"User-Agent": "Fleetlight/0.2"})
-        with urllib.request.urlopen(request, timeout=20) as response:
-            data = json.loads(response.read(1_000_000))
-        if not version(data.get("version")):
-            raise ValueError("Invalid Claude CLI version")
-        result["claude"] = {"version": data["version"]}
-    except Exception:
-        result["claude"] = {"error": "Could not check the official Claude Code release"}
+    result["claude"] = claude_release()
     try:
         # The official appcast rejects Python's default HTTP user agent.
         code, raw, _ = run_process(["curl", "-fsSL", "--connect-timeout", "10", "--max-time", "20", APPCAST], 25)

@@ -32,6 +32,10 @@ All screenshots use fictional demo data. The parallel update view shows three si
 
 ![Three computers updating concurrently, with their phases and the Stop queued updates control](docs/screenshot-parallel-updates.png)
 
+## Version 0.15.2
+
+- Claude Code updates follow Claude Code's own release channel, the one its built-in updater and installer read. npm's `latest` tag can trail it by days (2.1.339 sat under `next` while npm still named 2.1.337), so Fleetlight held every computer one release back while Claude Code itself kept saying an update was available. npm is now read only when that channel can't be.
+
 ## Version 0.15.1
 
 - Cursor's plans are sold as tiers of The X Subscription (with Grok, Grok Bot and X) since October 2026, and for an account on it Cursor names only the tier. The agent quota card said "Premium", which read as the old X Premium; it now says "X Subscription Premium" (likewise Plus, Super and Ultra), and narrows to the tier when space is short. Plans bought before the change keep their own names and prices.
