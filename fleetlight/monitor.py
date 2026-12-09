@@ -15,6 +15,9 @@ from .config import atomic_json, state_path, validate
 from .jobs import issues as job_issues
 
 
+OPTIONAL_STOP_STATES = ("inactive", "not installed", "not listening")
+
+
 def run_process(argv, timeout=25):
     process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                text=True, start_new_session=True)
@@ -127,10 +130,11 @@ def service_issues(snapshot):
     """One line per watched service that is not running, naming the change it stopped after when known."""
     result = []
     regressions = snapshot.get("service_regressions") or {}
+    optional = snapshot.get("optional_services", [])
     for name, state in (snapshot.get("services") or {}).items():
         if name in regressions and state not in ("active", "unsupported"):
             result.append(service_label(name) + ": " + state + " since " + regression_cause(regressions[name]))
-        elif state not in ("active", "unsupported") and not (name in snapshot.get("optional_services", []) and state in ("inactive", "not installed")):
+        elif state not in ("active", "unsupported") and not (name in optional and state in OPTIONAL_STOP_STATES):
             result.append(service_label(name) + ": " + state)
     return result
 

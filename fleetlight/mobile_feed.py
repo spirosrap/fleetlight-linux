@@ -13,8 +13,8 @@ from . import jobs
 from . import software
 from . import timeline
 from .sites import method_of
-from .monitor import (PRESSURE_LIMITS, clock, crash_issues, duration, io_background_note, issues, presence_summary,
-                      regression_cause, service_issues, service_label)
+from .monitor import (OPTIONAL_STOP_STATES, PRESSURE_LIMITS, clock, crash_issues, duration, io_background_note, issues,
+                      presence_summary, regression_cause, service_issues, service_label)
 
 PORT = 8787
 PATHS = ("/mobile-feed.json", "/fleetlight/mobile-feed.json")
@@ -70,7 +70,7 @@ def services(data):
         entry = {"kind": "service", "name": service_label(spec)}
         if state == "active":
             entry.update(state="healthy", detail="Active")
-        elif spec in optional and state in ("inactive", "not installed"):
+        elif spec in optional and state in OPTIONAL_STOP_STATES:
             entry.update(state="ok", detail="Not running (optional)")
         else:
             cause = (" since " + regression_cause(regressions[spec])) if spec in regressions else ""

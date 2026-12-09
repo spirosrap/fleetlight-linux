@@ -35,6 +35,15 @@ class ServiceSpecTests(unittest.TestCase):
         self.assertEqual(service_label("port:5055"), "port 5055")
         self.assertEqual(service_label("https://server.example/"), "server.example")
 
+    def test_closed_optional_port_is_neutral(self):
+        from fleetlight import mobile_feed
+
+        data = snapshot({"port:5055": "not listening", "port:5056": "not listening"})
+        data["optional_services"] = ["port:5055"]
+        self.assertEqual(issues(data), ["port 5056: not listening"])
+        self.assertEqual([(service["name"], service["state"]) for service in mobile_feed.services(data)],
+                         [("port 5055", "ok"), ("port 5056", "not listening")])
+
     def test_pacman_transaction_groups_nearby_upgrades(self):
         log = ("[2026-10-20T10:00:00+0200] [ALPM] upgraded old (1-1 -> 2-1)\n"
                "[2026-10-29T21:13:40+0200] [ALPM] upgraded sunshine (2026.914-1 -> 2026.1029-1)\n"

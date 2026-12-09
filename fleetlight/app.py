@@ -17,9 +17,9 @@ from . import __version__
 from . import actions, config, mobile_feed
 from . import jobs as schedule
 from . import agents as agent_quota
-from .monitor import (History, MemoryWatch, OomWatch, PRESSURE_LIMITS, ServiceWatch, clock, duration, io_background_note, issues,
-                      linux_update_issues, has_crash_issues, presence_summary, probe_host, refresh, regression_cause,
-                      service_label)
+from .monitor import (History, MemoryWatch, OPTIONAL_STOP_STATES, OomWatch, PRESSURE_LIMITS, ServiceWatch, clock, duration,
+                      io_background_note, issues, linux_update_issues, has_crash_issues, presence_summary, probe_host, refresh,
+                      regression_cause, service_label)
 from .probe import CLI_TOOLS, collect_metrics
 from . import sites
 from . import software
@@ -2562,7 +2562,7 @@ class Fleetlight(Adw.Application):
             state = states.get(name, "not checked")
             optional = name in host.get("optional_services", [])
             regression = regressions.get(name) if state not in ("active", "unsupported", "not checked") else None
-            neutral = not regression and (state in ("unsupported", "not checked") or (optional and state in ("inactive", "not installed")))
+            neutral = not regression and (state in ("unsupported", "not checked") or (optional and state in OPTIONAL_STOP_STATES))
             subtitle = ("Stopped after " + regression_cause(regression) if regression
                         else "Optional" if optional else "Expected to run")
             if service_label(name) != name:

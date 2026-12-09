@@ -101,6 +101,19 @@ def verify():
                            and "Stopped after the package update" in w.get_subtitle())
         assert find_widget(app.content, lambda w: isinstance(w, Gtk.Button) and w.get_label() == "Restart")
         assert find_widget(app.content, lambda w: isinstance(w, Adw.ActionRow) and w.get_title() == "/run/user/1000")
+        local["services"].append("port:5055")
+        saved_optional = local.get("optional_services")
+        local["optional_services"] = ["port:5055"]
+        app.snapshots["local"]["services"]["port:5055"] = "not listening"
+        app.render_detail()
+        port = find_widget(app.content, lambda w: isinstance(w, Adw.ActionRow) and w.get_title() == "port 5055")
+        assert port is not None and "Optional" in port.get_subtitle()
+        assert find_widget(port, lambda w: isinstance(w, Gtk.Label) and w.get_text() == "not listening"
+                           and w.has_css_class("muted"))
+        if saved_optional is None:
+            local.pop("optional_services")
+        else:
+            local["optional_services"] = saved_optional
         app.selected = "fleet"
         app.render_detail()
         local["services"], app.snapshots["local"] = saved_services, saved_snapshot
