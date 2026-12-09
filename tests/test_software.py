@@ -206,6 +206,37 @@ class TailscalePlanTests(unittest.TestCase):
         own = updates.tailscale_plan(self.snapshot("1.104.7", "standalone"), self.OFFICIAL)
         self.assertEqual(own["state"], "waiting")
 
+    def test_a_package_repository_that_has_not_caught_up(self):
+        snapshot = self.snapshot("1.104.7", "pacman")
+        snapshot["package_manager"] = "omarchy"
+        snapshot["tailscale"]["candidate"] = "1.104.7"
+        behind = updates.tailscale_plan(snapshot, self.OFFICIAL)
+        self.assertEqual((behind["state"], behind["candidate"]), ("packaged", "1.104.7"))
+        self.assertEqual(behind["detail"], "1.106.3 is released · Omarchy's packages still offer 1.104.7")
+        found = software.cell("tailscale", snapshot, {"tailscale": behind, "system": {"state": "current", "packages": []}})
+        self.assertEqual((found["tone"], found["detail"]), ("waiting", "1.106.3 is released · Omarchy's packages still offer 1.104.7"))
+        # Once the repository has it, the next package update brings it, even before the update check lists it.
+        snapshot["tailscale"]["candidate"] = "1.106.3"
+        ready = updates.tailscale_plan(snapshot, self.OFFICIAL)
+        self.assertEqual(ready["detail"], "Update available · installs with Linux packages")
+        found = software.cell("tailscale", snapshot, {"tailscale": ready, "system": {"state": "current", "packages": []}})
+        self.assertEqual(found["tone"], "ready")
+        # A probe that did not read the repository keeps the old wording.
+        del snapshot["tailscale"]["candidate"]
+        apt = dict(snapshot, package_manager="apt")
+        found = software.cell("tailscale", apt, {"tailscale": updates.tailscale_plan(apt, self.OFFICIAL)})
+        self.assertEqual(found["detail"], "1.106.3 is released · this computer's packages still offer 1.104.7")
+
+    def test_an_update_made_after_the_release_check(self):
+        snapshot = self.snapshot("1.104.7", "pacman")
+        stale = updates.tailscale_plan(snapshot, self.OFFICIAL)
+        snapshot["tailscale"]["version"] = "1.106.3"
+        found = software.cell("tailscale", snapshot, {"tailscale": stale, "system": {"state": "current", "packages": []}})
+        self.assertEqual((found["tone"], found["text"], found["detail"]), ("current", "1.106.3", "Up to date · pacman"))
+        # An older reading from the probe does not override the check.
+        snapshot["tailscale"]["version"] = "1.104.6"
+        self.assertEqual(software.cell("tailscale", snapshot, {"tailscale": stale})["text"], "1.104.7")
+
     def test_missing_offline_and_a_failed_lookup(self):
         self.assertEqual(updates.tailscale_plan({"status": "online"}, self.OFFICIAL)["state"], "missing")
         self.assertEqual(updates.tailscale_plan({"status": "offline", "tailscale": {"version": "1.104.7"}}, self.OFFICIAL)["state"], "offline")

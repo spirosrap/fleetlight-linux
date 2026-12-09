@@ -820,9 +820,23 @@ def tailscale(system):
     node = status.get("Self") if isinstance(status.get("Self"), dict) else {}
     expiry = node.get("KeyExpiry")
     # Tailscale reports the zero time when key expiry is disabled for the node.
+    method = tailscale_method(system, executable)
     return {"backend_state": status.get("BackendState"), "version": str(status.get("Version") or "").split("-")[0] or None,
             "key_expiry": expiry if isinstance(expiry, str) and not expiry.startswith("0001") else None,
-            "method": tailscale_method(system, executable)}
+            "method": method, "candidate": package_candidate(method, "tailscale")}
+
+
+def package_candidate(method, name):
+    """The version the computer's package repository offers, read from its cached package lists without going
+    online. Omarchy installs from its own frozen copy of the Arch repositories, so a release can be out
+    upstream for days before this changes."""
+    if method == "pacman":
+        match = re.search(r"^Version\s*:\s*(\S+)", command(["pacman", "-Si", name]), re.M)
+        return match[1].split(":")[-1].rsplit("-", 1)[0] if match else None
+    if method == "apt":
+        match = re.search(r"Candidate:\s*(\S+)", command(["apt-cache", "policy", name]))
+        return match[1].split(":")[-1].rsplit("-", 1)[0] if match and match[1] != "(none)" else None
+    return None
 
 
 def tailscale_method(system, executable):

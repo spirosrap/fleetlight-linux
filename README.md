@@ -32,6 +32,11 @@ All screenshots use fictional demo data. The parallel update view shows three si
 
 ![Three computers updating concurrently, with their phases and the Stop queued updates control](docs/screenshot-parallel-updates.png)
 
+## Version 0.16.3
+
+- When a new Tailscale is out but the computer's package repository doesn't have it yet, the Software page now says whose packages are behind and what they still offer ("1.106.4 is released · Omarchy's packages still offer 1.104.7"). Omarchy installs from its own frozen copy of the Arch repositories, so a release can wait days after Arch has it. The version offered is read from the cached package lists, without going online.
+- A program updated outside Fleetlight shows its new version on the Software page as soon as the next minute's check sees it, instead of after the next release check (up to 15 minutes later).
+
 ## Version 0.16.2
 
 - On The X Subscription, Grok and Cursor draw on one weekly pool, so the card read through Cursor's sign-in is now named **Grok** for such an account, with a tooltip saying the pool is shared with Cursor. A Cursor plan of its own keeps the Cursor name. The setting is now Show Cursor or Grok.

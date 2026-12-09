@@ -204,7 +204,22 @@ class HistoryAndActionTests(unittest.TestCase):
         payload = json.dumps({"BackendState": "Running", "Version": "1.104.1-t1234", "Self": {"KeyExpiry": "0001-01-01T00:00:00Z"}})
         with patch("fleetlight.probe.command", return_value=payload), patch("fleetlight.probe.shutil.which", return_value="/usr/bin/tailscale"), \
                 patch("fleetlight.probe.os.path.exists", return_value=True):
-            self.assertEqual(probe.tailscale("Linux"), {"backend_state": "Running", "version": "1.104.1", "key_expiry": None, "method": "pacman"})
+            self.assertEqual(probe.tailscale("Linux"), {"backend_state": "Running", "version": "1.104.1", "key_expiry": None,
+                                                        "method": "pacman", "candidate": None})
+
+        def answers(argv):
+            if argv[:2] == ["pacman", "-Si"]:
+                return "Repository      : extra\nName            : tailscale\nVersion         : 1.104.7-1\n"
+            return "1.104.1-1" if argv[:2] == ["pacman", "-Qqo"] else payload
+
+        with patch("fleetlight.probe.command", side_effect=answers), patch("fleetlight.probe.shutil.which", return_value="/usr/bin/tailscale"), \
+                patch("fleetlight.probe.os.path.exists", return_value=True):
+            self.assertEqual(probe.tailscale("Linux")["candidate"], "1.104.7")
+        with patch("fleetlight.probe.command", return_value="tailscale:\n  Installed: 1.104.1\n  Candidate: 1.106.4\n"):
+            self.assertEqual(probe.package_candidate("apt", "tailscale"), "1.106.4")
+        with patch("fleetlight.probe.command", return_value="tailscale:\n  Installed: (none)\n  Candidate: (none)\n"):
+            self.assertIsNone(probe.package_candidate("apt", "tailscale"))
+        self.assertIsNone(probe.package_candidate("standalone", "tailscale"))
         with patch("fleetlight.probe.command", return_value=""), patch("fleetlight.probe.shutil.which", return_value="/usr/bin/tailscale"), \
                 patch("fleetlight.probe.os.path.exists", return_value=True):
             self.assertIsNone(probe.tailscale("Linux"))

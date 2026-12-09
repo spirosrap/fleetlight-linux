@@ -87,8 +87,15 @@ def cell(kind, snapshot, plans, since=None, now=None, automatic=True, last_job=N
     if kind == "system":
         return system_cell(snapshot, plans, online)
     plan = plans.get(kind) if isinstance(plans.get(kind), dict) else {}
-    installed = plan.get("installed") or installed_version(kind, snapshot)
+    seen = installed_version(kind, snapshot)
+    installed = plan.get("installed") or seen
     latest, state, method = plan.get("latest"), plan.get("state"), plan.get("provider")
+    # Computers are probed every minute, releases checked every fifteen. A newer version the probe has seen
+    # since the release check (an update made outside Fleetlight) is the one installed.
+    if version(seen) and version(installed) and version(seen) > version(installed):
+        installed = seen
+        if state not in (None, "missing") and version(latest) and version(seen) >= version(latest):
+            state = "current"
     base = {"kind": kind, "installed": installed, "latest": latest, "method": method, "since": None, "reason": None}
 
     def made(tone, detail, reason=None):
@@ -127,8 +134,11 @@ def cell(kind, snapshot, plans, since=None, now=None, automatic=True, last_job=N
         tone, detail = "ready", newer + " · the App Store installs it"
     elif packaged:
         system = plans.get("system") if isinstance(plans.get("system"), dict) else {}
-        if not (pending_package(system, kind) or (kind == "grokbot" and plan.get("packaged"))):
-            return made("waiting", newer + " · this computer's packages still offer " + (installed or "the installed one"))
+        candidate = plan.get("candidate")
+        offered = bool(version(candidate) and version(installed) and version(candidate) > version(installed))
+        if not (pending_package(system, kind) or offered or (kind == "grokbot" and plan.get("packaged"))):
+            source = "Omarchy's packages" if snapshot.get("package_manager") == "omarchy" else "this computer's packages"
+            return made("waiting", newer + " · " + source + " still offer " + (candidate or installed or "the installed one"))
         tone, detail = "ready", newer + " · comes with the next Linux package update"
     else:
         tone, detail = "ready", newer + (" · installs automatically" if automatic else " · ready to install")

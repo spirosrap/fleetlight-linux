@@ -247,6 +247,11 @@ def grokbot_plan(snapshot, official):
     return result
 
 
+def packages_name(snapshot):
+    """Who a computer's Linux packages come from, for saying whose packages are behind."""
+    return "Omarchy's packages" if snapshot.get("package_manager") == "omarchy" else "this computer's packages"
+
+
 def tailscale_plan(snapshot, official):
     """Installed Tailscale against Tailscale's stable release. Fleetlight never installs it: it arrives with the
     Linux packages, from the Mac App Store, or by Tailscale's own updater, and the plan says which."""
@@ -257,7 +262,11 @@ def tailscale_plan(snapshot, official):
     if result["state"] == "missing":
         result["detail"] = "Not installed"
     elif result["state"] == "available" and method in ("pacman", "apt"):
-        result.update(state="packaged", detail="Update available · installs with Linux packages")
+        candidate = info.get("candidate")
+        result.update(state="packaged", candidate=candidate, detail="Update available · installs with Linux packages")
+        if version(candidate) and version(info.get("version")) and version(candidate) <= version(info.get("version")):
+            result["detail"] = (str(release.get("version")) + " is released · " + packages_name(snapshot)
+                                + " still offer " + str(candidate))
     elif result["state"] == "available" and method == "app-store":
         result.update(state="packaged", candidate=release.get("app_store"), detail="Update available · installs from the App Store")
     elif result["state"] == "available":
