@@ -53,7 +53,8 @@ class SystemTests(unittest.TestCase):
     def test_apt_lock_retries_without_blaming_sudo(self):
         lock = result(100, 'E: Could not get lock /var/lib/apt/lists/lock. It is held by process 123')
         self.assertEqual(self.apt_check([lock, result(), result()])['state'], 'current')
-        failure = self.apt_check([lock, lock, lock])
+        self.assertEqual(self.apt_check([lock] * (system_ops.APT_LOCK_TRIES - 1) + [result(), result()])['state'], 'current')
+        failure = self.apt_check([lock] * system_ops.APT_LOCK_TRIES)
         self.assertIn('Another package operation', failure['detail'])
         self.assertIn('held by process', failure['error_output'])
 

@@ -104,6 +104,11 @@ def aur_updates():
     return [description for _, description in upgrade_lines(completed.stdout)]
 
 
+# apt-get update does not wait for the package lists lock (DPkg::Lock::Timeout covers only dpkg's), so a
+# refresh that meets another one fails at once. Another Fleetlight (the Mac observer refreshes its Linux
+# computers hourly), apt's daily timer or unattended-upgrades can hold it for half a minute; wait that out.
+APT_LOCK_TRIES = 10
+APT_LOCK_PAUSE = 5
 AUR_RPC = 'https://aur.archlinux.org/rpc/v5/'
 STATE = Path.home() / '.local/state/fleetlight'
 HELD_FILE = STATE / 'held-packages.json'
@@ -400,7 +405,7 @@ def check():
         finally:
             scratch.cleanup()
     elif manager == 'apt':
-        for attempt in range(3):
+        for attempt in range(APT_LOCK_TRIES):
             # Keep this comfortably inside the controller's remote-check timeout.
             # `timeout` runs as root so it can also stop the apt child cleanly.
             # Without explicit bounds, apt can wait indefinitely for a stale lock or
@@ -423,9 +428,9 @@ def check():
                 return result
             locked = any(message in output for message in (
                 'could not get lock', 'unable to acquire', 'held by process'))
-            if not completed.returncode or not locked or attempt == 2:
+            if not completed.returncode or not locked or attempt == APT_LOCK_TRIES - 1:
                 break
-            time.sleep(3)
+            time.sleep(APT_LOCK_PAUSE)
         if completed.returncode:
             if locked:
                 result['detail'] = 'Another package operation is running; retry after it finishes'

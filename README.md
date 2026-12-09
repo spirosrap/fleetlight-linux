@@ -32,6 +32,10 @@ All screenshots use fictional demo data. The parallel update view shows three si
 
 ![Three computers updating concurrently, with their phases and the Stop queued updates control](docs/screenshot-parallel-updates.png)
 
+## Version 0.16.4
+
+- A package check on a Debian or Ubuntu computer no longer fails when it meets another refresh of the package lists, such as the Fleetlight Mac observer's hourly check or apt's daily timer. `apt-get update` doesn't wait for that lock, so the ChatGPT repository check and the system package check now wait up to about 45 seconds for it, instead of greying out ChatGPT with "Package repository metadata could not be refreshed".
+
 ## Version 0.16.3
 
 - When a new Tailscale is out but the computer's package repository doesn't have it yet, the Software page now says whose packages are behind and what they still offer ("1.106.4 is released · Omarchy's packages still offer 1.104.7"). Omarchy installs from its own frozen copy of the Arch repositories, so a release can wait days after Arch has it. The version offered is read from the cached package lists, without going online.

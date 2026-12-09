@@ -251,15 +251,30 @@ VERIFY:failed
 }
 cleanup() { rm -f "$check_log"; }
 trap cleanup EXIT HUP INT TERM
-if ! sudo -n env DEBIAN_FRONTEND=noninteractive apt-get -q -o APT::Update::Error-Mode=any update \
-  -o Dir::Etc::sourcelist="$source_file" \
-  -o Dir::Etc::sourceparts=- \
-  -o APT::Get::List-Cleanup=0 \
-  -o Acquire::Languages=none \
-  -o Acquire::Retries=2 \
-  -o Acquire::http::Timeout=15 \
-  -o Acquire::https::Timeout=15 \
-  -o DPkg::Lock::Timeout=30 >"$check_log" 2>&1; then
+# apt-get update does not wait for the package lists lock, so a refresh that meets another one (the Mac
+# observer's hourly check, apt's daily timer) would fail at once; wait up to 45 seconds for it to finish.
+apt_refresh_attempt=1
+while :; do
+  if sudo -n env DEBIAN_FRONTEND=noninteractive apt-get -q -o APT::Update::Error-Mode=any update \
+    -o Dir::Etc::sourcelist="$source_file" \
+    -o Dir::Etc::sourceparts=- \
+    -o APT::Get::List-Cleanup=0 \
+    -o Acquire::Languages=none \
+    -o Acquire::Retries=2 \
+    -o Acquire::http::Timeout=15 \
+    -o Acquire::https::Timeout=15 \
+    -o DPkg::Lock::Timeout=30 >"$check_log" 2>&1; then
+    apt_refreshed=1
+    break
+  fi
+  apt_refreshed=0
+  if [ "$apt_refresh_attempt" -ge 10 ] || ! grep -qiE 'could not get lock|unable to acquire|held by process' "$check_log"; then
+    break
+  fi
+  apt_refresh_attempt=$((apt_refresh_attempt + 1))
+  sleep 5
+done
+if [ "$apt_refreshed" -ne 1 ]; then
   tail -n 8 "$check_log" 2>/dev/null || true
   printf 'CHECK:refresh-failed
 VERIFY:failed
