@@ -117,7 +117,7 @@ class AgentQuotaTests(unittest.TestCase):
         response = mock.MagicMock()
         response.__enter__.return_value.read.return_value = json.dumps(payload).encode()
         profile = dict(agents.claude_profile)
-        agents.claude_profile.update(at=time.time(), plan="Max 5x $100",
+        agents.claude_profile.update(at=time.time(), plan="Max 5x $100", token="secret", status="active", attempted_at=time.time(),
                                      renewal={"at": 1.0, "ends": False, "estimated": True})
         try:
             with mock.patch.object(agents, "claude_credentials", lambda: credentials), \
@@ -129,6 +129,24 @@ class AgentQuotaTests(unittest.TestCase):
         self.assertEqual(guessed["renewal"], {"at": 1.0, "ends": False, "estimated": True})
         self.assertEqual(configured["renewal"], agents.claude_configured_renewal(18, time.time()))
         self.assertNotIn("estimated", configured["renewal"])
+
+    def test_canceled_profile_replaces_paid_plan_during_usage_backoff(self):
+        credentials = {"accessToken": "test", "subscriptionType": "max", "rateLimitTier": "default_claude_max_5x"}
+        profile = {"organization": {"organization_type": "claude_free", "subscription_status": "canceled"}}
+        def reply(request, timeout):
+            if request.full_url == agents.CLAUDE_PROFILE:
+                response = mock.MagicMock()
+                response.__enter__.return_value.read.return_value = json.dumps(profile).encode()
+                return response
+            raise agents.urllib.error.HTTPError(request.full_url, 429, "limited", {}, None)
+        with mock.patch.object(agents, "claude_credentials", return_value=credentials), \
+                mock.patch.dict(agents.claude_profile, {"at": 0}), \
+                mock.patch.object(agents.urllib.request, "urlopen", side_effect=reply):
+            result = agents.collect_claude(billing_day=9)
+        self.assertEqual((result["plan"], result["subscription_status"]), ("Free", "canceled"))
+        self.assertTrue(result["plan_checked_at"] and result["rate_limited"])
+        self.assertIsNone(result["remaining_percent"])
+        self.assertNotIn("renewal", result)
 
     def test_claude_usage_is_checked_rarely_and_backs_off_when_rate_limited(self):
         calls = []

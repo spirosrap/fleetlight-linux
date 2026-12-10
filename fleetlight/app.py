@@ -519,7 +519,7 @@ class Fleetlight(Adw.Application):
             try:
                 saved = json.loads(self.agent_usage_path.read_text())
                 for name, item in (saved.items() if isinstance(saved, dict) else ()):
-                    if name in agent_quota.NAMES and isinstance(item, dict) and item.get("state") == "ok":
+                    if name in agent_quota.NAMES and isinstance(item, dict) and (item.get("state") == "ok" or item.get("plan_checked_at")):
                         self.agent_usage[name] = dict(item, stale="Checking remaining quota…")
             except (OSError, ValueError, TypeError, AttributeError):
                 pass
@@ -1148,10 +1148,19 @@ class Fleetlight(Adw.Application):
         merged = dict(self.agent_usage)
         for name, item in usage.items():
             previous = merged.get(name)
-            if isinstance(item, dict) and item.get("state") != "ok" and isinstance(previous, dict) and previous.get("state") == "ok":
-                # Keep the last good reading visible and say why it is not fresh.
-                merged[name] = dict(previous, stale=item.get("detail") or "Unavailable")
-                continue
+            if isinstance(item, dict) and item.get("plan_checked_at") and item.get("state") != "ok":
+                item = dict(item, checked_at=item["plan_checked_at"])
+            if isinstance(previous, dict) and isinstance(item, dict) and item.get("state") != "ok":
+                profile_at = item.get("plan_checked_at")
+                if profile_at:
+                    # Old allowances belong to the previous subscription. Also retire its renewal.
+                    if previous.get("state") == "ok" and previous.get("plan") == item.get("plan"):
+                        merged[name] = dict(previous, plan_checked_at=profile_at, renewal=item.get("renewal"),
+                                            subscription_status=item.get("subscription_status"), stale=item.get("detail"))
+                        continue
+                elif previous.get("state") == "ok" or previous.get("plan_checked_at"):
+                    merged[name] = dict(previous, stale=item.get("detail") or "Unavailable")
+                    continue
             if isinstance(item, dict) and item.get("state") == "ok":
                 item = dict(item, checked_at=time.time())
                 item.pop("stale", None)
@@ -1162,7 +1171,7 @@ class Fleetlight(Adw.Application):
             try:
                 config.atomic_json(self.agent_usage_path, {name: {k: v for k, v in item.items() if k != "stale"}
                                                            for name, item in merged.items()
-                                                           if isinstance(item, dict) and item.get("state") == "ok"})
+                                                           if isinstance(item, dict) and (item.get("state") == "ok" or item.get("plan_checked_at"))})
             except OSError:
                 pass
         self.render_agents()

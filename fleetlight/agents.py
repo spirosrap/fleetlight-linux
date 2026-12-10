@@ -43,7 +43,7 @@ CURSOR_PLAN = "https://api2.cursor.sh/aiserver.v1.DashboardService/GetPlanInfo"
 CLAUDE_USAGE = "https://api.anthropic.com/api/oauth/usage"
 CLAUDE_PROFILE = "https://api.anthropic.com/api/oauth/profile"
 # The credentials file keeps the tier from sign-in, so upgrades only show up in the live profile.
-CLAUDE_PROFILE_INTERVAL = 3600
+CLAUDE_PROFILE_INTERVAL = 300
 claude_profile = {"at": 0.0, "plan": None, "renewal": None}
 CODEX_SUBSCRIPTION = "https://chatgpt.com/backend-api/subscriptions?account_id="
 # Codex reports every Pro tier as planType "pro"; the ChatGPT subscription product tells them apart.
@@ -562,6 +562,8 @@ def claude_plan_name(subscription, tier):
     """Claude subscription as "Pro $20", "Max 5x $100" or "Max 20x $200"."""
     subscription = subscription.lower().removeprefix("claude_") if isinstance(subscription, str) else ""
     tier = tier.lower() if isinstance(tier, str) else ""
+    if subscription == "free":
+        return "Free"
     if "max_20x" in tier:
         return "Max 20x $200"
     if "max_5x" in tier:
@@ -617,22 +619,29 @@ def claude_configured_renewal(billing_day, now=None):
         year, month = (year + 1, 1) if month == 12 else (year, month + 1)
 
 
-def claude_plan(credentials):
-    """Live plan from the OAuth profile at most hourly, else the stored sign-in tier."""
+def claude_account_profile(credentials):
+    """The plan has its own endpoint and can change while usage is throttled."""
     now = time.time()
-    if now - claude_profile["at"] >= CLAUDE_PROFILE_INTERVAL:
+    same_login = claude_profile.get("token") == credentials["accessToken"]
+    if not same_login or now - claude_profile.get("attempted_at", claude_profile["at"]) >= CLAUDE_PROFILE_INTERVAL:
         request = urllib.request.Request(
             CLAUDE_PROFILE, method="GET",
             headers={"Authorization": "Bearer " + credentials["accessToken"], "anthropic-beta": "oauth-2025-04-20",
                      "User-Agent": "Fleetlight/" + __version__})
+        if not same_login or now - claude_profile["at"] >= 12 * 3600:
+            claude_profile.update(at=0, plan=None, renewal=None, status=None)
+        claude_profile.update(attempted_at=now, token=credentials["accessToken"])
         try:
             with urllib.request.urlopen(request, timeout=12) as response:
                 payload = json.loads(response.read().decode("utf-8", "replace"))
-            plan, renewal = claude_profile_plan(payload), claude_renewal(payload, now)
+            plan = claude_profile_plan(payload)
+            if plan:
+                organization = payload["organization"]
+                claude_profile.update(at=now, plan=plan, renewal=claude_renewal(payload, now),
+                                     status=organization.get("subscription_status"))
         except (urllib.error.URLError, TimeoutError, ValueError, OSError):
-            plan = renewal = None
-        claude_profile.update(at=now, plan=plan, renewal=renewal)
-    return claude_profile["plan"] or claude_plan_name(credentials.get("subscriptionType"), credentials.get("rateLimitTier"))
+            pass
+    return claude_profile
 
 
 def iso_timestamp(value):
@@ -696,6 +705,22 @@ def collect_claude(billing_day=None):
     expires = credentials.get("expiresAt")
     if isinstance(expires, (int, float)) and expires / 1000 < time.time():
         return unavailable("claude", "Open Claude Code to refresh its sign-in")
+    profile = claude_account_profile(credentials)
+    result = claude_usage(credentials)
+    if profile["plan"]:
+        result.update(plan=profile["plan"], plan_checked_at=profile["at"])
+        if profile.get("status"):
+            result["subscription_status"] = profile["status"]
+    elif result["state"] == "ok":
+        result["plan"] = claude_plan_name(credentials.get("subscriptionType"), credentials.get("rateLimitTier"))
+    if result.get("plan") != "Free" and profile.get("status") in (None, "active"):
+        renewal = claude_configured_renewal(billing_day) or profile["renewal"]
+        if renewal:
+            result["renewal"] = renewal
+    return result
+
+
+def claude_usage(credentials):
     request = urllib.request.Request(
         CLAUDE_USAGE, method="GET",
         headers={"Authorization": "Bearer " + credentials["accessToken"], "anthropic-beta": "oauth-2025-04-20",
@@ -715,13 +740,8 @@ def collect_claude(billing_day=None):
     if not windows:
         return unavailable("claude", "Claude did not report a quota window")
     tightest = min(windows, key=lambda item: item["remaining_percent"])
-    result = {"id": "claude", "name": "Claude", "state": "ok", "plan": claude_plan(credentials),
-              "remaining_percent": tightest["remaining_percent"],
-              "detail": " · ".join(format_codex_window(item) for item in windows), "windows": windows}
-    renewal = claude_configured_renewal(billing_day) or claude_profile["renewal"]
-    if renewal:
-        result["renewal"] = renewal
-    return result
+    return {"id": "claude", "name": "Claude", "state": "ok", "remaining_percent": tightest["remaining_percent"],
+            "detail": " · ".join(format_codex_window(item) for item in windows), "windows": windows}
 
 
 def google_group_name(name):
