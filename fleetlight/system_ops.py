@@ -567,7 +567,8 @@ def session_display(runtime=None):
 
 
 def omarchy_env(held=(), directory=None):
-    env = dict(os.environ, LC_ALL='C', OMARCHY_UPDATE_LOGGED='1')
+    # Qt writes a warning to stdout under the plain C locale, corrupting the lock status JSON.
+    env = dict(os.environ, LC_ALL='C.UTF-8', OMARCHY_UPDATE_LOGGED='1')
     env.setdefault('OMARCHY_PATH', '/usr/share/omarchy')
     if not env.get('WAYLAND_DISPLAY'):
         # A job that came in over SSH has no display. omarchy-update ends by restarting the desktop shell behind

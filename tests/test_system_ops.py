@@ -122,13 +122,14 @@ class SystemTests(unittest.TestCase):
         # A desktop session is open here; without one the shell restart is replaced (tested further down).
         with patch.object(system_ops, 'check', side_effect=[checked, verified]), \
                 patch.object(system_ops, 'run', return_value=result()), \
-                patch.dict(system_ops.os.environ, {'PATH': '/usr/bin'}, clear=True), \
+                patch.dict(system_ops.os.environ, {'PATH': '/usr/bin', 'LC_ALL': 'C'}, clear=True), \
                 patch.object(system_ops, 'session_display', return_value='wayland-1'), \
                 patch.object(system_ops, 'call_watching', return_value=(0, False)) as install:
             self.assertEqual(system_ops.update(), 0)
         install.assert_called_once()
         self.assertEqual(install.call_args.args[0], ['omarchy-update', '-y'])
         env = install.call_args.kwargs['env']
+        self.assertEqual(env['LC_ALL'], 'C.UTF-8')
         self.assertEqual(env['OMARCHY_UPDATE_LOGGED'], '1')
         self.assertEqual(env['OMARCHY_PATH'], '/usr/share/omarchy')
         self.assertTrue(env['PATH'].startswith('/usr/share/omarchy/bin:'))
