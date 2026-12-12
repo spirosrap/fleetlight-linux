@@ -32,6 +32,10 @@ All screenshots use fictional demo data. The parallel update view shows three si
 
 ![Three computers updating concurrently, with their phases and the Stop queued updates control](docs/screenshot-parallel-updates.png)
 
+## Version 0.16.6
+
+- A past Mac application crash alone no longer sets the phone's live machine status to **Needs attention** or triggers a host alert. This keeps Linux and Mac observers in agreement. The crash stays in **Stability** and **Events** in the Linux feed. Desktop alerts, failed services and out-of-memory warnings are unchanged.
+
 ## Version 0.16.4
 
 - A package check on a Debian or Ubuntu computer no longer fails when it meets another refresh of the package lists, such as the Fleetlight Mac observer's hourly check or apt's daily timer. `apt-get update` doesn't wait for that lock, so the ChatGPT repository check and the system package check now wait up to about 45 seconds for it, instead of greying out ChatGPT with "Package repository metadata could not be refreshed".

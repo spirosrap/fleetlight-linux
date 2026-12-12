@@ -320,7 +320,9 @@ def host_entry(host, data, checks, availability, version, platform=None, cells=N
                      detail=redact(data.get("error") or "Not checked yet"), checkedAt=iso(data.get("checked_at")),
                      issueTypes=[state] if state in ("offline", "access") else [], health=0 if status else None)
         return {key: value for key, value in entry.items() if value is not None}
-    trouble = issues(data)
+    # The Mac observers keep DiagnosticReports in crash history, separate from live host
+    # health. Keep the original snapshot for Stability and leave OOM events in the alert check.
+    trouble = issues({**data, "crashes": None} if data.get("os") == "Darwin" else data)
     in_services = set(service_issues(data))
     linux = data.get("os") == "Linux"
     updates_ready, restart = linux and pending((checks or {}).get("system")), linux and pending((checks or {}).get("restart"))

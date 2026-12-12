@@ -2,9 +2,10 @@ import json
 import unittest
 import urllib.error
 import urllib.request
+from unittest.mock import patch
 
 from fleetlight import config, mobile_feed, software
-from fleetlight.monitor import History
+from fleetlight.monitor import History, issues
 
 NOW = 1_795_000_000.0
 
@@ -87,6 +88,41 @@ class MobileFeedTests(unittest.TestCase):
         self.assertEqual(server["warnings"], [{"kind": "alert", "title": "Memory usage is high"}])
         self.assertEqual(server["health"], 80)
         self.assertNotIn("fleetlightVersion", server)
+
+    @patch("fleetlight.monitor.time.time", lambda: NOW)
+    def test_mac_app_crash_is_a_stability_event_not_a_live_phone_fault(self):
+        crashed = NOW - 3600
+        snapshot = online("studio", os="Darwin", distribution="15.0",
+                          crashes={"items": [{"name": "Test Browser", "at": crashed}]})
+        journal = [{"host": "studio", "kind": "crash", "time": crashed, "title": "Test Browser crashed"}]
+        feed = mobile_feed.document(fleet(), {"studio": snapshot}, {}, history(), "v", now=NOW, journal=journal)
+        host = next(item for item in feed["hosts"] if item["id"] == "studio")
+        self.assertEqual((host["state"], host["status"], host["issueTypes"], host["warnings"]),
+                         ("online", "online", [], []))
+        self.assertEqual((host["detail"], host["health"], feed["summary"]["alerts"]), ("Root disk 29% used", 100, 0))
+        self.assertTrue(host["stability"]["crashAlert"])
+        self.assertEqual(host["stability"]["crashes"][0]["lastAt"], mobile_feed.iso(crashed))
+        self.assertIn(("studio", "crashed"), [(event["hostId"], event["kind"]) for event in feed["incidents"]])
+        self.assertTrue(issues(snapshot)[0].startswith("Test Browser crashed at "))
+
+    @patch("fleetlight.monitor.time.time", lambda: NOW)
+    def test_mac_crash_history_does_not_affect_other_alerts(self):
+        snapshot = online("studio", os="Darwin", crashes={"items": [{"name": "Editor", "at": NOW - 1800}]})
+
+        def entry(**changes):
+            return mobile_feed.host_entry(fleet()["hosts"][2], {**snapshot, **changes}, {}, 1, "v", now=NOW)
+
+        for changes, reason in [({"services": {"sync": "failed"}}, "sync: failed"),
+                                ({"pressure": {"memory_level": "critical"}}, "Memory pressure is critical"),
+                                ({"oom_events": [NOW - 60]}, "Out of memory")]:
+            with self.subTest(reason=reason):
+                host = entry(**changes)
+                self.assertEqual((host["state"], host["issueTypes"], host["health"]), ("attention", ["alerts"], 90))
+                self.assertIn(reason, host["detail"])
+                self.assertNotIn("Editor", host["detail"])
+        self.assertEqual(entry(os="Linux")["state"], "attention")
+        self.assertEqual(entry(status="offline")["state"], "offline")
+        self.assertFalse(entry(crashes_seen_until=NOW)["stability"]["crashAlert"])
 
     def test_unreachable_and_unchecked_computers(self):
         feed = self.build()
