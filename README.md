@@ -4,6 +4,20 @@ Fleetlight is a native macOS menu-bar dashboard for monitoring Macs and Linux ma
 
 The public edition starts with one safe entry—This Mac. It contains no bundled hostnames, IP addresses, SSH usernames, private keys, service endpoints, recovery routes, or telemetry.
 
+## Screenshots
+
+The menu bar panel shows a fictional fleet of six computers. Select a screenshot to see the details.
+
+<p align="center">
+  <a href="docs/screenshots/fleet.png"><img src="docs/screenshots/fleet.png" width="49%" alt="Fleet status with six computers online and a service alert on Home Server"></a>
+  <a href="docs/screenshots/trends.png"><img src="docs/screenshots/trends.png" width="49%" alt="Trends for Home Server with 24 hours of ping, jitter and packet loss measurements"></a>
+</p>
+
+<p align="center">
+  <a href="docs/screenshots/compare.png"><img src="docs/screenshots/compare.png" width="49%" alt="Compare showing five remote computers ranked by ping time"></a>
+  <a href="docs/screenshots/services.png"><img src="docs/screenshots/services.png" width="49%" alt="Services showing eight healthy checks and a stopped Plex service on Home Server"></a>
+</p>
+
 ## Requirements
 
 - macOS 14 or newer
