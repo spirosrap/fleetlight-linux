@@ -258,8 +258,18 @@ def applications(cells):
     return rows or None
 
 
+def scheduled_job_reason(job):
+    reason = jobs.reason(job)
+    if not reason and job.get("state") == "failed" and job.get("result") == "dependency":
+        return "A required service or mount was unavailable."
+    # A service error can quote credentials. Omit such a line from the phone feed.
+    if not reason or re.search(r"(?i)authorization|bearer\s|password|passwd|secret|token|api[_-]?key|private key", reason):
+        return None
+    return redact(reason)
+
+
 def scheduled_jobs(data, now):
-    """The user's own scheduled jobs and any that failed, as the Scheduled jobs page shows them."""
+    """Custom jobs plus failed or unusually long system jobs, as on the computer's page."""
     quiet = set(data.get("quiet_jobs") or [])
     rows = []
     for job in jobs.jobs_of(data):
@@ -267,10 +277,11 @@ def scheduled_jobs(data, now):
             continue
         rows.append({key: value for key, value in (
             ("id", redact(job["id"])), ("name", redact(jobs.title(job))),
+            ("custom", jobs.own(job)), ("scheduled", job.get("scheduled")),
             ("state", "running" if job.get("running") else str(job.get("state") or "unknown")),
             ("lastResult", str(job.get("state") or "unknown")), ("alerting", jobs.alerting(job, quiet, now)),
             ("quiet", job["id"] in quiet), ("schedule", redact(jobs.schedule_text(job))),
-            ("detail", redact(jobs.outcome_text(job, now))), ("reason", redact(jobs.reason(job)) if jobs.reason(job) else None),
+            ("detail", redact(jobs.outcome_text(job, now))), ("reason", scheduled_job_reason(job)),
             ("lastRunAt", iso(job.get("last"))), ("nextRunAt", iso(job.get("next")) if job.get("scheduled") is not False else None),
             ("failuresInARow", job.get("streak") if job.get("state") == "failed" else None),
             ("lastSuccessAt", iso(job.get("last_success"))), ("runningLong", jobs.running_long(job, now) or None))

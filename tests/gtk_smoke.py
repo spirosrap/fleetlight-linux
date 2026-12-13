@@ -158,6 +158,7 @@ def verify():
         # Scheduled jobs: the failing backup first, the long run marked, the system's own jobs listed on request.
         app.show_page("scheduled-jobs")
         assert app.page_title.get_title() == "Scheduled jobs"
+        assert find_widget(app.content, lambda w: isinstance(w, Gtk.ToggleButton) and w.get_label() == "Custom jobs")
         assert find_widget(app.content, lambda w: isinstance(w, Gtk.Label) and w.get_text() == "1 scheduled job is failing")
         assert find_widget(app.content, lambda w: isinstance(w, Adw.PreferencesGroup) and w.get_title() == "Failing")
         assert find_widget(app.content, lambda w: isinstance(w, Adw.ActionRow) and w.get_title() == "Home Server · Nightly database dump")

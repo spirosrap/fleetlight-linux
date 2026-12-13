@@ -318,6 +318,18 @@ class SettingsAndFeedTests(unittest.TestCase):
         self.assertEqual((row["name"], row["state"], row["alerting"], row["failuresInARow"], row["schedule"]),
                          ("Back up /home/[user]", "failed", True, 2, "Daily at 03:30"))
         self.assertEqual(row["reason"], "rsync: /home/[user]/photos: Permission denied")
+        self.assertTrue(row["custom"])
+        self.assertTrue(row["scheduled"])
+        data["quiet_jobs"] = ["backup.service"]
+        data["scheduled_jobs"][0].update(reason="Authorization header rejected")
+        data["scheduled_jobs"][1].update(state="failed", ended=now - 15, result="dependency")
+        system, muted = mobile_feed.scheduled_jobs(data, now)
+        self.assertFalse(system["custom"])
+        self.assertTrue(system["alerting"])
+        self.assertIn("mount", system["reason"])
+        self.assertNotIn("reason", muted)
+        self.assertTrue(muted["quiet"])
+        self.assertFalse(muted["alerting"])
         self.assertIsNone(mobile_feed.scheduled_jobs({"status": "online"}, now))
 
 

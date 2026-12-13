@@ -2089,10 +2089,11 @@ class Fleetlight(Adw.Application):
                          str(counts["failed"] if counts["failed"] else counts["ok"]), "failing" if counts["failed"] else "ran well")
         ring.set_tooltip_text(f"{counts['ok']} ran well · {counts['failed']} failing · "
                               f"{counts['unknown'] + counts['quiet']} without a result or not warned about")
-        lines = [f"{len(rows)} jobs on {computers} computer" + ("s" if computers != 1 else "") + f" · {counts['own']} of them yours"]
+        lines = [f"{len(rows)} jobs on {computers} computer" + ("s" if computers != 1 else "")
+                 + f" · {counts['own']} custom job" + ("" if counts["own"] == 1 else "s")]
         upcoming = table["next"]
         if upcoming:
-            lines.append("Next of yours: " + schedule.title(upcoming["job"]) + " on " + upcoming["host"]["name"] + ", "
+            lines.append("Next custom job · " + schedule.title(upcoming["job"]) + " on " + upcoming["host"]["name"] + ", "
                          + schedule.when_text(upcoming["job"]["next"], now))
         hero, words = self.hero_card(ring, "SCHEDULED JOBS", title, lines, tone)
         stats = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, homogeneous=True)
@@ -2117,8 +2118,10 @@ class Fleetlight(Adw.Application):
         toggles = box(False, 0)
         toggles.add_css_class("linked")
         first = None
-        for show_all, name in ((False, "Yours and failing"), (True, "All jobs")):
+        for show_all, name in ((False, "Custom jobs"), (True, "All jobs")):
             toggle = Gtk.ToggleButton(label=name, active=show_all == self.jobs_show_all)
+            if not show_all:
+                toggle.set_tooltip_text("Jobs configured on each computer. Failing and running jobs always appear first.")
             if first is None:
                 first = toggle
             else:
@@ -2178,7 +2181,7 @@ class Fleetlight(Adw.Application):
         row = Adw.ActionRow(title=GLib.markup_escape_text(title), subtitle=GLib.markup_escape_text("\n".join(lines)))
         row.set_title_lines(2)
         row.set_subtitle_lines(5)
-        row.set_tooltip_text(job["id"] + {"user": " · runs in your user session", "launchd": " · launchd agent"}.get(job.get("scope"), ""))
+        row.set_tooltip_text(job["id"] + {"user": " · runs in a user session", "launchd": " · launchd agent"}.get(job.get("scope"), ""))
         tone = schedule.tone(job, quiet, now)
         row.add_prefix(status_dot(tone))
         if toggle:
@@ -2202,7 +2205,7 @@ class Fleetlight(Adw.Application):
         quiet = set(host.get("quiet_jobs") or [])
         mac = data.get("os") == "Darwin"
         group = self.section("Scheduled jobs", "Scheduled agents in ~/Library/LaunchAgents and how each last ended" if mac else
-                             "Timers, yours and the system's, and how each last run went. A failed run is a problem until the next good one.")
+                             "Custom jobs and system timers, with the result of each last run.")
         notable = [job for job in found if schedule.notable(job, now)]
         rest = [job for job in found if not schedule.notable(job, now)]
         notable.sort(key=lambda job: (not schedule.alerting(job, quiet, now), not (job.get("running")),

@@ -22,7 +22,7 @@ All screenshots use fictional demo data. The parallel update view shows three si
 
 **Backups and other scheduled jobs**
 
-![The Scheduled jobs page: a failing nightly database dump with its reason, two jobs running (one much longer than usual) and each computer's own jobs with their schedule, next run and last result](docs/screenshot-jobs.png)
+![The Scheduled jobs page: a failing nightly database dump with its reason, two jobs running (one much longer than usual) and each computer's custom jobs with their schedule, next run and last result](docs/screenshot-jobs.png)
 
 **What happened, by day**
 
@@ -31,6 +31,10 @@ All screenshots use fictional demo data. The parallel update view shows three si
 **Three simultaneous updates**
 
 ![Three computers updating concurrently, with their phases and the Stop queued updates control](docs/screenshot-parallel-updates.png)
+
+## Version 0.16.7
+
+- **Custom jobs** groups schedules configured on each computer, whoever set them up. The Android feed now identifies custom jobs and stopped timers. Existing alert preferences still apply.
 
 ## Version 0.16.6
 
@@ -69,10 +73,10 @@ All screenshots use fictional demo data. The parallel update view shows three si
 
 ## Version 0.15.0
 
-- **Scheduled jobs.** A new page (Ctrl+J) lists the jobs that run on a schedule across the fleet: systemd timers on Linux, the system's and the ones in your user session, and on a Mac the scheduled agents in `~/Library/LaunchAgents`. Each job shows its schedule in words ("Daily at 03:30", "Sundays at 04:30", "Every 6 h"), when it runs next, and how its last run went: when it ended, how long it took, or for a failure the exit status, how many runs in a row have failed, when the last good run was, and the line of its output most likely to say why ("Your data directory is invalid."). A job running far longer than it usually takes (three times as long, and half an hour more) is marked, without an alert. Failing and running jobs come first; your own jobs follow by computer, and the jobs that come with the system are a click away.
+- **Scheduled jobs.** A new page (Ctrl+J) lists the jobs that run on a schedule across the fleet: systemd timers on Linux, the system's and the ones in your user session, and on a Mac the scheduled agents in `~/Library/LaunchAgents`. Each job shows its schedule in words ("Daily at 03:30", "Sundays at 04:30", "Every 6 h"), when it runs next, and how its last run went: when it ended, how long it took, or for a failure the exit status, how many runs in a row have failed, when the last good run was, and the line of its output most likely to say why ("Your data directory is invalid."). A job running far longer than it usually takes (three times as long, and half an hour more) is marked, without an alert. Failing and running jobs come first; custom jobs follow by computer, and the jobs that come with the system are a click away.
 - **A failed scheduled job is a problem.** A backup that stops working used to be one line in a computer's list of failed units; now it puts the computer on the attention list and sends one notification, worded the same until the job succeeds again. A failure more than a week old is listed without an alert, as is a job that runs every few minutes until it has failed twice in a row. A job running again after a failure shows as running, not failed; it is a problem again only if that run fails too (jobs that run every few minutes stay a problem through their runs, or they would alert at every run). Each computer's page lists its jobs with a **Warn when it fails** switch, kept in the computer's `quiet_jobs` list.
-- Runs are read from the journal: eight days of them for jobs that run daily or less often, a few hours for frequent ones, and for a failing job back to its last good run. Only your own jobs and failed ones are read; the rest is what systemd itself reports, so a check stays quick (0.1 to 0.4 s per computer here). A Mac reports each agent's last exit status; its last run is when it last wrote its log.
-- The phone feed carries each computer's own and failed jobs (`scheduledJobs`), with home folders and addresses removed as elsewhere.
+- Runs are read from the journal: eight days of them for jobs that run daily or less often, a few hours for frequent ones, and for a failing job back to its last good run. Only custom jobs and failed ones are read; the rest is what systemd itself reports, so a check stays quick (0.1 to 0.4 s per computer here). A Mac reports each agent's last exit status; its last run is when it last wrote its log.
+- The phone feed carries custom jobs and failed jobs on each computer (`scheduledJobs`), with home folders and addresses removed as elsewhere.
 
 ## Version 0.14.1
 
