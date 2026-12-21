@@ -29,6 +29,17 @@ class ConfigurationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 config.validate(value)
 
+    def test_time_machine_share_is_opt_in_and_a_name(self):
+        value = config.default_config()
+        host = value["hosts"][0]
+        self.assertNotIn("time_machine_share", host)
+        host["time_machine_share"] = "My Backups"
+        config.validate(value)
+        for invalid in (True, "", "/srv/backups", "share\nother", "--option"):
+            host["time_machine_share"] = invalid
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                config.validate(value)
+
     def test_duplicates_rejected(self):
         value = config.default_config()
         value["hosts"] *= 2

@@ -32,6 +32,10 @@ All screenshots use fictional demo data. The parallel update view shows three si
 
 ![Three computers updating concurrently, with their phases and the Stop queued updates control](docs/screenshot-parallel-updates.png)
 
+## Version 0.17.1
+
+- Fleetlight can recognize disk waits from a dedicated Samba Time Machine share. During a backup, the Pressure row still shows the measured wait and names Time Machine. If another share is connected, a user or ordinary service is also held up, or the backup cannot be verified, the usual disk alert rules still apply. The desktop and phone feed use the same decision.
+
 ## Version 0.17.0
 
 - **Every computer's system, Macs included.** The Software table's **System** column now covers Macs: Fleetlight asks each Mac's own Software Update, once an hour, what it would install. A Mac with nothing to install reads **Current**. A macOS release that is waiting shows by name, such as **macOS 27.3.1**. It is **on the way** when the Mac is set to install macOS updates by itself. Otherwise it is under **Not updating**, with the reason "Install it from Software Update on the Mac". Fleetlight never installs macOS updates. A Mac's page has a **macOS updates** section listing each update and whether it restarts the Mac.
@@ -210,7 +214,7 @@ All screenshots use fictional demo data. The parallel update view shows three si
 
 - **Activity**: each computer page says who is using it: the desktop session (locked, unlocked, displays off, idle time where the desktop reports it), a Moonlight client streaming from Sunshine (read from Sunshine's log), VNC, RDP or Screen Sharing viewers, and interactive SSH terminals. Fleetlight's own scripted SSH checks are not counted. The overview card shows it in place of "Healthy", and restart confirmations, single or batch, name computers that are in use.
 - **Stability**: programs that crashed since boot (systemd-coredump on Linux, crash reports on macOS), out-of-memory kills (the kernel's `oom_kill` counter, Jetsam reports on macOS) and error-level journal messages grouped by program. A crash in the last 24 hours and a new out-of-memory kill raise an alert; logged errors are shown but never alerted, since most computers log harmless ones.
-- **Pressure**: Linux pressure stall information (PSI) for CPU, memory and disk I/O, and macOS's memory pressure level. Alerts: memory fully stalled ≥10% of the last minute (thrashing), disk I/O fully stalled ≥30% (unless only a low-priority background job is waiting on it), CPU waiting ≥80% of the last 5 minutes, or critical memory pressure on a Mac.
+- **Pressure**: Linux pressure stall information (PSI) for CPU, memory and disk I/O, and macOS's memory pressure level. Alerts: memory fully stalled ≥10% of the last minute (thrashing), disk I/O fully stalled ≥30% (unless only low-priority work or a verified Time Machine backup is waiting), CPU waiting ≥80% of the last 5 minutes, or critical memory pressure on a Mac.
 
 ## Version 0.7.2
 
@@ -372,7 +376,9 @@ The public app starts with **This Computer only**. It never imports or probes yo
 
 SSH aliases are resolved by OpenSSH using your normal `~/.ssh/config`. Verify a new host's fingerprint and establish key-based authentication in your terminal before adding it. Fleetlight uses `BatchMode=yes` and `StrictHostKeyChecking=yes`; it never bypasses unknown or changed keys. Connection errors are shown separately from service failures.
 
-Service names refer to system-level systemd units. macOS service checks are currently unsupported. A missing configured service is reported as **not installed**, not healthy. Host probes run at most eight at once, time out after 25 seconds and never require sudo. Codex version lookup follows common system, mise and nvm paths. Application release checks run separately and refresh package metadata.
+Service names refer to system-level systemd units. macOS service checks are currently unsupported. A missing configured service is reported as **not installed**, not healthy. Host probes run at most eight at once, time out after 25 seconds and run without sudo by default. Codex version lookup follows common system, mise and nvm paths. Application release checks run separately and refresh package metadata.
+
+For a Linux host serving a dedicated Time Machine share, optionally set `"time_machine_share": "My Backups"` in that host's entry. When Samba's one-minute wait accounts for at least 90% of the system's disk stall, Fleetlight checks the share's `fruit:time machine` setting with `testparm` and verifies that it is the only connected share with `sudo -n /usr/bin/smbstatus --shares --json`. This read-only check uses existing permissions. Share names and client details stay out of the phone feed. A login session or ordinary service waiting at least 10% of the minute keeps the alert active.
 
 Services are expected to run unless you turn off **Warn when stopped**. Optional services remain visible; inactive or uninstalled optional services are neutral, while an actual failed service still needs attention. Settings stores these preferences in each host's `optional_services` list.
 

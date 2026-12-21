@@ -79,6 +79,26 @@ class MobileFeedTests(unittest.TestCase):
         self.assertEqual((desk["codexDesktopAppState"], desk["codexDesktopAppUpdateAvailable"], desk["codexDesktopAppAvailableVersion"]),
                          ("update-available", True, "1.1"))
 
+    def test_time_machine_stall_stays_visible_without_a_phone_alert(self):
+        waiting = [{"unit": "smbd.service", "some": 43, "time_machine": True, "low_priority": False}]
+        pressure = {"io": {"full": {"avg60": 41}, "some": {"avg60": 44}, "waiting": waiting}}
+        data = online("server", pressure=pressure)
+
+        def server():
+            return mobile_feed.document(fleet(), {"server": data}, {}, history(), "0.17.1", now=NOW)["hosts"][1]
+
+        host = server()
+        self.assertEqual((host["state"], host["warnings"]), ("online", []))
+        row = host["pressure"][0]
+        self.assertEqual((row["percent"], row["level"]), (41, "ok"))
+        self.assertIn("Time Machine", row["detail"])
+        data["services"] = {"smb": "failed"}
+        self.assertEqual(server()["state"], "attention")
+        data["services"] = {}
+        waiting.append({"unit": "user-1000.slice", "some": 22, "low_priority": False})
+        self.assertEqual(server()["state"], "attention")
+        self.assertEqual(server()["pressure"][0]["level"], "bad")
+
     def test_trouble_is_named_once(self):
         server = self.build()["hosts"][1]
         self.assertEqual((server["id"], server["state"], server["issueTypes"]), ("server-restored", "attention", ["alerts"]))

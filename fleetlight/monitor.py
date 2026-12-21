@@ -58,7 +58,8 @@ def probe_host(host):
     # Validate even callers outside the GTK app; aliases never become options.
     validate({"version": 1, "hosts": [host]})
     nonce = uuid.uuid4().hex
-    request = json.dumps({"services": host.get("services", []), "nonce": nonce})
+    request = json.dumps({"services": host.get("services", []), "nonce": nonce,
+                          "time_machine_share": host.get("time_machine_share")})
     source = Path(__file__).with_name("probe.py").read_text()
     if host.get("local"):
         argv = [sys.executable, "-c", source, request]
@@ -259,10 +260,9 @@ def io_background(pressure):
     """The background jobs that alone account for a disk stall, or None when the stall is everybody's.
 
     One low-priority copy onto a slow disk stalls "all tasks" on an otherwise idle computer, because it is the
-    only task there is. That is the job taking its time, not a fault. It only counts as that when a
-    low-priority job is running and no login session or ordinary service waits on the disk for a tenth of the
-    minute. The helper process of a mounted disk waits on behalf of whoever uses the disk, so it is not held
-    against a running job. Without the probe's breakdown nothing is assumed.
+    only task there is. A low-priority job or verified Time Machine backup counts as background work only
+    when no login session or ordinary service waits for a tenth of the minute. A mounted disk's helper waits
+    on behalf of whoever uses the disk. Without the probe's breakdown nothing is assumed.
     """
     io = pressure.get("io") if isinstance(pressure, dict) else None
     waiting = io.get("waiting") if isinstance(io, dict) else None
@@ -272,16 +272,17 @@ def io_background(pressure):
     running = [str(name) for name in io.get("background") or [] if name]
     jobs = running + [str(item.get("unit")) for item in waiting
                       if item.get("low_priority") and item.get("unit") and str(item.get("unit")) not in running]
-    if not jobs:
-        return None
     for item in waiting:
         some = item.get("some")
         if item.get("low_priority") or not isinstance(some, (int, float)) or some < IO_HELD_UP:
             continue
+        if item.get("time_machine") is True and item.get("unit") in ("smb.service", "smbd.service"):
+            jobs.insert(0, "Time Machine")
+            continue
         if str(item.get("unit") or "").endswith(".mount"):
             continue
         return None
-    return jobs
+    return jobs or None
 
 
 def unit_label(name):

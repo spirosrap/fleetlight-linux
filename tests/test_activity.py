@@ -126,6 +126,45 @@ class PressureTests(unittest.TestCase):
         self.assertEqual(pressure_issues({**copying, "memory": {"full": {"avg60": 12.4}}}),
                          ["Memory is thrashing: tasks stalled 12% of the last minute"])
 
+    def test_only_a_verified_dedicated_backup_share_counts(self):
+        def status(*shares):
+            return json.dumps({"tcons": {str(i): {"service": name} for i, name in enumerate(shares)}})
+
+        with patch.object(probe, "command", return_value="no") as run:
+            self.assertFalse(probe.only_time_machine_share("Archive"))
+            self.assertEqual(run.call_count, 1)
+        for raw, expected in [(status("Archive", "Archive"), True), (status("Archive", "Files"), False),
+                              (status("Files"), False), (status(), False), ("", False), ("[]", False),
+                              ('{"tcons":{"1":null}}', False), ('{"tcons":[]}', False)]:
+            with self.subTest(raw=raw), patch.object(probe, "command", side_effect=["yes", raw]) as run:
+                self.assertEqual(probe.only_time_machine_share("Archive"), expected)
+                self.assertEqual(run.call_args.args[0], ["sudo", "-n", "/usr/bin/smbstatus", "--shares", "--json"])
+
+    def test_time_machine_must_explain_the_stall_and_leave_other_work_unaffected(self):
+        psi = "some avg10=45 avg60=45 avg300=42\nfull avg10=40 avg60=40 avg300=38\n"
+
+        def sample(share, some, *others):
+            smb = {"unit": "smb.service", "some": some, "low_priority": False}
+            with patch.object(probe, "text", side_effect=lambda path: psi if path == "/proc/pressure/io" else ""), \
+                    patch.object(probe, "io_waiting", return_value={"waiting": [smb, *others], "background": []}):
+                return probe.pressure("Linux", share)
+
+        warning = ["Disk I/O stalled tasks 40% of the last minute"]
+        with patch.object(probe, "only_time_machine_share", return_value=True) as verify:
+            self.assertEqual(pressure_issues(sample(None, 41)), warning)
+            self.assertEqual(pressure_issues(sample("Archive", 12)), warning)
+            verify.assert_not_called()
+            backup = sample("Archive", 39)
+            verify.assert_called_once_with("Archive")
+            self.assertEqual(pressure_issues(backup), [])
+            self.assertEqual(io_background(backup), ["Time Machine"])
+            self.assertNotIn("Archive", json.dumps(backup))
+            for other in ("user-1000.slice", "media.service"):
+                shared = sample("Archive", 39, {"unit": other, "some": 10, "low_priority": False})
+                self.assertEqual(pressure_issues(shared), warning)
+            verify.return_value = False
+            self.assertEqual(pressure_issues(sample("Archive", 40)), warning)
+
     def test_probe_says_who_waits_on_the_disk(self):
         def psi(some):
             return "some avg10=0.00 avg60=%.2f avg300=0.00 total=1\nfull avg10=0.00 avg60=%.2f avg300=0.00 total=1\n" % (some, some)

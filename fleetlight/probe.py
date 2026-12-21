@@ -1741,7 +1741,21 @@ def io_waiting(root=CGROUPS, window=0.25):
     return {"waiting": waiting[:8], "background": [name[:80] for name in background[:5]]}
 
 
-def pressure(system):
+def only_time_machine_share(share):
+    """Confirm a dedicated backup share is the only share in use. Keep all Samba details on the host."""
+    enabled = command(["testparm", "-s", "--section-name=" + share, "--parameter-name=fruit:time machine"], timeout=2)
+    if enabled.lower() != "yes":
+        return False
+    try:
+        status = json.loads(command(["sudo", "-n", "/usr/bin/smbstatus", "--shares", "--json"], timeout=2))
+    except ValueError:
+        return False
+    connections = status.get("tcons") if isinstance(status, dict) else None
+    return (isinstance(connections, dict) and bool(connections)
+            and all(isinstance(item, dict) and item.get("service") == share for item in connections.values()))
+
+
+def pressure(system, time_machine_share=None):
     """Share of time tasks waited on CPU, memory or I/O (Linux PSI), as avg10/avg60/avg300 for "some" and "full".
 
     macOS has no PSI; it reports the kernel's memory pressure level (normal, warning, critical) instead.
@@ -1762,6 +1776,14 @@ def pressure(system):
             found = io_waiting()
             if found:
                 io.update(found)
+                # An idle backup connection cannot explain stalls elsewhere. Samba's own
+                # one-minute wait must account for the host stall, allowing for sampling skew.
+                if time_machine_share:
+                    for item in io["waiting"]:
+                        if (item["unit"] in ("smb.service", "smbd.service")
+                                and item["some"] >= 0.9 * io["full"]["avg60"]
+                                and only_time_machine_share(time_machine_share)):
+                            item["time_machine"] = True
         return result or None
     if system == "Darwin":
         level = command(["sysctl", "-n", "kern.memorystatus_vm_pressure_level"])
@@ -1769,7 +1791,7 @@ def pressure(system):
     return None
 
 
-def collect(services=()):
+def collect(services=(), time_machine_share=None):
     system = platform.system()
     # Measure CPU over a short quiet window before the slower version lookups run.
     window = 0.5
@@ -1803,13 +1825,13 @@ def collect(services=()):
             "scheduled_jobs": scheduled_jobs(system),
             "package_activity": package_activity(system),
             "presence": presence(system), "crashes": crashes(system, boot_time(system)),
-            "journal_errors": journal_errors(system), "pressure": pressure(system),
+            "journal_errors": journal_errors(system), "pressure": pressure(system, time_machine_share),
             "network": network(system), "tailscale": tailscale(system),
             "codex": cli, "claude": claude, "chatgpt": desktop_app(system), "grokbot": grokbot(system)}
 
 
 if __name__ == "__main__":
     request = json.loads(sys.argv[1]) if len(sys.argv) > 1 else {}
-    result = collect(request.get("services", []))
+    result = collect(request.get("services", []), request.get("time_machine_share"))
     result["nonce"] = request.get("nonce")
     print("FLEETLIGHT_V1=" + json.dumps(result, separators=(",", ":")))

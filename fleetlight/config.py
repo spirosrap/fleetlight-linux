@@ -112,6 +112,10 @@ def validate(config):
             raise ValueError("Computer names must contain 1–80 characters")
         if type(host.get("local", False)) is not bool:
             raise ValueError("local must be true or false")
+        if "time_machine_share" in host:
+            share = host["time_machine_share"]
+            if not isinstance(share, str) or not re.fullmatch(r"[\w][\w .-]{0,79}", share):
+                raise ValueError("time_machine_share must be the name of a dedicated Samba backup share")
         if "feed_id" in host and (not isinstance(host["feed_id"], str)
                                   or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", host["feed_id"])):
             raise ValueError("feed_id must use letters, numbers, dots or dashes")
