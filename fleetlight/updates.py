@@ -310,7 +310,7 @@ def parse_desktop_check(code, output, error=""):
     return result
 
 
-def check_host(host, snapshot, official):
+def check_host(host, snapshot, official, previous=None):
     info = snapshot.get("codex_installation", {})
     installed = snapshot.get("codex")
     cli = plan(installed, official.get("cli", {}).get("version"), info.get("method"), official.get("cli", {}).get("error", "Official stable release"))
@@ -353,13 +353,18 @@ def check_host(host, snapshot, official):
               "grokbot": grokbot_plan(snapshot, official), "tailscale": tailscale_plan(snapshot, official)}
     if snapshot.get("os") == "Linux":
         result.update(check_system(host))
+    elif snapshot.get("os") == "Darwin":
+        earlier = (previous or {}).get("macos") if isinstance(previous, dict) else None
+        result["macos"] = earlier if macos_fresh(earlier) else check_macos(host)
     return result
 
 
-def check_all(hosts, snapshots, callback):
+def check_all(hosts, snapshots, callback, previous=None):
     official = releases()
+    previous = previous if isinstance(previous, dict) else {}
     with ThreadPoolExecutor(max_workers=min(4, len(hosts) or 1)) as pool:
-        pending = {pool.submit(check_host, host, snapshots.get(host["id"], {}), official): host["id"] for host in hosts}
+        pending = {pool.submit(check_host, host, snapshots.get(host["id"], {}), official, previous.get(host["id"])): host["id"]
+                   for host in hosts}
         for future in as_completed(pending):
             ident = pending[future]
             try:
@@ -610,6 +615,69 @@ def relevant_job(last, checks):
         if version(checked["installed"]) >= version(last["target"]):
             return None
     return last
+
+
+# Software Update asks Apple's catalogue; once an hour is plenty, and a failed check is tried at the next round.
+MACOS_RECHECK = 3600
+MACOS_CHECK = """out=$(LC_ALL=C LANG=C /usr/sbin/softwareupdate --list 2>&1); code=$?
+printf '%s\\nFLEETLIGHT_SOFTWARE_UPDATE_EXIT=%s\\n' "$out" "$code"
+printf 'FLEETLIGHT_MACOS_AUTOMATIC=%s\\n' "$(defaults read /Library/Preferences/com.apple.SoftwareUpdate AutomaticallyInstallMacOSUpdates 2>/dev/null)"
+"""
+
+
+def macos_fresh(checked, now=None):
+    """A saved macOS reading young enough to stand for this round."""
+    now = time.time() if now is None else now
+    return (isinstance(checked, dict) and checked.get("state") in ("current", "available")
+            and isinstance(checked.get("checked_at"), (int, float)) and now - checked["checked_at"] < MACOS_RECHECK)
+
+
+def parse_softwareupdate(output, now=None):
+    """What `softwareupdate --list` offers: each update's title, version and whether it restarts the Mac."""
+    now = time.time() if now is None else now
+    lines = [line.strip() for line in str(output or "").splitlines()]
+    fields = {line.split("=", 1)[0]: line.split("=", 1)[1] for line in lines if line.startswith("FLEETLIGHT_") and "=" in line}
+    automatic = fields.get("FLEETLIGHT_MACOS_AUTOMATIC", "").strip() in ("1", "true", "YES")
+    items = []
+    for index, line in enumerate(lines):
+        if not (line.startswith("* Label:") or line.startswith("- Label:")):
+            continue
+        label = line.split(":", 1)[1].strip()
+        title, release, restart = label, None, False
+        detail = lines[index + 1] if index + 1 < len(lines) else ""
+        if detail.startswith("Title:"):
+            parts = {}
+            for part in detail.split(","):
+                key, _, value = part.partition(":")
+                if value.strip():
+                    parts[key.strip().lower()] = value.strip()
+            title = parts.get("title") or label
+            release = parts.get("version")
+            restart = parts.get("action", "").lower() in ("restart", "shut down")
+        if label:
+            items.append({"title": title[:120], "version": (release or "")[:40] or None, "restart": restart})
+    if items:
+        system = next((item for item in items if item["title"].lower().startswith("macos")), None)
+        names = ", ".join(item["title"] for item in items[:3]) + (" and %d more" % (len(items) - 3) if len(items) > 3 else "")
+        return {"state": "available", "checked_at": now, "items": items[:12], "automatic": automatic,
+                "latest": system["version"] if system and version(system["version"]) else None,
+                "restart": any(item["restart"] for item in items), "detail": names}
+    if fields.get("FLEETLIGHT_SOFTWARE_UPDATE_EXIT") == "0" and "No new software available." in lines:
+        return {"state": "current", "checked_at": now, "items": [], "automatic": automatic, "detail": "No updates available"}
+    reason = next((line for line in reversed(lines) if line and not line.startswith("FLEETLIGHT_")), "")
+    return {"state": "unknown", "checked_at": now, "automatic": automatic,
+            "detail": "Software Update check failed" + (": " + reason[:160] if reason else "")}
+
+
+def check_macos(host):
+    """Ask the Mac's own Software Update what it would install. Fleetlight installs none of it."""
+    try:
+        _code, output, _error = run_process(connection(host, "/bin/sh -c " + shlex.quote(MACOS_CHECK)), timeout=180)
+        return parse_softwareupdate(output)
+    except TimeoutError:
+        return {"state": "unknown", "checked_at": time.time(), "detail": "Software Update did not answer in time"}
+    except (OSError, ValueError):
+        return {"state": "unknown", "checked_at": time.time(), "detail": "Software Update check failed"}
 
 
 def check_system(host):

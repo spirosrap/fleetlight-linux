@@ -22,6 +22,8 @@ from .update_job import APP_KINDS, CLI_KINDS, KIND_NAMES, version
 COLUMNS = (("cli", "Codex"), ("claude", "Claude"), ("agy", "Antigravity"), ("opencode", "OpenCode"), ("grok", "Grok"),
            ("desktop", "ChatGPT"), ("grokbot", "Grok Bot"), ("tailscale", "Tailscale"), ("system", "System"))
 NAMES = {**KIND_NAMES, "tailscale": "Tailscale"}
+# What a System cell is about, by operating system; the Software lists name the group after it.
+SYSTEM_NAMES = {"Darwin": "macOS", "Linux": "Linux packages"}
 # The packages these arrive in where the distribution installs them.
 PACKAGES = {"agy": ("antigravity-cli",), "opencode": ("opencode",), "grok": ("grok-cli",), "grokbot": ("grok-bot",),
             "desktop": ("openai-codex-desktop", "chatgpt"), "tailscale": ("tailscale",)}
@@ -56,25 +58,72 @@ def duration(seconds):
     return "%d days" % (hours // 24)
 
 
+def release_name(snapshot):
+    """The operating system and its release as people say it: "macOS 27.3", "Omarchy 4.6.1", "Linux Mint 22.3"."""
+    snapshot = snapshot if isinstance(snapshot, dict) else {}
+    distribution = str(snapshot.get("distribution") or "").strip()
+    if snapshot.get("os") == "Darwin" and distribution and not distribution.lower().startswith("mac"):
+        return "macOS " + distribution
+    return distribution or snapshot.get("os") or None
+
+
+def next_release(snapshot, system):
+    """A new release of the operating system itself among the waiting packages, such as "Omarchy 4.7.0"."""
+    if not str(release_name(snapshot) or "").startswith("Omarchy"):
+        return None
+    for change in (system or {}).get("changes") or []:
+        parts = str(change).replace("\u2192", "->").split()
+        if len(parts) >= 4 and parts[0] == "omarchy" and parts[2] == "->":
+            return "Omarchy " + parts[3].rsplit("-", 1)[0]
+    return None
+
+
+def macos_cell(snapshot, plans, online, base):
+    """A Mac's own Software Update: what it offers and whether macOS will install it by itself. Fleetlight never does."""
+    checked = plans.get("macos") if isinstance(plans.get("macos"), dict) else {}
+    release = release_name(snapshot) or "macOS"
+    base = {**base, "installed": release, "method": "Software Update", "name": "macOS"}
+    if not online:
+        return {**base, "tone": "offline", "text": "—", "detail": "Computer is offline · last seen with " + release}
+    if checked.get("state") == "current":
+        return {**base, "tone": "current", "text": "Current", "detail": release + " · Software Update has nothing to install"}
+    if checked.get("state") == "available":
+        count = len(checked.get("items") or [])
+        latest = checked.get("latest") if version(checked.get("latest")) else None
+        text = "macOS " + latest if latest else "%d update%s" % (count, "" if count == 1 else "s") if count else "Updates"
+        offered = (checked.get("detail") or "Software Update has updates") + (" · restarts the Mac" if checked.get("restart") else "")
+        if checked.get("automatic"):
+            return {**base, "tone": "ready", "text": text, "latest": latest, "detail": offered + " · macOS installs it automatically"}
+        reason = "Install it from Software Update on the Mac"
+        return {**base, "tone": "stuck", "text": text, "latest": latest, "detail": offered + " · " + reason, "reason": reason}
+    return {**base, "tone": "unknown", "text": "…", "detail": checked.get("detail") or "Not checked yet"}
+
+
 def system_cell(snapshot, plans, online):
     system = plans.get("system") if isinstance(plans.get("system"), dict) else {}
     restart = plans.get("restart") if isinstance(plans.get("restart"), dict) else {}
-    base = {"kind": "system", "installed": None, "latest": None, "method": system.get("provider"), "since": None, "reason": None}
+    base = {"kind": "system", "installed": None, "latest": None, "method": system.get("provider"), "since": None, "reason": None,
+            "name": SYSTEM_NAMES.get(snapshot.get("os"), "System updates")}
     if snapshot.get("os") == "Darwin":
-        return {**base, "tone": "absent", "text": "—", "detail": "macOS updates are not tracked"}
+        return macos_cell(snapshot, plans, online, base)
+    release = release_name(snapshot)
+    base["installed"] = release
     if not online:
-        return {**base, "tone": "offline", "text": "—", "detail": "Computer is offline"}
+        return {**base, "tone": "offline", "text": "—", "detail": "Computer is offline" + (" · last seen with " + release if release else "")}
     count = len(system.get("packages") or [])
     if system.get("state") == "available":
+        upgrade = next_release(snapshot, system)
+        detail = system.get("detail") or "Linux package updates are waiting"
         return {**base, "tone": "ready", "text": "%d update%s" % (count, "" if count == 1 else "s") if count else "Updates",
-                "detail": system.get("detail") or "Linux package updates are waiting"}
+                "latest": upgrade.split()[-1] if upgrade else None, "detail": (upgrade + " · " if upgrade else "") + detail}
     if system.get("state") == "protected":
         return {**base, "tone": "stuck", "text": "Protected", "detail": system.get("detail") or "Linux packages cannot be updated",
                 "reason": system.get("detail") or "Linux packages cannot be updated"}
     if restart.get("state") in ("available", "scheduled"):
         return {**base, "tone": "ready", "text": "Restart", "detail": restart.get("detail") or "Restart required"}
     if system.get("state") == "current":
-        return {**base, "tone": "current", "text": "Current", "detail": "Linux packages are up to date"}
+        return {**base, "tone": "current", "text": "Current",
+                "detail": (release + " · " if release else "") + "Linux packages are up to date"}
     return {**base, "tone": "unknown", "text": "…", "detail": system.get("detail") or "Not checked yet"}
 
 
@@ -168,7 +217,8 @@ def matrix(hosts, snapshots, checks, since=None, now=None, automatic=True, last_
         # A program nobody has installed gets no column.
         if kind != "system" and not any(item["installed"] or item["tone"] in ("current",) + BEHIND for item in found):
             continue
-        releases = [item["latest"] for item in found if version(item["latest"])]
+        # Each computer's system is its own: macOS and Omarchy releases share no newest one.
+        releases = [item["latest"] for item in found if version(item["latest"])] if kind != "system" else []
         columns.append({"kind": kind, "title": title, "name": NAMES[kind],
                         "latest": max(releases, key=version) if releases else None,
                         **{tone: sum(item["tone"] == tone for item in found) for tone in BEHIND}})
@@ -188,8 +238,8 @@ def groups(table, tone):
             item = row["cells"][column["kind"]]
             if item["tone"] != tone:
                 continue
-            key = (column["kind"], item["reason"] or item["detail"])
-            entry = found.setdefault(key, {"kind": column["kind"], "name": column["name"], "latest": item["latest"],
+            key = (column["kind"], item.get("name"), item["latest"], item["reason"] or item["detail"])
+            entry = found.setdefault(key, {"kind": column["kind"], "name": item.get("name") or column["name"], "latest": item["latest"],
                                            "detail": item["detail"], "reason": item["reason"], "hosts": [],
                                            "installed": [], "since": item["since"]})
             entry["hosts"].append(row["host"])

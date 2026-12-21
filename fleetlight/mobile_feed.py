@@ -290,7 +290,49 @@ def scheduled_jobs(data, now):
     return rows[:24] or None
 
 
-def host_details(host, data, cells, history, now):
+def system_update(data, checks, cell):
+    """The operating system's release and what is waiting to be installed on it, as the Software table's System cell has it.
+
+    state: current, available (see `automatic`), restart, blocked or unknown. `automatic` says something installs it without
+    anyone: Fleetlight for Linux packages, macOS itself when the Mac is set to install updates automatically."""
+    if not isinstance(cell, dict) or cell.get("tone") in (None, "offline", "absent"):
+        return None
+    checks = checks if isinstance(checks, dict) else {}
+    darwin = data.get("os") == "Darwin"
+    reading = checks.get("macos" if darwin else "system")
+    reading = reading if isinstance(reading, dict) else {}
+    restart = checks.get("restart") if isinstance(checks.get("restart"), dict) else {}
+    tone, latest = cell.get("tone"), cell.get("latest")
+    items = [str(item.get("title"))[:120] for item in reading.get("items") or [] if isinstance(item, dict) and item.get("title")]
+    count = len(items) if darwin else len([name for name in reading.get("packages") or [] if isinstance(name, str)])
+    new_release = ("macOS " + latest if darwin else software.next_release(data, reading)) if latest else None
+    restart_needed = (bool(reading.get("restart")) if darwin else pending(restart)) or None
+    if tone == "current":
+        state, summary = "current", "Up to date"
+    elif tone == "unknown":
+        state, summary = "unknown", "Not checked yet" if not reading else "Check failed"
+    elif cell.get("text") == "Restart":
+        state, summary = "restart", "Restart to finish updating"
+    elif cell.get("text") == "Protected":
+        state, summary = "blocked", "Cannot be updated"
+    else:
+        state = "available"
+        what = new_release or ("%d update%s" % (count, "" if count == 1 else "s") if count else "Updates")
+        if darwin:
+            summary = what + (" · macOS installs it" if tone == "ready" else " · install it in Software Update")
+        else:
+            summary = what + " ready"
+    entry = {"release": redact(cell.get("installed")) if cell.get("installed") else None, "state": state,
+             "automatic": (tone == "ready") if state == "available" else None,
+             "installer": ("macOS" if darwin else "Fleetlight") if state == "available" and tone == "ready" else None,
+             "count": count if state == "available" and count else None, "newRelease": new_release,
+             "items": items[:8] or None, "restartRequired": restart_needed, "summary": summary,
+             "detail": redact(cell.get("detail")) if cell.get("detail") else None,
+             "checkedAt": iso(reading.get("checked_at"))}
+    return {key: value for key, value in entry.items() if value is not None}
+
+
+def host_details(host, data, cells, history, now, checks=None):
     """What the app's page for a computer shows beyond the first-version feed. Every key is optional to the phone."""
     battery = data.get("battery") if isinstance(data.get("battery"), dict) else {}
     network = data.get("network") if isinstance(data.get("network"), dict) else {}
@@ -309,6 +351,7 @@ def host_details(host, data, cells, history, now):
         "presence": presence(data, now), "pressure": pressure(data), "storage": storage(data),
         "topCpu": programs(data, "cpu", "percent"), "topMemory": programs(data, "memory", "bytes"),
         "stability": stability(data, now), "applications": applications(cells),
+        "systemUpdate": system_update(data, checks, (cells or {}).get("system")),
         "failedUnits": [redact(unit) for unit in failed[:8]] or None,
         "scheduledJobs": scheduled_jobs(data, now),
         "availability": [None if share is None else round(share, 2) for share in slices]
@@ -367,7 +410,7 @@ def host_entry(host, data, checks, availability, version, platform=None, cells=N
         services=services(data),
         warnings=[{"kind": "alert", "title": redact(line)} for line in trouble if line not in in_services],
         **desktop_app(data, checks),
-        **host_details(host, data, cells, history, time.time() if now is None else now))
+        **host_details(host, data, cells, history, time.time() if now is None else now, checks))
     return {key: value for key, value in entry.items() if value is not None}
 
 

@@ -38,7 +38,7 @@ def demo_data():
         free = round(total * (100 - disk_percent) / 100)
         snapshots[host["id"]] = {
             "id": host["id"], "status": "online", "os": "Darwin" if mac else "Linux",
-            "distribution": "macOS" if mac else "Arch Linux", "checked_at": time.time(),
+            "distribution": "26.1" if mac else "Arch Linux", "checked_at": time.time(),
             "kernel": "25.0.0" if mac else "6.16.4-arch1-1", "architecture": "arm64" if mac else "x86_64",
             "disk_percent": disk_percent, "disk_free": free, "memory_percent": memory_percent,
             "memory_used": round(memory_total * memory_percent / 100), "swap_total": 0, "swap_used": 0,
@@ -155,6 +155,9 @@ def software_checks(checks, snapshots, tailscale_plan):
                                "detail": "4 package updates" if waiting else "0 package updates",
                                "packages": ["linux", "mesa", "openssl", "curl"] if waiting else []}
             plans["restart"] = {"state": "current", "detail": "No restart requirement detected"}
+        elif snapshot.get("os") == "Darwin":
+            plans["macos"] = {"state": "available", "latest": "26.1.1", "restart": True, "automatic": True, "checked_at": time.time(),
+                              "detail": "macOS Tahoe 26.1.1", "items": [{"title": "macOS Tahoe 26.1.1", "version": "26.1.1", "restart": True}]}
     if "lab" in checks:
         checks["lab"]["claude"].update(state="unsupported", installed="0.9.4", latest="1.0.0", provider="unknown",
                                        detail="This installation method requires a manual update")

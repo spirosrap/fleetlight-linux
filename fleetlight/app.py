@@ -314,10 +314,7 @@ def host_icon(host, data):
 
 def system_label(data, fallback="Online"):
     """Human system name; macOS probes report only the version number."""
-    distribution = data.get("distribution") or ""
-    if data.get("os") == "Darwin" and distribution and not distribution.lower().startswith("mac"):
-        return "macOS " + distribution
-    return distribution or data.get("os") or fallback
+    return software.release_name(data) or fallback
 
 
 def ago(timestamp):
@@ -1771,7 +1768,7 @@ class Fleetlight(Adw.Application):
             head.set_margin_start(9)
             head.set_margin_bottom(4)
             head.append(label(column["title"], "software-head"))
-            head.append(label(column["latest"] or ("packages" if column["kind"] == "system" else "—"), "small muted numeric"))
+            head.append(label(column["latest"] or ("updates" if column["kind"] == "system" else "—"), "small muted numeric"))
             head.set_tooltip_text(column["name"] + (" · newest release " + column["latest"] if column["latest"] else ""))
             grid.attach(head, position, 0, 1, 1)
         for index, row in enumerate(rows):
@@ -2554,6 +2551,11 @@ class Fleetlight(Adw.Application):
         if data.get("os") == "Linux":
             system_card = self.section("Linux updates", "Distribution packages and restart status")
             checked_updates = self.app_updates.get(host["id"], {})
+            release = software.release_name(data)
+            if release:
+                upgrade = software.next_release(data, checked_updates.get("system"))
+                self.detail_row(system_card, "Release", release + (" · " + upgrade + " comes with the waiting packages" if upgrade else ""),
+                                "computer-symbolic", "accent-text" if upgrade else "muted")
             for kind, title, icon_name in (("system", "System packages", "software-update-available-symbolic"), ("restart", "Restart", "system-reboot-symbolic")):
                 status = checked_updates.get(kind, {})
                 self.detail_row(system_card, title, status.get("detail", "Checking…"), icon_name,
@@ -2567,6 +2569,8 @@ class Fleetlight(Adw.Application):
                     row.set_subtitle_lines(3)
                     row.add_prefix(Gtk.Image.new_from_icon_name("media-playback-pause-symbolic"))
                     attach(system_card, row)
+        elif data.get("os") == "Darwin":
+            self.macos_updates(host, data, online)
         services = self.section("Services", "Units, launchd jobs, ports and web addresses checked on this computer")
         states = data.get("services", {}) if online else {}
         regressions = data.get("service_regressions") or {}
@@ -2725,6 +2729,30 @@ class Fleetlight(Adw.Application):
             row.add_suffix(flag)
         attach(parent, row)
 
+    def macos_updates(self, host, data, online):
+        """What the Mac's own Software Update offers. macOS installs it, or the person at the Mac does; Fleetlight never does."""
+        card = self.section("macOS updates", "What Software Update on this Mac would install, checked hourly")
+        found = software.cell("system", data, self.app_updates.get(host["id"]))
+        checked = (self.app_updates.get(host["id"]) or {}).get("macos") or {}
+        row = Adw.ActionRow(title=GLib.markup_escape_text(found["installed"] or "macOS"),
+                            subtitle=GLib.markup_escape_text(found["detail"] + (" · " + age(checked["checked_at"]).lower()
+                                                                                 if online and checked.get("checked_at") else "")))
+        row.set_subtitle_lines(3)
+        row.add_prefix(Gtk.Image.new_from_icon_name("computer-symbolic"))
+        text, css = {"current": ("Current", "good"), "ready": ("Installs itself", "accent-text"),
+                     "stuck": ("Needs you", "warning")}.get(found["tone"], (None, None))
+        if text:
+            state = label(text, css)
+            state.set_valign(Gtk.Align.CENTER)
+            row.add_suffix(state)
+        card.add(row)
+        for item in checked.get("items") or [] if online else []:
+            title = str(item.get("title") or "Update") + (" " + item["version"] if item.get("version") and item["version"] not in str(item.get("title")) else "")
+            line = Adw.ActionRow(title=GLib.markup_escape_text(title),
+                                 subtitle="Restarts the Mac" if item.get("restart") else "No restart needed")
+            line.add_prefix(Gtk.Image.new_from_icon_name("software-update-available-symbolic"))
+            card.add(line)
+
     def service_preference(self, host, name, required):
         candidate = json.loads(json.dumps(self.configuration))
         updated = next(h for h in candidate["hosts"] if h["id"] == host["id"])
@@ -2754,7 +2782,8 @@ class Fleetlight(Adw.Application):
         def work():
             try:
                 updates.check_all(self.configuration["hosts"], dict(self.snapshots),
-                                  lambda ident, result: GLib.idle_add(self.receive_updates, ident, result))
+                                  lambda ident, result: GLib.idle_add(self.receive_updates, ident, result),
+                                  previous=dict(self.app_updates))
             finally:
                 GLib.idle_add(self.finished_updates)
         threading.Thread(target=work, daemon=True).start()

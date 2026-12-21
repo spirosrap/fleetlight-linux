@@ -7,6 +7,7 @@ import tempfile
 import time
 import unittest
 import uuid
+from unittest import mock
 from unittest.mock import patch
 
 from fleetlight import probe, update_job, updates
@@ -15,6 +16,43 @@ from fleetlight.monitor import issues, linux_update_issues
 
 
 class UpdateTests(unittest.TestCase):
+    def test_software_update_listing(self):
+        output = "\n".join([
+            "Software Update Tool", "", "Finding available software",
+            "Software Update found the following new or updated software:",
+            "* Label: macOS Tahoe 27.3.1-26C70",
+            "\tTitle: macOS Tahoe 27.3.1, Version: 27.3.1, Size: 3456789KiB, Recommended: YES, Action: restart,",
+            "* Label: Safari19.3-27.3",
+            "\tTitle: Safari, Version: 19.3, Size: 123KiB, Recommended: YES,",
+            "FLEETLIGHT_SOFTWARE_UPDATE_EXIT=0", "FLEETLIGHT_MACOS_AUTOMATIC=1"])
+        found = updates.parse_softwareupdate(output, now=5)
+        self.assertEqual((found["state"], found["latest"], found["automatic"], found["restart"]), ("available", "27.3.1", True, True))
+        self.assertEqual([item["title"] for item in found["items"]], ["macOS Tahoe 27.3.1", "Safari"])
+        self.assertEqual(found["detail"], "macOS Tahoe 27.3.1, Safari")
+        current = updates.parse_softwareupdate("Software Update Tool\n\nFinding available software\nNo new software available.\n"
+                                               "FLEETLIGHT_SOFTWARE_UPDATE_EXIT=0\nFLEETLIGHT_MACOS_AUTOMATIC=", now=5)
+        self.assertEqual((current["state"], current["automatic"]), ("current", False))
+        failed = updates.parse_softwareupdate("Can't connect to the Apple Software Update server.\nFLEETLIGHT_SOFTWARE_UPDATE_EXIT=1", now=5)
+        self.assertEqual(failed["state"], "unknown")
+        self.assertIn("Apple Software Update server", failed["detail"])
+
+    def test_a_recent_mac_reading_is_kept_for_an_hour(self):
+        now = time.time()
+        self.assertTrue(updates.macos_fresh({"state": "current", "checked_at": now - 600}, now))
+        self.assertFalse(updates.macos_fresh({"state": "current", "checked_at": now - 4000}, now))
+        self.assertFalse(updates.macos_fresh({"state": "unknown", "checked_at": now - 60}, now))
+        host = {"id": "mac", "name": "Mac", "alias": "mac"}
+        kept = {"state": "current", "checked_at": now - 60, "items": []}
+        snapshot = {"status": "online", "os": "Darwin", "architecture": "arm64", "chatgpt": {}}
+        with mock.patch.object(updates, "check_macos") as asked:
+            result = updates.check_host(host, snapshot, {}, previous={"macos": kept})
+        asked.assert_not_called()
+        self.assertIs(result["macos"], kept)
+        with mock.patch.object(updates, "check_macos", return_value={"state": "current", "checked_at": now}) as asked:
+            result = updates.check_host(host, snapshot, {}, previous={"macos": {**kept, "checked_at": now - 7200}})
+        asked.assert_called_once_with(host)
+        self.assertNotIn("system", result)
+
     def test_restart_receipt_comes_back_on_the_starting_connection(self):
         # The next login is refused once the restart is scheduled, so "start" must carry the result.
         with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {"HOME": home}):

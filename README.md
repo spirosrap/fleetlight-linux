@@ -32,6 +32,12 @@ All screenshots use fictional demo data. The parallel update view shows three si
 
 ![Three computers updating concurrently, with their phases and the Stop queued updates control](docs/screenshot-parallel-updates.png)
 
+## Version 0.17.0
+
+- **Every computer's system, Macs included.** The Software table's **System** column now covers Macs: Fleetlight asks each Mac's own Software Update, once an hour, what it would install. A Mac with nothing to install reads **Current**. A macOS release that is waiting shows by name, such as **macOS 27.3.1**. It is **on the way** when the Mac is set to install macOS updates by itself. Otherwise it is under **Not updating**, with the reason "Install it from Software Update on the Mac". Fleetlight never installs macOS updates. A Mac's page has a **macOS updates** section listing each update and whether it restarts the Mac.
+- Linux System cells name the installed release, such as "Omarchy 4.6.1 · Linux packages are up to date". When the waiting packages include a new Omarchy release, the cell and the computer's page say so: "Omarchy 4.7.0 comes with the waiting packages".
+- The phone feed gives every computer a `systemUpdate` entry: the release, the state (`current`, `available`, `restart`, `blocked` or `unknown`), whether something installs it without you (`automatic`, `installer`), the count, the new release, the update titles and when it was checked. Fleetlight for Mac 5.7, Android 1.20 and iPhone 1.1 show it.
+
 ## Version 0.16.7
 
 - **Custom jobs** groups schedules configured on each computer, whoever set them up. The Android feed now identifies custom jobs and stopped timers. Existing alert preferences still apply.

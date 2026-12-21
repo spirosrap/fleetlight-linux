@@ -277,6 +277,36 @@ class MobileFeedTests(unittest.TestCase):
                          ("stuck", "2.1.331", mobile_feed.iso(NOW - 7 * 3600)))
         self.assertEqual((found["agy"]["tone"], found["tailscale"]["installed"]), ("stuck", "1.98.2"))
 
+    def test_every_computer_carries_its_system_and_what_waits_for_it(self):
+        desk = self.detailed()["hosts"][0]
+        self.assertEqual(desk["systemUpdate"], {
+            "release": "Omarchy 4.5.0", "state": "available", "automatic": True, "installer": "Fleetlight", "count": 2,
+            "restartRequired": True, "summary": "2 updates ready", "detail": "2 package updates",
+            "checkedAt": mobile_feed.iso(NOW - 60)})
+        host = {"id": "mac", "name": "Mac", "alias": "mac"}
+        mac = online("mac", os="Darwin", distribution="27.3", package_manager=None)
+        offered = {"state": "available", "latest": "27.3.1", "restart": True, "automatic": False, "detail": "macOS Tahoe 27.3.1, Safari",
+                   "items": [{"title": "macOS Tahoe 27.3.1", "version": "27.3.1", "restart": True}, {"title": "Safari", "version": "19.3"}],
+                   "checked_at": NOW - 120}
+
+        def entry(reading):
+            checks = {"macos": reading}
+            table = software.matrix([host], {"mac": mac}, {"mac": checks}, now=NOW)
+            return mobile_feed.host_entry(host, mac, checks, 1, "v", cells=table["rows"][0]["cells"], now=NOW)["systemUpdate"]
+        self.assertEqual(entry(offered), {
+            "release": "macOS 27.3", "state": "available", "automatic": False, "count": 2, "newRelease": "macOS 27.3.1",
+            "items": ["macOS Tahoe 27.3.1", "Safari"], "restartRequired": True,
+            "summary": "macOS 27.3.1 · install it in Software Update",
+            "detail": "macOS Tahoe 27.3.1, Safari · restarts the Mac · Install it from Software Update on the Mac",
+            "checkedAt": mobile_feed.iso(NOW - 120)})
+        automatic = entry({**offered, "automatic": True})
+        self.assertEqual((automatic["automatic"], automatic["installer"], automatic["summary"]),
+                         (True, "macOS", "macOS 27.3.1 · macOS installs it"))
+        self.assertEqual(entry({"state": "current", "items": [], "checked_at": NOW - 5}),
+                         {"release": "macOS 27.3", "state": "current", "summary": "Up to date",
+                          "detail": "macOS 27.3 · Software Update has nothing to install", "checkedAt": mobile_feed.iso(NOW - 5)})
+        self.assertEqual(entry(None)["state"], "unknown")
+
     def test_linux_update_names_its_packages(self):
         update = self.detailed()["linuxUpdates"][0]
         self.assertEqual(update["packages"], ["linux", "chromium 131.0.6778.85-1"])

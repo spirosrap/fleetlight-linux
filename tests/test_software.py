@@ -84,15 +84,68 @@ class CellTests(unittest.TestCase):
         self.assertEqual(software.cell("claude", ONLINE, {})["text"], "…")
 
     def test_the_system_column(self):
-        self.assertEqual(software.cell("system", {"status": "online", "os": "Darwin"}, {})["tone"], "absent")
+        self.assertEqual(software.cell("system", {"status": "online", "os": "Darwin"}, {})["tone"], "unknown")
         waiting = software.cell("system", ONLINE, {"system": {"state": "available", "packages": ["a", "b", "c"], "detail": "3 package updates"}})
         self.assertEqual((waiting["tone"], waiting["text"]), ("ready", "3 updates"))
         self.assertEqual(software.cell("system", ONLINE, {"system": {"state": "current"}, "restart": {"state": "available", "detail": "Kernel updated"}})["text"], "Restart")
         self.assertEqual(software.cell("system", ONLINE, {"system": {"state": "current"}, "restart": {"state": "current"}})["tone"], "current")
 
 
+    def test_the_system_column_names_the_release(self):
+        omarchy = {**ONLINE, "distribution": "Omarchy 4.6.1", "package_manager": "omarchy"}
+        current = software.cell("system", omarchy, {"system": {"state": "current"}, "restart": {"state": "current"}})
+        self.assertEqual((current["installed"], current["detail"]), ("Omarchy 4.6.1", "Omarchy 4.6.1 · Linux packages are up to date"))
+        upgrade = software.cell("system", omarchy, {"system": {"state": "available", "packages": ["omarchy", "mesa"], "detail": "2 package updates",
+                                                               "changes": ["omarchy 4.6.1-1 -> 4.7.0-1", "mesa 1 -> 2"]}})
+        self.assertEqual((upgrade["tone"], upgrade["text"], upgrade["latest"]), ("ready", "2 updates", "4.7.0"))
+        self.assertTrue(upgrade["detail"].startswith("Omarchy 4.7.0 · "))
+        mint = {**ONLINE, "distribution": "Linux Mint 22.3", "package_manager": "apt"}
+        packages = software.cell("system", mint, {"system": {"state": "available", "packages": ["base-files"], "changes": ["base-files 1 → 2"]}})
+        self.assertIsNone(packages["latest"])
+        self.assertEqual(software.cell("system", {"status": "offline", "os": "Linux", "distribution": "Linux Mint 22.3"}, {})["detail"],
+                         "Computer is offline · last seen with Linux Mint 22.3")
+
+    def test_a_mac_system_is_its_software_update(self):
+        mac = {"status": "online", "os": "Darwin", "distribution": "27.3"}
+        current = software.cell("system", mac, {"macos": {"state": "current", "checked_at": 1}})
+        self.assertEqual((current["tone"], current["text"], current["installed"], current["name"]), ("current", "Current", "macOS 27.3", "macOS"))
+        offered = {"state": "available", "latest": "27.3.1", "restart": True, "detail": "macOS Tahoe 27.3.1",
+                   "items": [{"title": "macOS Tahoe 27.3.1", "version": "27.3.1", "restart": True}]}
+        automatic = software.cell("system", mac, {"macos": {**offered, "automatic": True}})
+        self.assertEqual((automatic["tone"], automatic["text"], automatic["latest"]), ("ready", "macOS 27.3.1", "27.3.1"))
+        self.assertIn("macOS installs it automatically", automatic["detail"])
+        manual = software.cell("system", mac, {"macos": {**offered, "automatic": False}})
+        self.assertEqual((manual["tone"], manual["reason"]), ("stuck", "Install it from Software Update on the Mac"))
+        safari = software.cell("system", mac, {"macos": {"state": "available", "automatic": False, "detail": "Safari",
+                                                         "items": [{"title": "Safari", "version": "19.3"}]}})
+        self.assertEqual((safari["text"], safari["latest"]), ("1 update", None))
+        failed = software.cell("system", mac, {"macos": {"state": "unknown", "detail": "Software Update did not answer in time"}})
+        self.assertEqual((failed["tone"], failed["detail"]), ("unknown", "Software Update did not answer in time"))
+        self.assertEqual(software.cell("system", {**mac, "status": "offline"}, {})["tone"], "offline")
+
+    def test_release_names(self):
+        self.assertEqual(software.release_name({"os": "Darwin", "distribution": "27.3"}), "macOS 27.3")
+        self.assertEqual(software.release_name({"os": "Darwin", "distribution": "macOS 27.3"}), "macOS 27.3")
+        self.assertEqual(software.release_name({"os": "Linux", "distribution": "Omarchy 4.6.1"}), "Omarchy 4.6.1")
+        self.assertEqual(software.release_name({"os": "Linux"}), "Linux")
+        self.assertIsNone(software.release_name({}))
+
+
 class MatrixTests(unittest.TestCase):
     HOSTS = [{"id": "a", "name": "Alpha"}, {"id": "b", "name": "Beta"}, {"id": "c", "name": "Gamma"}]
+
+    def test_system_groups_keep_macs_and_linux_apart(self):
+        snapshots = {"a": {"status": "online", "os": "Darwin", "distribution": "27.3"},
+                     "b": {"status": "online", "os": "Linux", "distribution": "Omarchy 4.6.1"}}
+        checks = {"a": {"macos": {"state": "available", "latest": "27.3.1", "automatic": False, "detail": "macOS Tahoe 27.3.1",
+                                  "items": [{"title": "macOS Tahoe 27.3.1", "version": "27.3.1"}]}},
+                  "b": {"system": {"state": "protected", "detail": "Linux packages cannot be updated"}}}
+        table = software.matrix(self.HOSTS[:2], snapshots, checks)
+        system = next(column for column in table["columns"] if column["kind"] == "system")
+        self.assertIsNone(system["latest"])
+        stuck = software.groups(table, "stuck")
+        self.assertEqual(sorted((group["name"], group["latest"]) for group in stuck),
+                         [("Linux packages", None), ("macOS", "27.3.1")])
 
     def table(self, **options):
         snapshots = {"a": ONLINE, "b": ONLINE, "c": {"status": "offline"}}
