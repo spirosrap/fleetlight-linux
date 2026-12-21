@@ -183,3 +183,74 @@ data class HeldPackage(
     val change: String,
     val reason: String? = null,
 )
+
+/** Whether a computer's operating system has something to install. Anything the app does not know reads as [UNKNOWN]. */
+enum class SystemUpdateState {
+    /** Nothing to install. */
+    CURRENT,
+
+    /** Updates are waiting; [SystemUpdate.automatic] says whether something installs them without the user. */
+    AVAILABLE,
+
+    /** Installed; a restart finishes it. */
+    RESTART,
+
+    /** The package manager cannot update, for example a protected or modified install. */
+    BLOCKED,
+
+    /** Not checked yet, or the check failed. */
+    UNKNOWN;
+
+    companion object {
+        fun fromWire(raw: String?): SystemUpdateState = when (raw?.trim()?.lowercase()) {
+            "current" -> CURRENT
+            "available" -> AVAILABLE
+            "restart" -> RESTART
+            "blocked" -> BLOCKED
+            else -> UNKNOWN
+        }
+    }
+}
+
+/**
+ * The operating system release a computer runs and whether it has something to install (Fleetlight for Linux 0.17
+ * and Fleetlight for Mac 5.7). [installer] is who installs it when [automatic]: "macOS" or "Fleetlight". [summary]
+ * is a short line ready to show as it is; [items] are update titles, Macs only for now.
+ */
+data class SystemUpdate(
+    val release: String? = null,
+    val state: SystemUpdateState = SystemUpdateState.UNKNOWN,
+    val automatic: Boolean = false,
+    val installer: String? = null,
+    val count: Int? = null,
+    val newRelease: String? = null,
+    val items: List<String> = emptyList(),
+    val restartRequired: Boolean = false,
+    val summary: String = defaultSystemUpdateSummary(state, automatic, newRelease, count),
+    val detail: String? = null,
+    val checkedAt: Instant? = null,
+) {
+    /** Available, waiting for a restart or blocked: what the Updates tab counts as needing a system install. */
+    val needsInstall: Boolean
+        get() = state == SystemUpdateState.AVAILABLE || state == SystemUpdateState.RESTART || state == SystemUpdateState.BLOCKED
+}
+
+/** What is waiting, in a few words: the new release when known, otherwise how many updates. */
+fun systemUpdateWhat(newRelease: String?, count: Int?): String = newRelease
+    ?: count?.takeIf { it > 0 }?.let { "$it update${if (it == 1) "" else "s"}" }
+    ?: "Updates"
+
+/** The line shown when an observer leaves out its own summary. */
+fun defaultSystemUpdateSummary(
+    state: SystemUpdateState,
+    automatic: Boolean,
+    newRelease: String?,
+    count: Int?,
+): String = when (state) {
+    SystemUpdateState.CURRENT -> "Up to date"
+    SystemUpdateState.AVAILABLE -> systemUpdateWhat(newRelease, count) +
+        if (automatic) " · installs automatically" else " · needs you"
+    SystemUpdateState.RESTART -> "Restart to finish"
+    SystemUpdateState.BLOCKED -> "Can't update"
+    SystemUpdateState.UNKNOWN -> "Not checked"
+}

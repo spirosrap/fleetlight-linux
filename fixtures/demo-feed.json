@@ -49,7 +49,14 @@
       "services": [
         { "name": "Web service", "state": "running" }
       ],
-      "warnings": []
+      "warnings": [],
+      "systemUpdate": {
+        "release": "macOS 27.3",
+        "state": "current",
+        "summary": "Up to date",
+        "detail": "macOS 27.3 · Software Update has nothing to install",
+        "checkedAt": "2026-01-15T11:59:30Z"
+      }
     },
     {
       "id": "media-server",
@@ -73,7 +80,18 @@
       "restartRequired": true,
       "warnings": [
         { "kind": "restart", "title": "Restart required", "detail": "A new kernel is ready." }
-      ]
+      ],
+      "systemUpdate": {
+        "release": "Ubuntu 26.04 LTS",
+        "state": "available",
+        "automatic": true,
+        "installer": "Fleetlight",
+        "count": 4,
+        "restartRequired": true,
+        "summary": "4 updates ready",
+        "detail": "4 package updates · Fleetlight installs them",
+        "checkedAt": "2026-01-15T11:59:45Z"
+      }
     },
     {
       "id": "lab-computer",

@@ -56,6 +56,10 @@ internal fun UpdatesScreen(
         jobs = state.controlStatus?.recentJobs.orEmpty(),
         activeJobId = state.activeJob?.id ?: state.controlStatus?.activeJobId,
     )
+    // A paired controller older than the shown observer may not report systems yet; the shown feed fills in.
+    val systemOverview = remember(feed.hosts, state.feed?.hosts) {
+        systemUpdatesOverview(feed.hosts) ?: state.feed?.let { systemUpdatesOverview(it.hosts) }
+    }
     LazyColumn(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -65,6 +69,9 @@ internal fun UpdatesScreen(
         }
         feed.software?.let { software ->
             item { SoftwareSummaryCard(software, feed.automaticUpdates) }
+        }
+        systemOverview?.let { overview ->
+            item { OperatingSystemsCard(overview) }
         }
         item { UpdateCheckCard(state, onCheckForUpdates) }
         state.activeJob?.let { job ->

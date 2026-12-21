@@ -78,6 +78,8 @@ import app.fleetlight.mobile.data.HostState
 import app.fleetlight.mobile.data.LinuxUpdate
 import app.fleetlight.mobile.data.MobileFeed
 import app.fleetlight.mobile.data.PendingControlAction
+import app.fleetlight.mobile.data.SystemUpdate
+import app.fleetlight.mobile.data.SystemUpdateState
 import app.fleetlight.mobile.data.confirmationCopy
 import app.fleetlight.mobile.data.eligibleFor
 import app.fleetlight.mobile.ui.theme.AppearanceSettings
@@ -692,8 +694,35 @@ private object DemoFeed {
         observer = FeedObserver(name = "Primary observer", appVersion = "1.0"),
         summary = FleetSummary(total = 3, online = 2, offline = 1, slowConnections = 1, updatesAvailable = 1),
         hosts = listOf(
-            FleetHost("workstation", "Design Workstation", "macOS", HostState.ONLINE, "online", pingMs = 8.0, health = 100, diskPercent = 41.0, memoryPercent = 62.0),
-            FleetHost("server", "Media Server", "Linux", HostState.SLOW, "slow", issueTypes = listOf("High latency"), pingMs = 74.0, health = 91, diskPercent = 88.0),
+            FleetHost(
+                "workstation", "Design Workstation", "Darwin", HostState.ONLINE, "online", pingMs = 8.0, health = 100,
+                diskPercent = 41.0, memoryPercent = 62.0, operatingSystem = "macOS 27.3",
+                systemUpdate = SystemUpdate(
+                    release = "macOS 27.3",
+                    state = SystemUpdateState.AVAILABLE,
+                    count = 1,
+                    newRelease = "macOS 27.3.1",
+                    items = listOf("macOS Tahoe 27.3.1"),
+                    restartRequired = true,
+                    summary = "macOS 27.3.1 · install it in Software Update",
+                    detail = "macOS Tahoe 27.3.1 · restarts the Mac · Install it from Software Update on the Mac",
+                    checkedAt = generatedAt,
+                ),
+            ),
+            FleetHost(
+                "server", "Media Server", "Linux", HostState.SLOW, "slow", issueTypes = listOf("High latency"), pingMs = 74.0,
+                health = 91, diskPercent = 88.0, operatingSystem = "Ubuntu 26.04 LTS",
+                systemUpdate = SystemUpdate(
+                    release = "Ubuntu 26.04 LTS",
+                    state = SystemUpdateState.AVAILABLE,
+                    automatic = true,
+                    installer = "Fleetlight",
+                    count = 4,
+                    summary = "4 updates ready",
+                    detail = "4 package updates",
+                    checkedAt = generatedAt,
+                ),
+            ),
             FleetHost("lab", "Lab Computer", "Linux", HostState.OFFLINE, "offline", detail = "Last reachable 18 minutes ago"),
         ),
         linuxUpdates = listOf(LinuxUpdate("server", "Media Server", "updates available", availableCount = 4)),

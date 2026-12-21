@@ -62,7 +62,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.fleetlight.mobile.data.CodexDesktopAppState
@@ -161,6 +164,7 @@ internal fun hostMatchesQuery(host: FleetHost, query: String): Boolean {
     return host.name.lowercase().contains(needle) ||
         host.platform.lowercase().contains(needle) ||
         host.operatingSystem?.lowercase()?.contains(needle) == true ||
+        host.systemUpdate?.release?.lowercase()?.contains(needle) == true ||
         host.status.lowercase().contains(needle) ||
         host.issueTypes.any { it.lowercase().contains(needle) }
 }
@@ -624,12 +628,21 @@ internal fun HostCard(
                         Spacer(Modifier.width(8.dp))
                         StatusPill(stateLabel(host), color)
                     }
+                    // A newer observer names the release and whether it has something to install; older ones the platform.
+                    val system = systemStatusLine(host)
+                    val systemColor = system?.let { systemUpdateColor(it.tone) } ?: Color.Unspecified
                     Text(
-                        buildList {
-                            add(host.platformLabel)
-                            host.pingMs?.let { add("${it.roundToInt()} ms") }
-                            host.health?.let { add("Health $it") }
-                        }.joinToString(" · "),
+                        buildAnnotatedString {
+                            if (system != null) {
+                                append(system.release)
+                                append(" · ")
+                                withStyle(SpanStyle(color = systemColor, fontWeight = FontWeight.Medium)) { append(system.status) }
+                            } else {
+                                append(host.platformLabel)
+                            }
+                            host.pingMs?.let { append(" · ${it.roundToInt()} ms") }
+                            host.health?.let { append(" · Health $it") }
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -725,7 +738,7 @@ internal fun HostDetail(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     StatusPill(stateLabel(host), color, filled = true)
                     Text(
-                        listOfNotNull(host.platformLabel, host.distinctOperatingSystem).joinToString(" · "),
+                        hostSystemLabel(host),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -829,6 +842,7 @@ internal fun HostDetail(
                 }
             }
         }
+        host.systemUpdate?.let { SystemUpdateSection(host, it) }
         if (host.scheduledJobs.isNotEmpty()) {
             ScheduledJobsSection(host.id, host.scheduledJobs, chosenObserverName)
         }
@@ -908,11 +922,13 @@ internal fun HostDetail(
         if (host.applications.isNotEmpty()) ApplicationsSection(host.applications)
         linuxUpdate?.takeIf { host.state == HostState.ONLINE || host.state == HostState.ATTENTION || host.state == HostState.SLOW }
             ?.let { LinuxUpdateSection(it) }
+        // With a System section above, the release, kernel and architecture are there rather than here.
+        val systemShown = host.systemUpdate != null
         val software = buildList {
-            host.operatingSystem?.let { add("System" to it) }
+            host.operatingSystem?.takeUnless { systemShown }?.let { add("System" to it) }
             val listed = host.applications.isNotEmpty()
-            host.kernel?.let { add("Kernel" to it) }
-            host.architecture?.let { add("Architecture" to it) }
+            host.kernel?.takeUnless { systemShown }?.let { add("Kernel" to it) }
+            host.architecture?.takeUnless { systemShown }?.let { add("Architecture" to it) }
             host.codexCliVersion?.takeUnless { listed }?.let { add("Codex CLI" to it) }
             host.claudeCliVersion?.takeUnless { listed }?.let { add("Claude CLI" to it) }
             host.fleetlightVersion?.let { add("Fleetlight" to it) }
@@ -942,7 +958,7 @@ internal fun HostDetail(
             if (host.restartRequired && linuxUpdate == null) add("Restart" to "Required")
         }
         if (software.isNotEmpty()) {
-            DetailSection(if (host.applications.isNotEmpty()) "System" else "Software") {
+            DetailSection(if (host.applications.isNotEmpty() && !systemShown) "System" else "Software") {
                 software.forEach { (label, value) ->
                     KeyValueRow(
                         label,

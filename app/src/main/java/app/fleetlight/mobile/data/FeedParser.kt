@@ -171,6 +171,7 @@ class FeedParser(
                 (element as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0)
             },
             usuallyOnline = value.bool("usuallyOnline"),
+            systemUpdate = value.obj("systemUpdate")?.let(::parseSystemUpdate),
         )
     }
 
@@ -333,6 +334,27 @@ private fun parseScheduledJob(element: JsonElement): ScheduledJob? {
         nextRunAt = item.instant("nextRunAt")?.takeUnless { scheduled == false },
         lastSuccessAt = item.instant("lastSuccessAt"),
         failuresInARow = item.int("failuresInARow")?.takeIf { it > 0 },
+    )
+}
+
+/** A computer's operating system and its updates; a state the app does not know reads as unknown. */
+private fun parseSystemUpdate(value: JsonObject): SystemUpdate {
+    val state = SystemUpdateState.fromWire(value.string("state"))
+    val automatic = value.bool("automatic") ?: false
+    val newRelease = value.string("newRelease")
+    val count = value.int("count")?.takeIf { it >= 0 }
+    return SystemUpdate(
+        release = value.string("release"),
+        state = state,
+        automatic = automatic,
+        installer = value.string("installer"),
+        count = count,
+        newRelease = newRelease,
+        items = value.stringArray("items"),
+        restartRequired = value.bool("restartRequired") ?: false,
+        summary = value.string("summary") ?: defaultSystemUpdateSummary(state, automatic, newRelease, count),
+        detail = value.string("detail"),
+        checkedAt = value.instant("checkedAt"),
     )
 }
 

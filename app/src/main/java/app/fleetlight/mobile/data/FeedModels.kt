@@ -154,6 +154,8 @@ data class FleetHost(
     val availability: List<Double?> = emptyList(),
     /** True when the machine answered nearly every check over the past week; null when the observer does not say. */
     val usuallyOnline: Boolean? = null,
+    /** The operating system release and whether it has something to install; null from older observers and offline computers. */
+    val systemUpdate: SystemUpdate? = null,
 )
 
 data class HostService(
