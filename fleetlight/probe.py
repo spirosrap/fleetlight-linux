@@ -1588,6 +1588,32 @@ def crash_causes(since):
     return found
 
 
+def mac_crash_time(header, report, modified):
+    """Return the incident time, or None for a simulated or non-fatal Apple diagnostic.
+
+    Both diagnostics and real crashes can have bug type 309. The flags live in the
+    second JSON object of an IPS report. Older text reports may have only a JSON header.
+    """
+    from datetime import datetime
+    try:
+        body = json.loads(report)
+    except (ValueError, RecursionError):
+        body = None
+    for source in (header, body):
+        if isinstance(source, dict) and any(str(source.get(key)).lower() in ("1", "true")
+                                            for key in ("isSimulated", "isNonFatal")):
+            return None
+    # macOS can touch an old report when rotating diagnostics. Do not announce it again.
+    stamp = header.get("timestamp")
+    if isinstance(stamp, str):
+        for layout in ("%Y-%m-%d %H:%M:%S.%f %z", "%Y-%m-%d %H:%M:%S %z"):
+            try:
+                return datetime.strptime(stamp, layout).timestamp()
+            except (ValueError, OverflowError, OSError):
+                pass
+    return modified
+
+
 def crashes(system, since):
     """Programs that crashed since boot, newest first, with out-of-memory kills.
 
@@ -1633,12 +1659,15 @@ def crashes(system, since):
                     with open(entry.path, errors="replace") as stream:
                         header = json.loads(stream.readline(4096))
                         kind = str(header.get("bug_type")) if isinstance(header, dict) else ""
-                        report = stream.read(8 << 20) if kind == "298" else ""
+                        report = stream.read(8 << 20) if kind in ("298", "309", "109") else ""
                 except (OSError, ValueError):
                     continue
                 if kind == "298":
                     jetsam += jetsam_shortage(report)
                 elif kind in ("309", "109"):
+                    moment = mac_crash_time(header, report, moment)
+                    if moment is None or moment < since:
+                        continue
                     items.append({"at": moment, "name": str(header.get("app_name") or entry.name.split("-")[0])[:48], "signal": None})
         result["oom_kills"] = jetsam
     items.sort(key=lambda item: -item["at"])

@@ -245,6 +245,36 @@ class ProbeParsingTests(unittest.TestCase):
         self.assertEqual(found["oom_kills"], 2)
         self.assertEqual(found["items"], [{"at": 1_793_000_000.0, "name": "light-locker", "signal": 11}])
 
+    def test_mac_diagnostics_are_not_crashes_even_for_the_same_program(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            reports = home / "Library/Logs/DiagnosticReports"
+            reports.mkdir(parents=True)
+
+            def write(name, payload, stamp="2026-01-01 02:00:00.00 +0200", kind="309"):
+                header = {"app_name": "Example", "bug_type": kind, "timestamp": stamp}
+                (reports / (name + ".ips")).write_text(json.dumps(header) + "\n" + json.dumps(payload))
+
+            write("diagnostic", {"isSimulated": 1, "termination": {"indicator": "Application Triggered Fault"}})
+            write("another", {"isNonFatal": True})
+            write("legacy", {"isNonFatal": "true"}, kind=109)
+            write("older", {}, "2025-12-31 23:59:59 +0000")
+            write("actual", {"isSimulated": 0, "isNonFatal": "false", "exception": {"type": "EXC_CRASH"}})
+            # Every file was just written, but the older incident predates this boot.
+            for p in reports.iterdir():
+                os.utime(p, (1767225800, 1767225800))
+            scandir = os.scandir
+            with patch.object(probe.Path, "home", return_value=home), \
+                    patch.object(probe.os, "scandir", side_effect=lambda place: scandir(place) if place == reports else iter(())):
+                found = probe.crashes("Darwin", 1767225600)
+            self.assertEqual(found["count"], 1)
+            self.assertEqual(found["items"], [{"name": "Example", "at": 1767225600, "signal": None}])
+
+    def test_mac_crash_fallback_and_nested_fields(self):
+        self.assertEqual(probe.mac_crash_time({"timestamp": "unknown"}, "legacy report", 42), 42)
+        self.assertEqual(probe.mac_crash_time({}, '{"metadata":{"isSimulated":true}}', 42), 42)
+        self.assertIsNone(probe.mac_crash_time({"isSimulated": True}, "", 42))
+
     def test_mac_kills_for_a_programs_own_limit_are_not_out_of_memory(self):
         def report(name, reason):
             return ('{"bug_type":"298","timestamp":"2026-11-23 01:43:55.00 +0200"}\n{\n  "processes" : [\n  {\n'

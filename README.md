@@ -32,6 +32,10 @@ All screenshots use fictional demo data. The parallel update view shows three si
 
 ![Three computers updating concurrently, with their phases and the Stop queued updates control](docs/screenshot-parallel-updates.png)
 
+## Version 0.17.2
+
+- Mac crash counts, alerts and new timeline entries exclude reports that macOS marks as simulated or non-fatal. Fleetlight uses the report's timestamp when available so touching an older file cannot trigger a new crash alert.
+
 ## Version 0.17.1
 
 - Fleetlight can recognize disk waits from a dedicated Samba Time Machine share. During a backup, the Pressure row still shows the measured wait and names Time Machine. If another share is connected, a user or ordinary service is also held up, or the backup cannot be verified, the usual disk alert rules still apply. The desktop and phone feed use the same decision.
