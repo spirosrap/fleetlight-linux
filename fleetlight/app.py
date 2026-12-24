@@ -17,8 +17,8 @@ from . import __version__
 from . import actions, config, mobile_feed
 from . import jobs as schedule
 from . import agents as agent_quota
-from .monitor import (History, MemoryWatch, OPTIONAL_STOP_STATES, OomWatch, PRESSURE_LIMITS, ServiceWatch, clock, duration,
-                      io_background_note, issues, linux_update_issues, has_crash_issues, presence_summary, probe_host, refresh,
+from .monitor import (AlertHold, History, MemoryWatch, OPTIONAL_STOP_STATES, OomWatch, PRESSURE_LIMITS, ServiceWatch, clock,
+                      duration, hold_duration, hold_note, hold_sentence, io_background_note, issues, linux_update_issues, has_crash_issues, presence_summary, probe_host, refresh,
                       regression_cause, service_label)
 from .probe import CLI_TOOLS, collect_metrics
 from . import sites
@@ -557,6 +557,8 @@ class Fleetlight(Adw.Application):
         if self.journal.new and not demo:
             self.journal.seed(self.history.events)
         self.oom_watch = OomWatch()
+        # Problems wait this long before they alert; see AlertHold. Read from the settings at every check.
+        self.alert_hold = AlertHold(config.ALERT_AFTER_DEFAULT)
         self.feed_server = mobile_feed.FeedServer()
         self.check_started = None
         self.last_refresh_ms = None
@@ -1072,8 +1074,14 @@ class Fleetlight(Adw.Application):
             self.save_application_checks()
             if self.selected == snapshot["id"]:
                 self.render_detail()
+        brief = []
+        if not self.demo:
+            self.alert_hold.seconds = config.alert_after(self.configuration)
+            brief = self.alert_hold.observe(snapshot)
         self.notify_change(snapshot["id"], current, snapshot)
         if not self.demo:
+            for item in brief:
+                self.journal.add_brief(snapshot["id"], item)
             self.journal.observe(snapshot)
             if any(host.get("local") and host["id"] == snapshot["id"] for host in self.configuration["hosts"]):
                 self.note_presence(snapshot)
@@ -1135,7 +1143,8 @@ class Fleetlight(Adw.Application):
                 refresh_ms=self.last_refresh_ms, last_seen=self.last_seen, agents=self.agent_usage,
                 site_status=self.site_status, table=self.software_table(), journal=self.journal.entries,
                 installs=software.recent_installs(self.configuration["hosts"], self.install_history),
-                jobs=list(self.active_jobs.values()), automatic=config.auto_updates_enabled(self.configuration))))
+                jobs=list(self.active_jobs.values()), automatic=config.auto_updates_enabled(self.configuration),
+                alert_after=config.alert_after(self.configuration))))
         except (ValueError, TypeError, KeyError, AttributeError, IndexError):
             # A malformed saved result must not stop the checks; the previous feed stays up and ages.
             pass
@@ -1346,6 +1355,8 @@ class Fleetlight(Adw.Application):
                 continue
             if trouble:
                 detail, detail_css = trouble[0], "warning"
+            elif hold_note(data):
+                detail, detail_css = hold_note(data), "muted"
             elif cached:
                 detail, detail_css = "Last seen " + ago(data.get("checked_at") or 0), "muted"
             elif online_host:
@@ -1588,6 +1599,29 @@ class Fleetlight(Adw.Application):
                             "warning" if trouble else "muted")
         card.add(label(status.get("detail") or "Press Check now to check this website.", "muted", wrap=True))
         self.content.append(label("Website checks run with computer checks from this Linux app. They do not use SSH.", "muted", wrap=True))
+
+    def waiting_card(self, data):
+        """A section for problems seen but not alerting yet, and a connection being retried; None without either."""
+        now = time.time()
+        rows = []
+        retrying = data.get("retrying") if isinstance(data.get("retrying"), dict) else None
+        if retrying and isinstance(retrying.get("since"), (int, float)):
+            rows.append(("Retrying connection", (retrying.get("error") or "The last check could not connect")
+                         + " · since " + clock(retrying["since"]) + ". Shown from its last good check meanwhile."))
+        for item in data.get("settling") or []:
+            if isinstance(item, dict) and item.get("line") and isinstance(item.get("since"), (int, float)):
+                rows.append((item["line"], "Seen for " + hold_duration(now - item["since"]) + " · not alerting yet"))
+        if not rows:
+            return None
+        group = self.section("Not alerting yet", hold_sentence(config.alert_after(self.configuration))
+                             or "Problems alert right away")
+        for title, subtitle in rows:
+            row = Adw.ActionRow(title=GLib.markup_escape_text(title), subtitle=GLib.markup_escape_text(subtitle))
+            row.set_title_lines(2)
+            row.set_subtitle_lines(2)
+            row.add_prefix(Gtk.Image.new_from_icon_name("preferences-system-time-symbolic"))
+            group.add(row)
+        return group
 
     def alert_card(self, trouble):
         alert = box(True, 6)
@@ -2034,6 +2068,9 @@ class Fleetlight(Adw.Application):
             self.content.append(label("Showing the newest 400 of %d" % len(rows), "muted"))
 
     def timeline_row(self, row):
+        if row["kind"] == "brief":
+            title, brief = timeline.brief_text(row)
+            row = dict(row, detail=brief, times=1)
         title = row["title"] + (" ×%d" % row["times"] if row["times"] > 1 else "")
         if self.timeline_host is None:
             title = row["where"] + " · " + title if len(row["hosts"]) == 1 else title
@@ -2366,6 +2403,8 @@ class Fleetlight(Adw.Application):
         bottom = box(False, 12)
         if trouble:
             text = trouble[0]
+        elif hold_note(data):
+            text = hold_note(data)
         elif cached:
             text = "Last seen " + ago(data.get("checked_at") or 0) + " · checking now"
         elif online:
@@ -2401,8 +2440,10 @@ class Fleetlight(Adw.Application):
         self.page_title.set_title(host["name"])
         self.page_title.set_subtitle(system_name + " · " + age(data.get("checked_at")))
         summary_label = label(self.host_summary(host, data), "muted", wrap=True)
-        status = ("Last seen " + ago(data.get("checked_at") or 0)) if cached else "Online" if online else "Checking" if self.busy else "Unavailable" if checked else "Not checked yet"
-        badge = label(status, "pill " + ("muted" if cached else "good" if online else "bad" if checked and not self.busy else "warning"))
+        status = ("Last seen " + ago(data.get("checked_at") or 0)) if cached else "Retrying" if data.get("retrying") \
+            else "Online" if online else "Checking" if self.busy else "Unavailable" if checked else "Not checked yet"
+        badge = label(status, "pill " + ("muted" if cached or data.get("retrying") else "good" if online
+                                         else "bad" if checked and not self.busy else "warning"))
         hero, words = self.hero_card(icon_tile(host_icon(host, data), tone, large=True),
                                      "LOCAL COMPUTER" if host.get("local") else "SSH COMPUTER", host["name"], [summary_label],
                                      "offline" if tone == "bad" else "attention" if tone == "warning" else "quiet" if tone is None else None,
@@ -2442,6 +2483,7 @@ class Fleetlight(Adw.Application):
                 dismiss.connect("clicked", lambda *_: self.dismiss_crashes(host))
                 alert.append(dismiss)
             self.content.append(alert)
+        self.waiting_card(data)
         if online:
             gauges = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12, homogeneous=True)
             widgets = {"host": host["id"], "summary": summary_label, "hostref": host}
@@ -3472,6 +3514,7 @@ class Fleetlight(Adw.Application):
         initial = {"refresh_seconds": self.configuration.get("refresh_seconds", 60),
                    "appearance": config.appearance(self.configuration),
                    "notifications": config.notifications_enabled(self.configuration),
+                   "alert_after_seconds": config.alert_after(self.configuration),
                    "auto_updates": config.auto_updates_enabled(self.configuration),
                    "mobile_feed": config.mobile_feed_enabled(self.configuration),
                    "agents": config.enabled_agents(self.configuration),
@@ -3487,6 +3530,14 @@ class Fleetlight(Adw.Application):
         notify = Adw.SwitchRow(title="Desktop notifications", subtitle="Notify when a computer goes offline, a service stops, the problem clears, or an agent's quota runs low")
         notify.set_active(initial["notifications"])
         monitoring.add(notify)
+        alert_delay = Adw.ComboRow(
+            title="Alert after a problem lasts",
+            subtitle="A dropped connection or a short disk stall that clears sooner is noted in the timeline without "
+                     "a notification. Crashes alert at once. The phone apps follow this too.",
+            model=Gtk.StringList.new(["Right away" if value == 0 else "1 minute" if value == 60 else
+                                      "%d minutes" % (value // 60) for value in config.ALERT_AFTER_CHOICES]))
+        alert_delay.set_selected(config.ALERT_AFTER_CHOICES.index(initial["alert_after_seconds"]))
+        monitoring.add(alert_delay)
         start = Adw.SwitchRow(title="Open Fleetlight when I log in", subtitle="Adds a user autostart entry; useful with automatic updates")
         start.set_active(actions.autostart_path().exists())
         monitoring.add(start)
@@ -3608,6 +3659,7 @@ class Fleetlight(Adw.Application):
                 else:
                     candidate = working
                 chosen = {"refresh_seconds": int(interval.get_value()), "notifications": notify.get_active(),
+                          "alert_after_seconds": config.ALERT_AFTER_CHOICES[alert_delay.get_selected()],
                           "appearance": config.APPEARANCES[scheme.get_selected()],
                           "auto_updates": auto_toggle.get_active(),
                           "mobile_feed": feed.get_active(),
@@ -3616,7 +3668,7 @@ class Fleetlight(Adw.Application):
                           "google_billing_day": int(google_day.get_value()) or None}
                 for key, value in chosen.items():
                     # A JSON edit wins unless the matching control was changed in this dialog.
-                    if key == "appearance" and value == initial[key] and key not in candidate:
+                    if key in ("appearance", "alert_after_seconds") and value == initial[key] and key not in candidate:
                         continue
                     if not json_edited[0] or value != initial[key]:
                         candidate[key] = value
@@ -3670,6 +3722,9 @@ class Fleetlight(Adw.Application):
     def view(self, host_id):
         """Result to display: this session's check, or the last online result until one arrives."""
         data = self.snapshots.get(host_id)
+        if data and data.get("retrying") and self.last_seen.get(host_id):
+            # Not reached for less than the alert delay: the last good check, marked as being retried.
+            return dict(self.last_seen[host_id], retrying=data["retrying"])
         if data:
             return data
         seen = self.last_seen.get(host_id)

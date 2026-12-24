@@ -9,16 +9,16 @@ import re
 import time
 
 from .config import atomic_json, state_path
-from .monitor import crash_issues, duration, issues
+from .monitor import crash_issues, duration, hold_duration, issues, problem_key
 
 KEEP = 14 * 86400
 LIMIT = 2000
-FILTERS = (("all", "All", None), ("problem", "Problems", ("problem", "cleared")), ("crash", "Crashes", ("crash",)),
+FILTERS = (("all", "All", None), ("problem", "Problems", ("problem", "cleared", "brief")), ("crash", "Crashes", ("crash",)),
            ("install", "Updates", ("install",)), ("restart", "Restarts", ("restart",)),
            ("connection", "Connection", ("offline", "online")))
 # Dot colour of each kind on the page.
 TONES = {"problem": "warning", "crash": "warning", "cleared": "good", "online": "good", "install": "accent",
-         "restart": "accent", "offline": None}
+         "restart": "accent", "offline": None, "brief": None}
 SIGNALS = {4: "invalid instruction", 5: "trap", 6: "stopped itself (abort)", 7: "bus error", 8: "arithmetic error",
            9: "killed", 11: "invalid memory access", 31: "bad system call"}
 OFFLINE_LINES = ("SSH connection unavailable", "SSH alias or hostname could not be resolved")
@@ -99,11 +99,6 @@ def crash_report(host_name, system, group):
     return "\n".join(lines)
 
 
-def problem_key(line):
-    """A problem's identity: its wording without the numbers, so a figure moving is not a new problem."""
-    return " ".join(re.sub(r"\d+([.,:]\d+)*", "#", str(line)).split())
-
-
 def problem_lines(snapshot):
     """What is wrong with an online computer, without its crashes: those are entries of their own."""
     crashed = set(crash_issues(snapshot.get("crashes"), snapshot.get("oom_events"),
@@ -177,13 +172,18 @@ class Journal:
         ident = snapshot.get("id")
         if not isinstance(ident, str):
             return
+        if snapshot.get("retrying"):
+            # Not reached for less than the alert delay: nothing has changed yet as far as anyone is told.
+            return
         known = self.state.get(ident)
         state = dict(known or {})
         online = snapshot.get("status") == "online"
         if not online:
             if known and known.get("online"):
-                self.add(now, ident, "offline", "Went offline", snapshot.get("error") or "", now=now)
-                state["away_since"] = now
+                away = snapshot.get("unreachable_since")
+                away = away if isinstance(away, (int, float)) and away <= now else now
+                self.add(away, ident, "offline", "Went offline", snapshot.get("error") or "", now=now)
+                state["away_since"] = away
             state["online"] = False
             if state != known:
                 self.state[ident] = state
@@ -195,11 +195,15 @@ class Journal:
                      "After " + duration(now - away) if isinstance(away, (int, float)) and now - away >= 60 else "", now=now)
         state["online"] = True
         current = {problem_key(line): line for line in problem_lines(snapshot)}
+        seen = snapshot.get("first_seen") if isinstance(snapshot.get("first_seen"), dict) else {}
         if known is not None and isinstance(known.get("problems"), dict):
             before = known["problems"]
             for key, line in current.items():
                 if key not in before:
-                    self.add(now, ident, "problem", line, now=now)
+                    # Stamped when it began, not when the alert delay ran out.
+                    began = seen.get(line)
+                    self.add(began if isinstance(began, (int, float)) and began <= now else now, ident, "problem", line,
+                             now=now)
             gone = [line for key, line in before.items() if key not in current]
             if gone and not current:
                 self.add(now, ident, "cleared", "Healthy again", "Cleared: " + "; ".join(gone), now=now)
@@ -236,6 +240,19 @@ class Journal:
         if state != known:
             self.state[ident] = state
             self.changed = True
+
+    def add_brief(self, host, item, now=None):
+        """A problem that cleared before it alerted: kept, quietly, so a pattern of blips still shows."""
+        since, until = item.get("since"), item.get("until")
+        if not isinstance(since, (int, float)) or not isinstance(until, (int, float)):
+            return False
+        lasted = until - since
+        if item.get("kind") == "away":
+            detail = ("Back within a minute" if lasted < 60 else "Back after " + hold_duration(lasted)) + ", before it alerted"
+        else:
+            detail = ("Cleared within a minute" if lasted < 60 else "Cleared after " + hold_duration(lasted)) + ", before it alerted"
+        return self.add(since, host, "brief", item.get("title") or "A brief problem", detail,
+                        key="brief:%s:%s:%d" % (host, problem_key(item.get("title")), int(since)), now=now)
 
     def add_installs(self, histories, names, now=None):
         """Finished installs as each computer recorded them; the same record arriving again adds nothing."""
@@ -331,7 +348,11 @@ def fold(entries, names):
         day = time.strftime("%Y-%m-%d", time.localtime(entry["time"]))
         # Different computers rarely update the same packages; when they do, the detail is the same too.
         across = entry["kind"] == "install"
-        key = (day, entry["kind"], entry["title"], entry.get("detail", "")) + (() if across else (entry["host"],))
+        if entry["kind"] == "brief":
+            # Blips differ in their figures and in how long each lasted; one row per problem and day.
+            key = (day, "brief", problem_key(entry["title"]), entry["host"])
+        else:
+            key = (day, entry["kind"], entry["title"], entry.get("detail", "")) + (() if across else (entry["host"],))
         row = index.get(key)
         if row is None:
             row = index[key] = {"time": entry["time"], "first": entry["time"], "kind": entry["kind"],
@@ -347,6 +368,13 @@ def fold(entries, names):
         row["where"] = ", ".join(shown[:4]) + (" and %d more" % (len(shown) - 4) if len(shown) > 4 else "")
         row["times"] = row["count"] if len(row["hosts"]) == 1 else 1
     return rows
+
+
+def brief_text(row):
+    """Title and detail of a folded brief row: the count goes in the detail, not after the figures."""
+    if row["times"] > 1:
+        return row["title"], "%d times, each cleared before it alerted" % row["times"]
+    return row["title"], row["detail"]
 
 
 def day_label(day, now=None):

@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 import json
 import os
+import re
 from pathlib import Path
 import signal
 import shlex
@@ -54,7 +55,12 @@ def python_command(source, extra=""):
     return command + ((" " + extra) if extra else "")
 
 
-def probe_host(host):
+# One more try for a connection that failed fast; a slow failure already waited out the connect timeout.
+RETRY_PAUSE = 2
+RETRY_WITHIN = 12
+
+
+def probe_host(host, pause=time.sleep):
     # Validate even callers outside the GTK app; aliases never become options.
     validate({"version": 1, "hosts": [host]})
     nonce = uuid.uuid4().hex
@@ -72,6 +78,12 @@ def probe_host(host):
     base = {"id": host["id"], "checked_at": time.time(), "status": "offline"}
     try:
         code, output, error = run_process(argv)
+        if code and not host.get("local") and classify_error(error)[1] == "offline" \
+                and time.monotonic() - start < RETRY_WITHIN:
+            # A dropped packet or a relay changing over is not a computer going away: try once more.
+            pause(RETRY_PAUSE)
+            start = time.monotonic()
+            code, output, error = run_process(argv)
         if code:
             detail, status = classify_error(error)
             return {**base, "status": status, "error": detail}
@@ -103,8 +115,18 @@ def refresh(hosts, callback):
 
 
 def issues(snapshot):
+    """What is wrong with a computer, as alerts see it: problems still settling (see AlertHold) are left out."""
     if snapshot.get("status") != "online":
+        if snapshot.get("retrying"):
+            # Not reached for less than the alert delay: what was wrong at its last check still stands.
+            return [line for line in snapshot.get("held_issues") or [] if isinstance(line, str)]
         return [snapshot.get("error", "Not checked yet")]
+    settling = {item.get("line") for item in snapshot.get("settling") or [] if isinstance(item, dict)}
+    return [line for line in all_issues(snapshot) if line not in settling]
+
+
+def all_issues(snapshot):
+    """Everything the check found wrong with an online computer, settled or not."""
     result = []
     if snapshot.get("disk_percent", 0) >= 90:
         result.append("Root disk is nearly full")
@@ -154,6 +176,38 @@ def duration(seconds):
     if seconds < 2 * 86400:
         return f"{seconds // 3600} h"
     return f"{seconds // 86400} d"
+
+
+def hold_duration(seconds):
+    """How long something has lasted, in the words the alert delay uses: under a minute, 4 min, 1 h 5 min."""
+    seconds = max(0, int(seconds))
+    if seconds < 60:
+        return "under a minute"
+    minutes = seconds // 60
+    if minutes < 60:
+        return f"{minutes} min"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours} h {minutes} min" if minutes else f"{hours} h"
+
+
+def hold_sentence(seconds):
+    """What the alert delay means, for the pages that show problems still settling."""
+    return "Fleetlight alerts once a problem lasts " + hold_duration(seconds) + "." if seconds else None
+
+
+def hold_note(snapshot, now=None):
+    """One muted line for a computer whose trouble is not alerting yet, or None."""
+    now = time.time() if now is None else now
+    retrying = snapshot.get("retrying")
+    if isinstance(retrying, dict) and isinstance(retrying.get("since"), (int, float)):
+        return "Retrying connection · since " + clock(retrying["since"])
+    settling = [item for item in snapshot.get("settling") or []
+                if isinstance(item, dict) and item.get("line") and isinstance(item.get("since"), (int, float))]
+    if not settling:
+        return None
+    first = min(settling, key=lambda item: item["since"])
+    text = "Watching: " + first["line"] + " · for " + hold_duration(now - first["since"])
+    return text + (" · %d more" % (len(settling) - 1) if len(settling) > 1 else "")
 
 
 IDLE_AFTER = 600
@@ -301,6 +355,81 @@ def io_background_note(pressure):
         return None
     names = ", ".join(unit_label(name) for name in jobs[:2]) + (" and others" if len(jobs) > 2 else "")
     return "Only background work is waiting: " + names
+
+
+def problem_key(line):
+    """A problem's identity: its wording without the numbers, so a figure moving is not a new problem."""
+    return " ".join(re.sub(r"\d+([.,:]\d+)*", "#", str(line)).split())
+
+
+def alert_status(snapshot):
+    """The status alerts go by: a computer still being retried counts as where it was."""
+    return "online" if snapshot.get("retrying") else snapshot.get("status")
+
+
+class AlertHold:
+    """Holds a new problem back until it has lasted `seconds`, so blips that clear on their own stay quiet.
+
+    Each problem of an online computer is stamped when first seen (by its wording without the numbers) and is
+    "settling" until it has lasted the delay: listed on the snapshot but left out of issues(), so nothing
+    notifies, turns amber or reaches the history. Crashes and out-of-memory kills are events, not states, and
+    alert at once. A computer that cannot be reached is "retrying" for the same time and keeps the problems it
+    last had. The first check of a computer after Fleetlight starts confirms whatever it finds: none of it is
+    new. `observe` annotates the snapshot and returns what cleared before it alerted, for the timeline.
+    """
+    def __init__(self, seconds=300):
+        self.seconds = seconds
+        self.hosts = {}
+
+    def observe(self, snapshot, now=None):
+        now = time.time() if now is None else now
+        ident = snapshot.get("id")
+        known = self.hosts.get(ident)
+        entry = dict(known) if known else {"lines": {}, "held": [], "away": None, "away_confirmed": True}
+        brief = []
+        for key in ("settling", "retrying", "held_issues", "first_seen", "unreachable_since"):
+            snapshot.pop(key, None)
+        if snapshot.get("status") != "online":
+            away = entry.get("away") or now
+            confirmed = known is None or snapshot.get("status") != "offline" or entry.get("away_confirmed") is True \
+                and entry.get("away") is not None or now - away >= self.seconds
+            entry.update(away=away, away_confirmed=confirmed)
+            if snapshot.get("status") == "offline":
+                snapshot["unreachable_since"] = away
+            if not confirmed:
+                snapshot["retrying"] = {"since": away, "error": snapshot.get("error") or "SSH connection unavailable"}
+                snapshot["held_issues"] = list(entry["held"])
+            self.hosts[ident] = entry
+            return brief
+        if entry.get("away") is not None and not entry.get("away_confirmed") \
+                and not (entry.get("boot_id") and snapshot.get("boot_id") and entry["boot_id"] != snapshot["boot_id"]):
+            # Back before the delay ran out; a new boot is a restart, which the timeline records itself.
+            brief.append({"title": "Briefly unreachable", "since": entry["away"], "until": now, "kind": "away"})
+        events = set(crash_issues(snapshot.get("crashes"), snapshot.get("oom_events"),
+                                  seen_until=snapshot.get("crashes_seen_until") or 0))
+        lines, settling, held = {}, [], []
+        for line in all_issues(snapshot):
+            key = problem_key(line)
+            before = entry["lines"].get(key)
+            since = before["since"] if before else now if known is not None else now - self.seconds
+            confirmed = bool(before and before["confirmed"]) or line in events or now - since >= self.seconds
+            lines[key] = {"since": since, "confirmed": confirmed, "line": line}
+            if confirmed:
+                held.append(line)
+            else:
+                settling.append({"line": line, "since": since})
+        for key, before in entry["lines"].items():
+            if key not in lines and not before["confirmed"]:
+                brief.append({"title": before["line"], "since": before["since"], "until": now, "kind": "problem"})
+        entry = {"lines": lines, "held": held, "away": None, "away_confirmed": True, "boot_id": snapshot.get("boot_id")}
+        self.hosts[ident] = entry
+        if settling:
+            snapshot["settling"] = settling
+        snapshot["first_seen"] = {item["line"]: item["since"] for item in lines.values()}
+        return brief
+
+    def forget(self, known):
+        self.hosts = {ident: entry for ident, entry in self.hosts.items() if ident in known}
 
 
 class OomWatch:
@@ -602,7 +731,7 @@ class History:
         for ident, current in snapshots.items():
             old = previous.get(ident)
             current_issues = issues(current)
-            if old and (old.get("status") != current.get("status") or issues(old) != current_issues):
+            if old and (alert_status(old) != alert_status(current) or issues(old) != current_issues):
                 self.events.append({"time": now, "host": ident,
                                     "message": "; ".join(current_issues) or "Connection and services healthy"})
                 changed = True

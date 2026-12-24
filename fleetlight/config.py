@@ -68,6 +68,17 @@ def notifications_enabled(configuration):
     return isinstance(configuration, dict) and configuration.get("notifications", True) is True
 
 
+# How long a problem must last before it alerts: blips that clear on their own stay quiet.
+ALERT_AFTER_CHOICES = (0, 60, 180, 300, 600, 900)
+ALERT_AFTER_DEFAULT = 300
+
+
+def alert_after(configuration):
+    """Seconds a new problem must last before it notifies or turns a computer amber; 0 alerts right away."""
+    value = configuration.get("alert_after_seconds") if isinstance(configuration, dict) else None
+    return value if type(value) is int and value in ALERT_AFTER_CHOICES else ALERT_AFTER_DEFAULT
+
+
 def mobile_feed_enabled(configuration):
     """The feed for the Android companion is published only when asked for."""
     return isinstance(configuration, dict) and configuration.get("mobile_feed") is True
@@ -83,6 +94,9 @@ def validate(config):
         raise ValueError("auto_updates must be true or false")
     if "notifications" in config and type(config["notifications"]) is not bool:
         raise ValueError("notifications must be true or false")
+    if "alert_after_seconds" in config and (type(config["alert_after_seconds"]) is not int
+                                            or config["alert_after_seconds"] not in ALERT_AFTER_CHOICES):
+        raise ValueError("alert_after_seconds must be one of " + ", ".join(map(str, ALERT_AFTER_CHOICES)))
     if "mobile_feed" in config and type(config["mobile_feed"]) is not bool:
         raise ValueError("mobile_feed must be true or false")
     if "appearance" in config and config["appearance"] not in APPEARANCES:

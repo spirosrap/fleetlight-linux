@@ -54,6 +54,8 @@ def demo_data():
                           "method": "app-store" if mac else "apt" if index == 2 else "pacman"},
             "services": {s: "active" for s in host["services"]}, "package_manager": None if mac else "pacman",
             "scheduled_jobs": scheduled_jobs(host["id"]), **activity(host["id"], mac), **extra}
+    # One problem still inside the alert delay, so the screenshots show what "not alerting yet" looks like.
+    snapshots["server"]["settling"] = [{"line": "Disk I/O stalled tasks 38% of the last minute", "since": time.time() - 140}]
     return {"version": 1, "refresh_seconds": 60, "hosts": hosts}, snapshots
 
 
@@ -187,7 +189,10 @@ def timeline(journal):
     now = time.time()
     for hours, host, kind, title, detail in (
             (0.6, "lab", "problem", "Claude CLI is not updating: its updater has failed since yesterday", ""),
+            (1.4, "server", "brief", "Disk I/O stalled tasks 41% of the last minute", "Cleared after 2 min, before it alerted"),
+            (2.4, "server", "brief", "Disk I/O stalled tasks 37% of the last minute", "Cleared after 3 min, before it alerted"),
             (2.9, "server", "install", "Claude CLI 0.9.9 → 1.0.0", ""),
+            (4.1, "studio", "brief", "Briefly unreachable", "Back within a minute, before it alerted"),
             (3.0, "local", "install", "Claude CLI 0.9.9 → 1.0.0", ""),
             (3.1, "studio", "install", "Claude CLI 0.9.9 → 1.0.0", ""),
             (5.2, "lab", "cleared", "Healthy again", "Cleared: CPU is saturated: tasks waited 84% of the last 5 minutes"),

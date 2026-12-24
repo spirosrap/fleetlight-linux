@@ -32,6 +32,14 @@ All screenshots use fictional demo data. The parallel update view shows three si
 
 ![Three computers updating concurrently, with their phases and the Stop queued updates control](docs/screenshot-parallel-updates.png)
 
+## Version 0.18.0
+
+- Alerts wait to be sure. A new problem notifies, turns its computer amber and reaches the history and the phone feed only once it has lasted the alert delay: 5 minutes unless Settings › Monitoring › *Alert after a problem lasts* says otherwise (Right away, 1, 3, 5, 10 or 15 minutes). Crashes and out-of-memory kills still alert at once, and problems already there when Fleetlight starts are not treated as new.
+- Until then the computer's row says *Watching: …* and its page has a *Not alerting yet* section with how long each problem has been seen.
+- A connection that fails is tried once more inside the same check. A computer that still cannot be reached reads *Retrying connection* and is shown from its last good check until the delay runs out; only then does it go offline.
+- Problems that clear before they alert are kept in the timeline as quiet entries (*Cleared after 2 min, before it alerted*), one row per problem and day, under Problems.
+- The phone feed carries `alertHoldSeconds`, each computer's `settling` problems and `reachability`, and `brief` events, so the phone apps show the same and never notify for them.
+
 ## Version 0.17.2
 
 - Mac crash counts, alerts and new timeline entries exclude reports that macOS marks as simulated or non-fatal. Fleetlight uses the report's timestamp when available so touching an older file cannot trigger a new crash alert.

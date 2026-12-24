@@ -409,6 +409,8 @@ def host_entry(host, data, checks, availability, version, platform=None, cells=N
         restartRequired=bool(restart) if linux else None,
         services=services(data),
         warnings=[{"kind": "alert", "title": redact(line)} for line in trouble if line not in in_services],
+        settling=settling(data),
+        reachability=reachability(data),
         **desktop_app(data, checks),
         **host_details(host, data, cells, history, time.time() if now is None else now, checks))
     return {key: value for key, value in entry.items() if value is not None}
@@ -436,6 +438,22 @@ def linux_update(host, data, checks):
              "held": held or None,
              "restartDetail": redact(restart["detail"]) if isinstance(restart.get("detail"), str) and restart["detail"] else None}
     return {key: value for key, value in entry.items() if value is not None}
+
+
+def settling(data):
+    """Problems the last check saw that have not lasted the alert delay yet; None when there are none."""
+    items = [{"title": redact(item["line"]), "since": iso(item["since"])} for item in data.get("settling") or []
+             if isinstance(item, dict) and isinstance(item.get("line"), str) and isinstance(item.get("since"), (int, float))]
+    return items or None
+
+
+def reachability(data):
+    """A computer not reached for less than the alert delay: the entry is its last good check."""
+    retrying = data.get("retrying")
+    if not isinstance(retrying, dict) or not isinstance(retrying.get("since"), (int, float)):
+        return None
+    return {"state": "retrying", "since": iso(retrying["since"]),
+            "detail": redact(retrying.get("error") or "SSH connection unavailable")}
 
 
 def incidents(events, hosts, crashes_apart=False):
@@ -472,16 +490,20 @@ def incidents(events, hosts, crashes_apart=False):
 def happenings(journal, hosts, limit=MAX_INCIDENTS):
     """Crashes, installs and restarts from the timeline, newest first, in the shape of an incident."""
     known = {host["id"]: host for host in hosts}
-    kinds = {"crash": ("crashed", "warning"), "install": ("installed", "info"), "restart": ("restarted", "info")}
+    kinds = {"crash": ("crashed", "warning"), "install": ("installed", "info"), "restart": ("restarted", "info"),
+             "brief": ("brief", "info")}
     entries = [entry for entry in journal or [] if isinstance(entry, dict) and entry.get("kind") in kinds
                and entry.get("host") in known and isinstance(entry.get("time"), (int, float))]
     result = []
     for row in timeline.fold(entries, {ident: host["name"] for ident, host in known.items()}):
         kind, severity = kinds[row["kind"]]
         title = row["title"]
-        if row["times"] > 1:
-            title += " %d times" % row["times"]
-        detail = row["detail"]
+        if row["kind"] == "brief":
+            title, detail = timeline.brief_text(row)
+        else:
+            if row["times"] > 1:
+                title += " %d times" % row["times"]
+            detail = row["detail"]
         if len(row["hosts"]) > 1:
             detail = row["where"] + (" · " + detail if detail else "")
         host = known[row["hosts"][0]]
@@ -616,7 +638,8 @@ def running_jobs(jobs, names):
 
 
 def document(configuration, snapshots, app_updates, history, version, now=None, refresh_ms=None, last_seen=None,
-             agents=None, site_status=None, table=None, installs=None, jobs=None, automatic=None, journal=None):
+             agents=None, site_status=None, table=None, installs=None, jobs=None, automatic=None, journal=None,
+             alert_after=None):
     """The whole feed. `snapshots` holds this session's checks only, so a computer not checked yet reads as unknown;
     `last_seen` (each computer's last online check) only says what kind of computer an unreachable one is.
     `agents`, `site_status`, `table` (the Software table), `installs` and `jobs` add what the app shows beside the
@@ -630,6 +653,9 @@ def document(configuration, snapshots, app_updates, history, version, now=None, 
     for host in hosts:
         data = snapshots.get(host["id"]) or {}
         seen = data if data.get("status") == "online" else (last_seen or {}).get(host["id"]) or {}
+        if data.get("retrying") and seen.get("status") == "online":
+            # Not reached for less than the alert delay: the phone sees the last good check, marked as retried.
+            data = dict(seen, retrying=data["retrying"])
         checks = app_updates.get(host["id"])
         available = history.availability(host["id"], now - 86400, now, 1)[0]
         entries.append(host_entry(host, data, checks, available, label, platform=seen.get("os"),
@@ -644,7 +670,8 @@ def document(configuration, snapshots, app_updates, history, version, now=None, 
               "software": software_summary(table, installs),
               "jobs": running_jobs(jobs, software.NAMES) if jobs is not None else None,
               "automaticUpdates": bool(automatic) if automatic is not None else None,
-              "checkIntervalSeconds": whole(configuration.get("refresh_seconds"))}
+              "checkIntervalSeconds": whole(configuration.get("refresh_seconds")),
+              "alertHoldSeconds": whole(alert_after) if isinstance(alert_after, int) else None}
     return {
         **{key: value for key, value in extras.items() if value is not None},
         "schemaVersion": 1, "generatedAt": iso(now), "metricsWindowHours": METRICS_WINDOW_HOURS,
