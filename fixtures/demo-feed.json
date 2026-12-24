@@ -3,14 +3,15 @@
   "generatedAt": "2026-01-15T12:00:00Z",
   "metricsWindowHours": 24,
   "metricsSampleIntervalSeconds": 1800,
+  "alertHoldSeconds": 300,
   "observer": {
     "id": "primary-observer",
     "name": "Primary Observer",
     "appVersion": "1.0"
   },
   "summary": {
-    "total": 3,
-    "online": 2,
+    "total": 5,
+    "online": 4,
     "offline": 1,
     "slowConnections": 1,
     "accessIssues": 1,
@@ -94,6 +95,35 @@
       }
     },
     {
+      "id": "build-server",
+      "name": "Build Server",
+      "platform": "Linux",
+      "status": "online",
+      "checkedAt": "2026-01-15T11:59:52Z",
+      "health": 100,
+      "pingMs": 12,
+      "diskPercent": 57,
+      "memoryPercent": 48,
+      "warnings": [],
+      "settling": [
+        { "title": "Disk I/O stalled tasks 36% of the last minute", "since": "2026-01-15T11:57:50Z" }
+      ]
+    },
+    {
+      "id": "studio-mac",
+      "name": "Studio Mac",
+      "platform": "Darwin",
+      "operatingSystem": "macOS 27.3",
+      "status": "online",
+      "checkedAt": "2026-01-15T11:56:40Z",
+      "health": 100,
+      "pingMs": 9,
+      "diskPercent": 35,
+      "memoryPercent": 54,
+      "warnings": [],
+      "reachability": { "state": "retrying", "since": "2026-01-15T11:57:40Z", "detail": "SSH connection unavailable" }
+    },
+    {
       "id": "lab-computer",
       "name": "Lab Computer",
       "platform": "Linux",
@@ -124,6 +154,26 @@
       "title": "Machine went offline",
       "detail": "The observer could not establish a connection.",
       "startedAt": "2026-01-15T11:42:00Z"
+    },
+    {
+      "id": "build-server-brief-1768467600000",
+      "hostId": "build-server",
+      "hostName": "Build Server",
+      "kind": "brief",
+      "severity": "info",
+      "title": "Disk I/O stalled tasks 41% of the last minute",
+      "detail": "4 times, each cleared before it alerted",
+      "startedAt": "2026-01-15T09:00:00Z"
+    },
+    {
+      "id": "studio-mac-brief-1768460400000",
+      "hostId": "studio-mac",
+      "hostName": "Studio Mac",
+      "kind": "brief",
+      "severity": "info",
+      "title": "Briefly unreachable",
+      "detail": "Back after 1 min, before it alerted",
+      "startedAt": "2026-01-15T07:00:00Z"
     }
   ],
   "timingComparisons": [

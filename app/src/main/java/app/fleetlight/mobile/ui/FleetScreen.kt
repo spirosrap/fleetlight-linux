@@ -339,6 +339,7 @@ internal fun FleetScreen(
                         onRecheck = { onRecheckHosts(listOf(host.id)) },
                         disagreements = state.observerDisagreements[host.id].orEmpty(),
                         job = feed.jobs.firstOrNull { it.hostId == host.id },
+                        now = feed.generatedAt,
                         reorder = if (reordering) {
                             ReorderControls(
                                 canMoveUp = index > 0,
@@ -592,6 +593,7 @@ internal fun HostCard(
     reorder: ReorderControls? = null,
     modifier: Modifier = Modifier,
     job: RunningJob? = null,
+    now: Instant = Instant.now(),
 ) {
     val color = stateColor(host.state)
     FleetCard(
@@ -670,6 +672,16 @@ internal fun HostCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    // Not alerted yet: a computer being retried or a problem waiting out the hold keeps its normal tone.
+                    listOfNotNull(retryingLine(host), settlingLine(host, now)).forEach { line ->
+                        Text(
+                            line,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     if (host.availability.any { it != null }) {
                         AvailabilityStrip(host.availability, height = 4.dp)
                     }
@@ -718,6 +730,8 @@ internal fun HostDetail(
     linuxUpdate: LinuxUpdate? = null,
     recentChanges: List<FleetIncident> = emptyList(),
     job: RunningJob? = null,
+    alertHoldSeconds: Int? = null,
+    now: Instant = Instant.now(),
 ) {
     val color = stateColor(host.state)
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(18.dp)) {
@@ -842,6 +856,7 @@ internal fun HostDetail(
                 }
             }
         }
+        watchingRows(host, now).takeIf { it.isNotEmpty() }?.let { WatchingSection(it, alertHoldNote(alertHoldSeconds)) }
         host.systemUpdate?.let { SystemUpdateSection(host, it) }
         if (host.scheduledJobs.isNotEmpty()) {
             ScheduledJobsSection(host.id, host.scheduledJobs, chosenObserverName)

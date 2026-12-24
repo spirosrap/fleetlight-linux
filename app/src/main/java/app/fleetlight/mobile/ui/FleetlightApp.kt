@@ -74,10 +74,13 @@ import app.fleetlight.mobile.data.FeedObserver
 import app.fleetlight.mobile.data.FleetHost
 import app.fleetlight.mobile.data.FleetIncident
 import app.fleetlight.mobile.data.FleetSummary
+import app.fleetlight.mobile.data.HostReachability
 import app.fleetlight.mobile.data.HostState
 import app.fleetlight.mobile.data.LinuxUpdate
 import app.fleetlight.mobile.data.MobileFeed
 import app.fleetlight.mobile.data.PendingControlAction
+import app.fleetlight.mobile.data.ReachabilityState
+import app.fleetlight.mobile.data.SettlingProblem
 import app.fleetlight.mobile.data.SystemUpdate
 import app.fleetlight.mobile.data.SystemUpdateState
 import app.fleetlight.mobile.data.confirmationCopy
@@ -258,6 +261,8 @@ fun FleetlightContent(
                 linuxUpdate = state.feed?.linuxUpdates?.firstOrNull { it.hostId == host.id },
                 recentChanges = state.feed?.incidents.orEmpty().filter { it.hostId == host.id }.take(5),
                 job = state.feed?.jobs?.firstOrNull { it.hostId == host.id },
+                alertHoldSeconds = state.feed?.alertHoldSeconds,
+                now = state.feed?.generatedAt ?: Instant.now(),
                 modifier = Modifier
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 24.dp)
@@ -654,6 +659,8 @@ internal fun hostSummary(host: FleetHost): String = buildString {
         }
         host.fleetlightVersion?.let { add("Fleetlight: $it") }
         if (host.restartRequired) add("Restart: required")
+        retryingLine(host)?.let(::add)
+        host.settling.forEach { add("Watching: ${it.title}") }
         if (host.issueTypes.isNotEmpty()) add("Signals: ${host.issueTypes.joinToString(", ")}")
         if (host.services.isNotEmpty()) add("Services: ${host.services.joinToString { "${it.name} ${it.state}" }}")
         if (host.warnings.isNotEmpty()) add("Warnings: ${host.warnings.joinToString { it.title }}")
@@ -692,7 +699,8 @@ private object DemoFeed {
         schemaVersion = 1,
         generatedAt = generatedAt,
         observer = FeedObserver(name = "Primary observer", appVersion = "1.0"),
-        summary = FleetSummary(total = 3, online = 2, offline = 1, slowConnections = 1, updatesAvailable = 1),
+        alertHoldSeconds = 300,
+        summary = FleetSummary(total = 5, online = 4, offline = 1, slowConnections = 1, updatesAvailable = 1),
         hosts = listOf(
             FleetHost(
                 "workstation", "Design Workstation", "Darwin", HostState.ONLINE, "online", pingMs = 8.0, health = 100,
@@ -723,10 +731,34 @@ private object DemoFeed {
                     checkedAt = generatedAt,
                 ),
             ),
+            // Seen by the latest check but not alerted yet: it waits out the observer's five-minute hold.
+            FleetHost(
+                "build", "Build Server", "Linux", HostState.ONLINE, "online", pingMs = 12.0, health = 100,
+                diskPercent = 57.0, memoryPercent = 48.0,
+                settling = listOf(
+                    SettlingProblem("Disk I/O stalled tasks 36% of the last minute", since = generatedAt.minusSeconds(130)),
+                ),
+            ),
+            // The latest check could not reach it; the rest is its last good check until the hold runs out.
+            FleetHost(
+                "studio", "Studio Mac", "Darwin", HostState.ONLINE, "online", pingMs = 9.0, health = 100,
+                diskPercent = 35.0, memoryPercent = 54.0, operatingSystem = "macOS 27.3", checkedAt = generatedAt.minusSeconds(200),
+                reachability = HostReachability(ReachabilityState.RETRYING, since = generatedAt.minusSeconds(140), detail = "SSH connection unavailable"),
+            ),
             FleetHost("lab", "Lab Computer", "Linux", HostState.OFFLINE, "offline", detail = "Last reachable 18 minutes ago"),
         ),
         linuxUpdates = listOf(LinuxUpdate("server", "Media Server", "updates available", availableCount = 4)),
-        incidents = listOf(FleetIncident("sample", "lab", "Lab Computer", "availability", "warning", "Machine went offline", startedAt = generatedAt)),
+        incidents = listOf(
+            FleetIncident("sample", "lab", "Lab Computer", "availability", "warning", "Machine went offline", startedAt = generatedAt),
+            FleetIncident(
+                "build-brief", "build", "Build Server", "brief", "info", "Disk I/O stalled tasks 41% of the last minute",
+                detail = "4 times, each cleared before it alerted", startedAt = generatedAt.minusSeconds(3 * 3600),
+            ),
+            FleetIncident(
+                "studio-brief", "studio", "Studio Mac", "brief", "info", "Briefly unreachable",
+                detail = "Back after 1 min, before it alerted", startedAt = generatedAt.minusSeconds(5 * 3600),
+            ),
+        ),
         metrics = emptyList(),
     )
 }

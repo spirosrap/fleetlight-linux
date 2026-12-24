@@ -237,7 +237,7 @@ class FleetScreenHelpersTest {
             listOf(EventFilter.ALL, EventFilter.ATTENTION, EventFilter.INFO),
             availableEventFilters(listOf(recovered, status)),
         )
-        assertEquals(EventFilter.entries, availableEventFilters(listOf(installed, crashed)))
+        assertEquals(EventFilter.entries - EventFilter.BRIEF, availableEventFilters(listOf(installed, crashed)))
     }
 
     @Test

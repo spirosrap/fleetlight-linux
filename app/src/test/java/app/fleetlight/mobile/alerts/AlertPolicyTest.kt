@@ -1,12 +1,17 @@
 package app.fleetlight.mobile.alerts
 
 import app.fleetlight.mobile.data.FeedObserver
+import app.fleetlight.mobile.data.FeedParser
 import app.fleetlight.mobile.data.FleetHost
+import app.fleetlight.mobile.data.FleetIncident
 import app.fleetlight.mobile.data.FleetSummary
+import app.fleetlight.mobile.data.HostReachability
 import app.fleetlight.mobile.data.HostService
 import app.fleetlight.mobile.data.HostState
 import app.fleetlight.mobile.data.HostWarning
 import app.fleetlight.mobile.data.MobileFeed
+import app.fleetlight.mobile.data.ReachabilityState
+import app.fleetlight.mobile.data.SettlingProblem
 import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -163,5 +168,61 @@ class AlertPolicyTest {
         assertEquals(problems, decodeProblems(encodeProblems(problems)))
         assertNull(decodeProblems(null))
         assertNull(decodeProblems("not json"))
+    }
+
+    private fun watched(id: String = "desk") = FleetHost(
+        id,
+        id.replaceFirstChar(Char::uppercase),
+        state = HostState.ONLINE,
+        usuallyOnline = true,
+        settling = listOf(SettlingProblem("Disk I/O stalled tasks 36% of the last minute", now.minusSeconds(120))),
+        reachability = HostReachability(ReachabilityState.RETRYING, now.minusSeconds(100), "SSH connection unavailable"),
+    )
+
+    @Test
+    fun `problems waiting out the hold and a connection being retried never notify`() {
+        assertTrue(checkNotNull(problemsOf(watched())).lines.isEmpty())
+        val first = decideAlerts(emptyMap(), feed(watched()), now)
+        assertTrue(first.post.isEmpty())
+        assertTrue(first.cancel.isEmpty())
+        assertEquals(emptyMap<String, Set<String>>(), first.remember)
+
+        // Once the hold runs out the observer sends the computer offline, and only then does it alert.
+        val offline = FleetHost("desk", "Desk", state = HostState.OFFLINE, usuallyOnline = true)
+        assertEquals(listOf("Offline"), decideAlerts(first.remember, feed(offline), now).post.single().lines)
+    }
+
+    @Test
+    fun `a computer being retried keeps the problems of its last good check without repeating them`() {
+        val before = mapOf("desk" to setOf("root disk is nearly full"))
+        val retried = troubled("desk", "Root disk is nearly full").copy(
+            reachability = HostReachability(ReachabilityState.RETRYING, now.minusSeconds(60)),
+            settling = listOf(SettlingProblem("Swap use is high")),
+        )
+        val decision = decideAlerts(before, feed(retried), now)
+        assertTrue(decision.post.isEmpty())
+        assertTrue(decision.cancel.isEmpty())
+        assertEquals(before, decision.remember)
+    }
+
+    @Test
+    fun `brief events never notify`() {
+        val brief = FleetIncident(
+            "desk-brief", "desk", "Desk", kind = "brief", severity = "info", title = "Briefly unreachable",
+            detail = "Back after 1 min, before it alerted", startedAt = now.minusSeconds(90),
+        )
+        val quiet = feed(healthy("desk")).copy(incidents = listOf(brief, brief.copy(id = "loud", severity = "warning")))
+        val decision = decideAlerts(emptyMap(), quiet, now)
+        assertTrue(decision.post.isEmpty())
+        assertTrue(decision.cancel.isEmpty())
+    }
+
+    @Test
+    fun `a feed from an observer that holds alerts back only alerts for confirmed problems`() {
+        val parsed = FeedParser().parse(checkNotNull(javaClass.classLoader?.getResource("alert-hold-feed.json")).readText())
+        val decision = decideAlerts(emptyMap(), parsed, parsed.generatedAt.plusSeconds(30))
+        assertEquals(listOf("garage", "lab"), decision.post.map(AlertNotice::hostId))
+        assertEquals(listOf("Root disk is nearly full: 94% used"), decision.post.first().lines)
+        assertEquals(setOf("garage", "lab"), decision.remember?.keys)
     }
 }

@@ -137,7 +137,7 @@ internal fun SettingsScreen(
             }
         }
 
-        AlertsGroup()
+        AlertsGroup(state.feed?.alertHoldSeconds, state.feed?.observer?.name)
 
         SettingsGroup(icon = Icons.Outlined.Shield, title = "Update controller", subtitle = "The paired Mac runs allowlisted fleet jobs; credentials never leave it") {
             if (state.controlEndpoint != null) {
@@ -257,9 +257,12 @@ internal fun SettingsScreen(
     }
 }
 
-/** The Alerts switch, with the permission Android 13 and newer ask for, and the home-screen widget. */
+/**
+ * The Alerts switch, with the permission Android 13 and newer ask for, and the home-screen widget. A newer observer
+ * also says how long it holds a problem back before alerting ([alertHoldSeconds]), which is set on that observer.
+ */
 @Composable
-private fun AlertsGroup() {
+private fun AlertsGroup(alertHoldSeconds: Int?, observerName: String?) {
     val context = LocalContext.current
     val store = remember { AlertStore.get(context) }
     val notifier = remember { AlertNotifier(context.applicationContext) }
@@ -323,6 +326,9 @@ private fun AlertsGroup() {
                 style = MaterialTheme.typography.bodySmall,
                 color = if (refused || (settings.enabled && !notifier.allowed())) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+        alertHoldSetting(alertHoldSeconds, observerName)?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
         val widgets = remember { AppWidgetManager.getInstance(context) }

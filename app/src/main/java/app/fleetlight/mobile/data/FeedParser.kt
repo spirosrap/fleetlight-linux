@@ -54,6 +54,7 @@ class FeedParser(
             jobs = root.array("jobs").mapNotNull(::parseJob),
             automaticUpdates = root.bool("automaticUpdates"),
             checkIntervalSeconds = root.int("checkIntervalSeconds")?.takeIf { it > 0 },
+            alertHoldSeconds = root.int("alertHoldSeconds")?.takeIf { it >= 0 },
         ).withReconciledLinuxReachability().withDerivedSummary()
     }
 
@@ -172,6 +173,8 @@ class FeedParser(
             },
             usuallyOnline = value.bool("usuallyOnline"),
             systemUpdate = value.obj("systemUpdate")?.let(::parseSystemUpdate),
+            settling = value.array("settling").mapNotNull(::parseSettling),
+            reachability = value.obj("reachability")?.let(::parseReachability),
         )
     }
 
@@ -356,6 +359,18 @@ private fun parseSystemUpdate(value: JsonObject): SystemUpdate {
         detail = value.string("detail"),
         checkedAt = value.instant("checkedAt"),
     )
+}
+
+/** A problem that has not lasted the alert hold yet; one without a title is dropped. */
+private fun parseSettling(element: JsonElement): SettlingProblem? {
+    val value = element as? JsonObject ?: return null
+    return SettlingProblem(title = value.string("title") ?: return null, since = value.instant("since"))
+}
+
+/** A computer the latest check could not reach; a state the app does not know is ignored. */
+private fun parseReachability(value: JsonObject): HostReachability? {
+    val state = ReachabilityState.fromWire(value.string("state")) ?: return null
+    return HostReachability(state = state, since = value.instant("since"), detail = value.string("detail"))
 }
 
 private fun parseStability(value: JsonObject): HostStability = HostStability(

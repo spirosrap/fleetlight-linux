@@ -4,6 +4,7 @@ import app.fleetlight.mobile.alerts.currentProblems
 import app.fleetlight.mobile.data.FleetHost
 import app.fleetlight.mobile.data.HostState
 import app.fleetlight.mobile.data.MobileFeed
+import app.fleetlight.mobile.data.isBrief
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
@@ -125,11 +126,14 @@ internal fun widgetBusiest(hosts: List<FleetHost>): String? {
     return "Busiest: ${host.name} · CPU ${host.cpuPercent?.roundToInt()}%$temperature"
 }
 
-/** The most recent events as "time · computer · what happened"; the day is named once it is not today. */
+/**
+ * The most recent events as "time · computer · what happened"; the day is named once it is not today. Problems that
+ * cleared before they alerted stay in the app's Events, so blips do not crowd out what happened.
+ */
 internal fun widgetLatest(feed: MobileFeed, now: Instant, zone: ZoneId): List<String> {
     val today = now.atZone(zone).toLocalDate()
     return feed.incidents
-        .filter { !it.startedAt.isAfter(now) && Duration.between(it.startedAt, now) <= LATEST_MAX_AGE }
+        .filter { !it.isBrief && !it.startedAt.isAfter(now) && Duration.between(it.startedAt, now) <= LATEST_MAX_AGE }
         .sortedByDescending { it.startedAt }
         .take(MAX_LATEST_LINES)
         .map { incident ->

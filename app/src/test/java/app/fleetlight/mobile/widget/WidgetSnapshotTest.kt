@@ -2,12 +2,16 @@ package app.fleetlight.mobile.widget
 
 import app.fleetlight.mobile.data.AgentQuota
 import app.fleetlight.mobile.data.FeedObserver
+import app.fleetlight.mobile.data.FeedParser
 import app.fleetlight.mobile.data.FleetHost
 import app.fleetlight.mobile.data.FleetIncident
 import app.fleetlight.mobile.data.FleetSummary
+import app.fleetlight.mobile.data.HostReachability
 import app.fleetlight.mobile.data.HostState
 import app.fleetlight.mobile.data.HostWarning
 import app.fleetlight.mobile.data.MobileFeed
+import app.fleetlight.mobile.data.ReachabilityState
+import app.fleetlight.mobile.data.SettlingProblem
 import java.time.Instant
 import java.time.ZoneOffset
 import org.junit.Assert.assertEquals
@@ -251,5 +255,36 @@ class WidgetSnapshotTest {
         assertEquals(2, FleetWidget.columnsThatFit(190))
         assertEquals(2, FleetWidget.columnsThatFit(276))
         assertEquals(3, FleetWidget.columnsThatFit(373))
+    }
+
+    @Test
+    fun `a computer waiting out the hold or being retried is not a problem and stays green`() {
+        val watched = FleetHost(
+            "desk", "Desk", state = HostState.ONLINE, usuallyOnline = true,
+            settling = listOf(SettlingProblem("Disk I/O stalled tasks 36% of the last minute", now.minusSeconds(120))),
+            reachability = HostReachability(ReachabilityState.RETRYING, now.minusSeconds(100), "SSH connection unavailable"),
+        )
+        val snapshot = widgetSnapshot(feed(listOf(watched)), now, ZoneOffset.UTC)
+        assertEquals("All healthy", snapshot.headline)
+        assertFalse(snapshot.attention)
+        assertTrue(snapshot.problems.isEmpty())
+        assertEquals(listOf(WidgetTone.GOOD), snapshot.ring)
+        assertEquals(listOf(WidgetHost("Desk", WidgetTone.GOOD)), snapshot.hosts)
+    }
+
+    @Test
+    fun `brief events stay out of the latest lines`() {
+        val parsed = FeedParser().parse(checkNotNull(javaClass.classLoader?.getResource("alert-hold-feed.json")).readText())
+        val snapshot = widgetSnapshot(parsed, parsed.generatedAt.plusSeconds(20), ZoneOffset.UTC)
+        assertEquals("2 need attention", snapshot.headline)
+        assertEquals(listOf("Garage · Root disk is nearly full: 94% used", "Lab · Offline"), snapshot.problems)
+        assertEquals(
+            listOf(
+                WidgetTone.GOOD, WidgetTone.GOOD, WidgetTone.ATTENTION, WidgetTone.GOOD, WidgetTone.GOOD,
+                WidgetTone.ATTENTION, WidgetTone.GOOD,
+            ),
+            snapshot.ring,
+        )
+        assertEquals(listOf("12:38 · Garage · Garage needs attention", "02:05 · Server · Server is healthy again"), snapshot.latest)
     }
 }

@@ -20,6 +20,11 @@ data class MobileFeed(
     val jobs: List<RunningJob> = emptyList(),
     val automaticUpdates: Boolean? = null,
     val checkIntervalSeconds: Int? = null,
+    /**
+     * How long the observer holds a new problem back before it alerts (Fleetlight for Linux 0.18 and Fleetlight for
+     * Mac 5.9); 0 alerts right away. Null from an older observer, which alerts right away and says nothing about it.
+     */
+    val alertHoldSeconds: Int? = null,
 )
 
 data class FeedObserver(
@@ -156,6 +161,10 @@ data class FleetHost(
     val usuallyOnline: Boolean? = null,
     /** The operating system release and whether it has something to install; null from older observers and offline computers. */
     val systemUpdate: SystemUpdate? = null,
+    /** Problems the latest check saw that have not lasted the observer's alert hold yet; never in [warnings]. */
+    val settling: List<SettlingProblem> = emptyList(),
+    /** Set while the latest checks could not reach the computer for less than the hold; the rest is its last good check. */
+    val reachability: HostReachability? = null,
 )
 
 data class HostService(
@@ -274,6 +283,13 @@ data class FleetIncident(
     val detail: String? = null,
     val startedAt: Instant,
 )
+
+/**
+ * A problem that cleared before the observer alerted for it (Fleetlight for Linux 0.18 and Fleetlight for Mac 5.9):
+ * a quiet record, neither a problem nor a recovery, that never notifies.
+ */
+val FleetIncident.isBrief: Boolean
+    get() = kind.trim().equals("brief", ignoreCase = true)
 
 data class HostMetric(
     val hostId: String,

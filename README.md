@@ -16,6 +16,8 @@ Check fleet health, compare response times and inspect a single reading on the T
 
 ## Highlights
 
+- **Alerts that wait** (1.21). Most problems clear by themselves within a minute or two, so a newer observer waits before it alerts (5 minutes unless you pick another time in Fleetlight on that computer). Until then a machine card says what is being watched in muted text, for example "Watching: Disk I/O stalled tasks 36% of the last minute · for 2 min", and a computer that did not answer one check says "Retrying connection · since 18:20" instead of turning offline. Its page lists each problem with how long it has been seen. A problem that cleared before it alerted is kept as a grey Brief event, with its own filter; it never notifies, never counts as needing attention and stays off the widget. Settings → Alerts says how long alerts wait. This needs Fleetlight for Linux 0.18 or Fleetlight for Mac 5.9 or newer; with older observers nothing changes.
+
 - **Operating systems** (1.20). Each machine card names the computer's operating system release and whether it has something to install, for example "macOS 27.3 · Up to date" or "Omarchy 4.6.1 · Omarchy 4.7.0 ready". A computer's page has a System section that says what is waiting, whether it installs automatically or needs you, and whether it needs a restart. Updates lists every computer's system, those that need an install first. This needs Fleetlight for Linux 0.17 or Fleetlight for Mac 5.7 or newer; with older observers nothing changes.
 
 - **Scheduled jobs** (1.19). Open a computer to see its custom jobs, failed system jobs and unusually long runs. Active failures open first. Tap a job for its schedule, last and next runs, last success, failure count and reason when available. Muted jobs stay visible. The section names the observer because each computer running Fleetlight keeps its own alert settings. This read-only section uses the optional `scheduledJobs` feed from Fleetlight for Linux 0.15+ or macOS 5.6+.
@@ -52,7 +54,7 @@ Check fleet health, compare response times and inspect a single reading on the T
 - `fleetlight://configure` endpoint links without compiling private addresses into the app
 - Optional stable release signing from an ignored properties file or environment variables
 
-- Version: **1.20.0 (41)**
+- Version: **1.21.0 (42)**
 - Application ID: `app.fleetlight.mobile`
 - Minimum Android: 8.0 / API 26
 - Compile and target SDK: 36
@@ -128,6 +130,8 @@ A Linux observer (Fleetlight for Linux 0.13 or newer) adds optional fields, all 
 Fleetlight for Linux 0.14 or newer adds, again optionally: `usuallyOnline` on a host (true when it answered nearly every check over the past week; only such a host alerts for going offline); `command`, `origin` and `reason` on each entry of `stability.crashes` (what the program was running, where it was started, how it ended); and the incident kinds `installed`, `crashed` and `restarted` beside `attention` and `recovered`. Only a `warning` or more severe incident counts as needing attention.
 
 Fleetlight for Linux 0.17 and Fleetlight for Mac 5.7 add an optional `systemUpdate` object on each online host: `release`, `state` (`current`, `available`, `restart`, `blocked` or `unknown`; anything else reads as `unknown`), `automatic` and `installer` (who installs a waiting update without the user), `count`, `newRelease`, `items`, `restartRequired`, `summary`, `detail` and `checkedAt`. A Mac observer now sends the release as `operatingSystem` ("macOS 27.3") and keeps `platform` as `Darwin` or `Linux`; the app tells macOS from Linux by `platform` first.
+
+Fleetlight for Linux 0.18 and Fleetlight for Mac 5.9 add, again optionally: a top-level `alertHoldSeconds` (how long a new problem must last before it alerts; 0 alerts right away); on a host, `settling` (problems the latest check saw that have not lasted that long, each a `title` and `since`; they are not in `warnings` and change nothing else) and `reachability` (`state` `retrying`, `since` and `detail` while the computer could not be reached for less than the hold; the rest of the entry is its last good check; any other state is ignored); and the incident kind `brief` for a problem that cleared before it alerted. None of them ever notifies.
 
 ## Build and test
 

@@ -23,6 +23,7 @@ import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Event
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.RestartAlt
+import androidx.compose.material.icons.outlined.Timelapse
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -44,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.fleetlight.mobile.data.FleetIncident
 import app.fleetlight.mobile.data.MobileFeed
+import app.fleetlight.mobile.data.isBrief
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -55,14 +57,19 @@ internal enum class EventFilter(val label: String) {
     INFO("Info"),
     INSTALLS("Installs"),
     CRASHES("Crashes"),
+    BRIEF("Brief"),
 }
 
-/** What happened, as far as the Events tab draws it differently. An older observer only sends status changes. */
-internal enum class EventKind { STATUS, RECOVERED, INSTALLED, CRASHED, RESTARTED }
+/**
+ * What happened, as far as the Events tab draws it differently. An older observer only sends status changes.
+ * [BRIEF] is a problem that cleared before the observer alerted for it.
+ */
+internal enum class EventKind { STATUS, RECOVERED, INSTALLED, CRASHED, RESTARTED, BRIEF }
 
 internal fun eventKind(incident: FleetIncident): EventKind {
     val kind = incident.kind.trim().lowercase()
     return when {
+        incident.isBrief -> EventKind.BRIEF
         kind == "installed" || kind == "updated" -> EventKind.INSTALLED
         kind == "crashed" || kind == "crash" -> EventKind.CRASHED
         kind == "restarted" || kind == "rebooted" -> EventKind.RESTARTED
@@ -79,18 +86,24 @@ internal fun eventSeverity(incident: FleetIncident): EventSeverity = when (incid
     else -> EventSeverity.INFO
 }
 
+/** A warning or worse that was alerted for. A brief problem never counts, whatever severity it carries. */
+internal fun eventNeedsAttention(incident: FleetIncident): Boolean =
+    !incident.isBrief && eventSeverity(incident) != EventSeverity.INFO
+
+/** Brief problems are neither problems nor news: they show under All and their own filter only. */
 internal fun EventFilter.matches(incident: FleetIncident): Boolean = when (this) {
     EventFilter.ALL -> true
-    EventFilter.ATTENTION -> eventSeverity(incident) != EventSeverity.INFO
-    EventFilter.INFO -> eventSeverity(incident) == EventSeverity.INFO
+    EventFilter.ATTENTION -> eventNeedsAttention(incident)
+    EventFilter.INFO -> !incident.isBrief && eventSeverity(incident) == EventSeverity.INFO
     EventFilter.INSTALLS -> eventKind(incident) == EventKind.INSTALLED
     EventFilter.CRASHES -> eventKind(incident) == EventKind.CRASHED
+    EventFilter.BRIEF -> incident.isBrief
 }
 
-/** The filters worth offering: Installs and Crashes only once the observer has sent such an event. */
+/** The filters worth offering: Installs, Crashes and Brief only once the observer has sent such an event. */
 internal fun availableEventFilters(incidents: List<FleetIncident>): List<EventFilter> = EventFilter.entries.filter { filter ->
     when (filter) {
-        EventFilter.INSTALLS, EventFilter.CRASHES -> incidents.any(filter::matches)
+        EventFilter.INSTALLS, EventFilter.CRASHES, EventFilter.BRIEF -> incidents.any(filter::matches)
         else -> true
     }
 }
@@ -123,7 +136,7 @@ internal fun EventsScreen(feed: MobileFeed?) {
     var chosen by rememberSaveable { mutableStateOf(EventFilter.ALL) }
     val filters = remember(feed.incidents) { availableEventFilters(feed.incidents) }
     val filter = chosen.takeIf { it in filters } ?: EventFilter.ALL
-    val attentionCount = remember(feed.incidents) { feed.incidents.count { eventSeverity(it) != EventSeverity.INFO } }
+    val attentionCount = remember(feed.incidents) { feed.incidents.count(::eventNeedsAttention) }
     val visible = remember(feed.incidents, filter) { feed.incidents.filter { filter.matches(it) } }
     val groups = remember(visible) { groupEventsByDay(visible) }
 
@@ -181,6 +194,7 @@ private fun severityColor(severity: EventSeverity): Color = when (severity) {
 }
 
 internal fun eventIcon(severity: EventSeverity, kind: EventKind): ImageVector = when {
+    kind == EventKind.BRIEF -> Icons.Outlined.Timelapse
     kind == EventKind.INSTALLED -> Icons.Outlined.DownloadDone
     kind == EventKind.CRASHED -> Icons.Outlined.BugReport
     kind == EventKind.RESTARTED -> Icons.Outlined.RestartAlt
@@ -190,9 +204,13 @@ internal fun eventIcon(severity: EventSeverity, kind: EventKind): ImageVector = 
     else -> Icons.Outlined.Info
 }
 
-/** Installs and restarts are news, not recoveries, so they take the app's accent rather than the recovery green. */
+/**
+ * Installs and restarts are news, not recoveries, so they take the app's accent rather than the recovery green.
+ * A brief problem is muted grey: neither the warning amber nor the recovery green.
+ */
 @Composable
 internal fun eventColor(severity: EventSeverity, kind: EventKind): Color = when {
+    kind == EventKind.BRIEF -> MaterialTheme.colorScheme.onSurfaceVariant
     severity != EventSeverity.INFO -> severityColor(severity)
     kind == EventKind.INSTALLED || kind == EventKind.RESTARTED -> MaterialTheme.colorScheme.primary
     else -> severityColor(severity)
@@ -203,6 +221,7 @@ internal fun eventPillLabel(incident: FleetIncident): String = when (eventKind(i
     EventKind.INSTALLED -> "Installed"
     EventKind.CRASHED -> "Crash"
     EventKind.RESTARTED -> "Restarted"
+    EventKind.BRIEF -> "Brief"
     EventKind.RECOVERED, EventKind.STATUS -> incident.severity.replaceFirstChar(Char::uppercase)
 }
 
@@ -228,7 +247,8 @@ private fun EventCard(event: FleetIncident) {
                         event.title,
                         modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = if (kind == EventKind.BRIEF) FontWeight.Medium else FontWeight.SemiBold,
+                        color = if (kind == EventKind.BRIEF) MaterialTheme.colorScheme.onSurfaceVariant else Color.Unspecified,
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(

@@ -254,3 +254,34 @@ fun defaultSystemUpdateSummary(
     SystemUpdateState.BLOCKED -> "Can't update"
     SystemUpdateState.UNKNOWN -> "Not checked"
 }
+
+/**
+ * A problem the latest check saw that has not lasted the observer's alert hold yet (Fleetlight for Linux 0.18 and
+ * Fleetlight for Mac 5.9). It is not a warning: it changes nothing about the computer's state and never notifies.
+ */
+data class SettlingProblem(
+    val title: String,
+    /** When the observer first saw it; null when the observer does not say. */
+    val since: Instant? = null,
+)
+
+/** Why the latest check did not reach a computer that has not counted as offline yet. Only retrying exists. */
+enum class ReachabilityState {
+    /** The check failed, and it is retried until the alert hold runs out; only then is the computer offline. */
+    RETRYING;
+
+    companion object {
+        /** A state the app does not know is ignored, which leaves the computer as its last good check shows it. */
+        fun fromWire(raw: String?): ReachabilityState? = when (raw?.trim()?.lowercase()) {
+            "retrying" -> RETRYING
+            else -> null
+        }
+    }
+}
+
+/** A computer the latest check could not reach. [since] is the first failed check; [detail] says why it failed. */
+data class HostReachability(
+    val state: ReachabilityState,
+    val since: Instant? = null,
+    val detail: String? = null,
+)
