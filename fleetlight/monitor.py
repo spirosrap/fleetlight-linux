@@ -14,9 +14,10 @@ import uuid
 
 from .config import atomic_json, state_path, validate
 from .jobs import issues as job_issues
+from .probe import udacity_host
 
 
-OPTIONAL_STOP_STATES = ("inactive", "not installed", "not listening")
+OPTIONAL_STOP_STATES = ("inactive", "not installed", "not listening", "stopped")
 
 
 def run_process(argv, timeout=25):
@@ -155,10 +156,11 @@ def service_issues(snapshot):
     regressions = snapshot.get("service_regressions") or {}
     optional = snapshot.get("optional_services", [])
     for name, state in (snapshot.get("services") or {}).items():
+        detail = (snapshot.get("service_details") or {}).get(name) or state
         if name in regressions and state not in ("active", "unsupported"):
-            result.append(service_label(name) + ": " + state + " since " + regression_cause(regressions[name]))
+            result.append(service_label(name) + ": " + detail + " since " + regression_cause(regressions[name]))
         elif state not in ("active", "unsupported") and not (name in optional and state in OPTIONAL_STOP_STATES):
-            result.append(service_label(name) + ": " + state)
+            result.append(service_label(name) + ": " + detail)
     return result
 
 
@@ -528,6 +530,8 @@ class MemoryWatch:
 
 def service_label(spec):
     """Short name for a service entry: user:app-dev.lizardbyte.app.Sunshine.service reads "Sunshine"."""
+    if udacity_host(spec):
+        return "Udacity Automation"
     if spec.startswith("port:"):
         return "port " + spec[5:]
     if spec.startswith(("http://", "https://")):

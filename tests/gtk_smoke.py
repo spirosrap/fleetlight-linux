@@ -110,6 +110,14 @@ def verify():
         assert port is not None and "Optional" in port.get_subtitle()
         assert find_widget(port, lambda w: isinstance(w, Gtk.Label) and w.get_text() == "not listening"
                            and w.has_css_class("muted"))
+        gateway = "http://127.0.0.1:8765/fleetlight-status"
+        local["services"].append(gateway)
+        app.snapshots["local"]["services"][gateway] = "degraded"
+        app.snapshots["local"]["service_details"] = {gateway: "Status cache stale · AirSpiros"}
+        app.render_detail()
+        automation = find_widget(app.content, lambda w: isinstance(w, Adw.ActionRow) and w.get_title() == "Udacity Automation")
+        assert automation and automation.get_subtitle() == "Status cache stale · AirSpiros"
+        assert not find_widget(automation, lambda w: isinstance(w, Gtk.Button) and w.get_label() == "Restart")
         if saved_optional is None:
             local.pop("optional_services")
         else:

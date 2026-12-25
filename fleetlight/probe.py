@@ -1306,11 +1306,57 @@ def url_state(url):
     return "active" if code < 400 else "HTTP " + str(code)
 
 
-def service_state(system, spec):
+def udacity_host(spec):
+    """Only the configured toolkit health URL has queue semantics."""
+    match = re.fullmatch(r"http://([A-Za-z0-9.-]+):8765/fleetlight-status", spec)
+    return match[1] if match else None
+
+
+def udacity_status(host):
+    """Read the gateway's bounded public status, never the review dashboard or a redirect."""
+    import http.client
+    unavailable = ("stopped", "Status endpoint unavailable")
+    connection = http.client.HTTPConnection(host, 8765, timeout=2)
+    try:
+        connection.request("GET", "/fleetlight-status")
+        with connection.getresponse() as response:
+            if response.status != 200:
+                return unavailable
+            body = response.read(4097)
+            if len(body) > 4096:
+                return unavailable
+            data = json.loads(body)
+    except (OSError, http.client.HTTPException, ValueError, RecursionError):
+        return unavailable
+    finally:
+        connection.close()
+    if not isinstance(data, dict) or not isinstance(data.get("stale", False), bool):
+        return unavailable
+    # A gateway can relay another machine's status. Never infer the server from its address.
+    server = data.get("reviewServer")
+    suffix = " · Mac mini" if server == "macmini" else " · AirSpiros" if server == "airspiros" else ""
+    if data.get("stale"):
+        return "degraded", "Status cache stale" + suffix
+    if data.get("on") is False:
+        return "active", "Queue off" + suffix
+    if data.get("on") is True and isinstance(data.get("ok"), bool):
+        if data["ok"]:
+            return "active", "Queue on" + suffix
+        return "degraded", "Queue on, needs attention" + suffix
+    return unavailable
+
+
+def service_state(system, spec, details=None):
     if not valid_service(spec):
         return "invalid"
     if spec.startswith("port:"):
         return port_state(int(spec[5:]))
+    gateway = udacity_host(spec)
+    if gateway:
+        state, detail = udacity_status(gateway)
+        if details is not None:
+            details[spec] = detail
+        return state
     if spec.startswith(("http://", "https://")):
         return url_state(spec)
     user = spec.startswith("user:")
@@ -1831,9 +1877,10 @@ def collect(services=(), time_machine_share=None):
     metrics = collect_metrics(system)
     processes = top_processes(system, before, window)
     service_states = {}
+    service_details = {}
     for service in services:
         if valid_service(service):
-            service_states[service] = service_state(system, service)
+            service_states[service] = service_state(system, service, service_details)
     distro = platform.mac_ver()[0] if system == "Darwin" else distribution_name(text("/etc/os-release"))
     manager = ("omarchy" if shutil.which("omarchy-update") and shutil.which("pacman")
                else next((name for name in ("pacman", "apt", "dnf") if shutil.which(name)), None))
@@ -1849,7 +1896,7 @@ def collect(services=(), time_machine_share=None):
             "package_manager": manager,
             "boot_id": text("/proc/sys/kernel/random/boot_id").strip() if system == "Linux" else None,
             "kernel": platform.release(), "checked_at": time.time(), **metrics,
-            "cpus": os.cpu_count() or 1, "services": service_states,
+            "cpus": os.cpu_count() or 1, "services": service_states, "service_details": service_details,
             "disks": disks(system), "memory_filesystems": memory_filesystems(system), "processes": processes, "failed_units": failed_units(system),
             "scheduled_jobs": scheduled_jobs(system),
             "package_activity": package_activity(system),

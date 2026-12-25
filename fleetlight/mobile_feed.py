@@ -13,6 +13,7 @@ from . import jobs
 from . import software
 from . import timeline
 from .sites import method_of
+from .probe import udacity_host
 from .monitor import (OPTIONAL_STOP_STATES, PRESSURE_LIMITS, clock, crash_issues, duration, io_background_note, issues,
                       presence_summary, regression_cause, service_issues, service_label)
 
@@ -67,14 +68,15 @@ def services(data):
     for spec, state in (data.get("services") or {}).items():
         if state == "unsupported":
             continue
-        entry = {"kind": "service", "name": service_label(spec)}
+        entry = {"kind": "udacity" if udacity_host(spec) else "service", "name": service_label(spec)}
+        detail = (data.get("service_details") or {}).get(spec)
         if state == "active":
-            entry.update(state="healthy", detail="Active")
+            entry.update(state="healthy", detail=redact(detail or "Active"))
         elif spec in optional and state in OPTIONAL_STOP_STATES:
             entry.update(state="ok", detail="Not running (optional)")
         else:
             cause = (" since " + regression_cause(regressions[spec])) if spec in regressions else ""
-            entry.update(state=str(state), detail=redact(str(state).capitalize() + cause))
+            entry.update(state=str(state), detail=redact((detail or str(state).capitalize()) + cause))
         result.append(entry)
     return result
 

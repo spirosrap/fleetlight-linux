@@ -32,6 +32,10 @@ All screenshots use fictional demo data. The parallel update view shows three si
 
 ![Three computers updating concurrently, with their phases and the Stop queued updates control](docs/screenshot-parallel-updates.png)
 
+## Version 0.19.0
+
+- **Udacity Automation** shows the queue state and selected review server in Services and the Android feed. A paused queue is healthy. A stale cache, an unhealthy running queue or an unavailable status endpoint still raises a warning.
+
 ## Version 0.18.0
 
 - Alerts wait to be sure. A new problem notifies, turns its computer amber and reaches the history and the phone feed only once it has lasted the alert delay: 5 minutes unless Settings › Monitoring › *Alert after a problem lasts* says otherwise (Right away, 1, 3, 5, 10 or 15 minutes). Crashes and out-of-memory kills still alert at once, and problems already there when Fleetlight starts are not treated as new.
@@ -388,7 +392,9 @@ The public app starts with **This Computer only**. It never imports or probes yo
 
 SSH aliases are resolved by OpenSSH using your normal `~/.ssh/config`. Verify a new host's fingerprint and establish key-based authentication in your terminal before adding it. Fleetlight uses `BatchMode=yes` and `StrictHostKeyChecking=yes`; it never bypasses unknown or changed keys. Connection errors are shown separately from service failures.
 
-Service names refer to system-level systemd units. macOS service checks are currently unsupported. A missing configured service is reported as **not installed**, not healthy. Host probes run at most eight at once, time out after 25 seconds and run without sudo by default. Codex version lookup follows common system, mise and nvm paths. Application release checks run separately and refresh package metadata.
+Services can be systemd units, macOS launchd labels, ports or web addresses. A missing configured unit is reported as **not installed**. Host probes run at most eight at once, time out after 25 seconds and run without sudo by default. Codex version lookup follows common system, mise and nvm paths. Application release checks run separately and refresh package metadata.
+
+To monitor Udacity Automation, add `http://127.0.0.1:8765/fleetlight-status` to the gateway computer's `services` list. For a direct check from this computer, use the gateway's private network address in place of `127.0.0.1` in the local host entry. Fleetlight only reads the status endpoint. It shows the selected server even while the queue is off and omits the server name if the gateway cannot identify it.
 
 For a Linux host serving a dedicated Time Machine share, optionally set `"time_machine_share": "My Backups"` in that host's entry. When Samba's one-minute wait accounts for at least 90% of the system's disk stall, Fleetlight checks the share's `fruit:time machine` setting with `testparm` and verifies that it is the only connected share with `sudo -n /usr/bin/smbstatus --shares --json`. This read-only check uses existing permissions. Share names and client details stay out of the phone feed. A login session or ordinary service waiting at least 10% of the minute keeps the alert active.
 

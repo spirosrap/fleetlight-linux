@@ -20,7 +20,7 @@ from . import agents as agent_quota
 from .monitor import (AlertHold, History, MemoryWatch, OPTIONAL_STOP_STATES, OomWatch, PRESSURE_LIMITS, ServiceWatch, clock,
                       duration, hold_duration, hold_note, hold_sentence, io_background_note, issues, linux_update_issues, has_crash_issues, presence_summary, probe_host, refresh,
                       regression_cause, service_label)
-from .probe import CLI_TOOLS, collect_metrics
+from .probe import CLI_TOOLS, collect_metrics, udacity_host
 from . import sites
 from . import software
 from . import timeline
@@ -2623,7 +2623,11 @@ class Fleetlight(Adw.Application):
             neutral = not regression and (state in ("unsupported", "not checked") or (optional and state in OPTIONAL_STOP_STATES))
             subtitle = ("Stopped after " + regression_cause(regression) if regression
                         else "Optional" if optional else "Expected to run")
-            if service_label(name) != name:
+            if udacity_host(name):
+                detail = (data.get("service_details") or {}).get(name) if online else None
+                if detail:
+                    subtitle = detail + (" · " + subtitle if optional or regression else "")
+            elif service_label(name) != name:
                 subtitle = name + " · " + subtitle
             row = Adw.ActionRow(title=GLib.markup_escape_text(service_label(name)), subtitle=GLib.markup_escape_text(subtitle))
             row.set_subtitle_lines(3)
@@ -3601,7 +3605,7 @@ class Fleetlight(Adw.Application):
         def fill_lists():
             clear(computer_list)
             for index, host in enumerate(working["hosts"]):
-                services = ", ".join(host.get("services", []))
+                services = ", ".join(service_label(s) if udacity_host(s) else s for s in host.get("services", []))
                 subtitle = ("This computer" if host.get("local") else host.get("alias", "")) + ((" · " + services) if services else "")
                 row = Adw.ActionRow(title=host["name"], subtitle=subtitle)
                 row.add_prefix(Gtk.Image.new_from_icon_name("computer-symbolic" if host.get("local") else "network-server-symbolic"))
