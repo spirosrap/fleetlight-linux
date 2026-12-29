@@ -270,6 +270,20 @@ def scheduled_job_reason(job):
     return redact(reason)
 
 
+def mobile_backup(job):
+    backup = job.get("backup")
+    if not isinstance(backup, dict) or backup.get("kind") not in ("provider", "source", "copy", "archive"):
+        return None
+    status = backup.get("status")
+    result = {"kind": backup["kind"], "status": status if status in
+              ("verified", "overdue", "failed", "stopped", "stale") else "unknown"}
+    for source, field in (("latest", "backupAt"), ("checked", "checkedAt"), ("verified", "verifiedAt")):
+        value = backup.get(source)
+        if type(value) in (int, float) and 0 < value < 253402300800:
+            result[field] = iso(value)
+    return result
+
+
 def scheduled_jobs(data, now):
     """Custom jobs plus failed or unusually long system jobs, as on the computer's page."""
     quiet = set(data.get("quiet_jobs") or [])
@@ -279,7 +293,7 @@ def scheduled_jobs(data, now):
             continue
         rows.append({key: value for key, value in (
             ("id", redact(job["id"])), ("name", redact(jobs.title(job))),
-            ("custom", jobs.own(job)), ("scheduled", job.get("scheduled")),
+            ("backup", mobile_backup(job)), ("custom", jobs.own(job)), ("scheduled", job.get("scheduled")),
             ("state", "running" if job.get("running") else str(job.get("state") or "unknown")),
             ("lastResult", str(job.get("state") or "unknown")), ("alerting", jobs.alerting(job, quiet, now)),
             ("quiet", job["id"] in quiet), ("schedule", redact(jobs.schedule_text(job))),
@@ -288,7 +302,7 @@ def scheduled_jobs(data, now):
             ("failuresInARow", job.get("streak") if job.get("state") == "failed" else None),
             ("lastSuccessAt", iso(job.get("last_success"))), ("runningLong", jobs.running_long(job, now) or None))
             if value is not None})
-    rows.sort(key=lambda row: (not row.get("alerting"), row.get("state") != "running", row["name"].casefold()))
+    rows.sort(key=lambda row: (not row.get("alerting"), not row.get("backup"), row.get("state") != "running", row["name"].casefold()))
     return rows[:24] or None
 
 

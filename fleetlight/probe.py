@@ -10,6 +10,7 @@ import platform
 import plistlib
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -752,13 +753,80 @@ def launchd_jobs(folder=None, now=None):
     return jobs[:MAX_JOBS]
 
 
+def backup_json(path, limit):
+    """Only the account owner's small regular files. Never follow a symlink or block on a FIFO."""
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+                return {}
+            data = stream.read(limit + 1)
+            value = json.loads(data) if len(data) <= limit else None
+            return value if isinstance(value, dict) else {}
+    except (OSError, ValueError, RecursionError):
+        return {}
+
+
+def backup_receipt(row, job, now, max_age):
+    """An old point can still be useful while the most recent check is failing."""
+    def moment(key, upper):
+        n = row.get(key)
+        return n if type(n) in (int, float) and 0 < n <= upper else None
+
+    checked = moment("checked", now + 300)
+    ok = row.get("ok")
+    if not checked or type(ok) is not bool:
+        return {"status": "unknown"}
+    point = moment("latest", checked + 300)
+    verified = checked if ok and point else moment("verified", checked) if point else None
+    if verified and point > verified + 300:
+        verified = None
+    result = {"checked": checked, "latest": point, "verified": verified}
+    interval = (job.get("schedule") or {}).get("every")
+    if job.get("scheduled") is False:
+        status = "stopped"
+    elif job.get("state") == "failed" or not ok:
+        status = "failed"
+    elif (type(interval) in (int, float) and interval > 0 and now - checked > interval * 2 + 900):
+        status = "stale"
+    elif job.get("state") != "ok" or not point:
+        status = "unknown"
+    else:
+        status = "verified"
+    if (status in ("failed", "verified") and type(max_age) in (int, float)
+            and 0 < max_age <= 8760 and point and now - point > max_age * 3600):
+        status = "overdue"
+    result["status"] = status
+    return {key: value for key, value in result.items() if value is not None}
+
+
+def with_backup_checks(jobs, home=None, now=None):
+    """Opt-in receipts on the machine being checked. Paths and receipt contents stay on it."""
+    home = Path.home() if home is None else Path(home)
+    now = time.time() if now is None else now
+    config = backup_json(home / ".config/fleetlight/backup-checks.json", 32768)
+    for job in jobs:
+        entry = config.get(job["id"])
+        if not isinstance(entry, dict) or entry.get("kind") not in ("provider", "copy", "source", "archive"):
+            continue
+        path, name = entry.get("file"), entry.get("name")
+        if not isinstance(path, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+/status/[a-zA-Z0-9_-]+\.json", path):
+            continue
+        if not isinstance(name, str) or not 0 < len(name.strip()) <= 80 or not name.isprintable():
+            continue
+        row = backup_json(home / ".local/share" / path, 8192)
+        job["name"] = name.strip()
+        job["backup"] = dict(kind=entry["kind"], **backup_receipt(row, job, now, entry.get("maxAgeHours")))
+    return jobs
+
+
 def scheduled_jobs(system):
     """Every scheduled job on this computer; None where there is no scheduler to ask."""
     try:
         if system == "Linux" and shutil.which("systemctl"):
-            return (systemd_jobs() + systemd_jobs(user=True))[:2 * MAX_JOBS]
+            return with_backup_checks((systemd_jobs() + systemd_jobs(user=True))[:2 * MAX_JOBS])
         if system == "Darwin" and shutil.which("launchctl"):
-            return launchd_jobs()
+            return with_backup_checks(launchd_jobs())
     except Exception:
         return None
     return None

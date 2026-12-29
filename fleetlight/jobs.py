@@ -27,6 +27,24 @@ def jobs_of(snapshot):
     return [job for job in jobs if isinstance(job, dict) and isinstance(job.get("id"), str)] if isinstance(jobs, list) else []
 
 
+def backup_text(job):
+    backup = job.get("backup")
+    if not backup:
+        return []
+    status = {"verified": "Verified", "failed": "Check failed", "overdue": "Overdue",
+              "stale": "Check overdue", "stopped": "Checks stopped"}.get(backup.get("status"), "Unverified")
+    stamp = lambda value: time.strftime("%d %b %Y %H:%M", time.localtime(value))
+    lines = [status]
+    if backup.get("latest"):
+        kind = "Restore point" if backup.get("kind") == "provider" else "Backup"
+        lines[0] += " · " + kind + " " + stamp(backup["latest"])
+    if backup.get("verified"):
+        lines.append("Last verified " + stamp(backup["verified"]))
+    if backup.get("checked") and backup.get("checked") != backup.get("verified"):
+        lines.append("Last check " + stamp(backup["checked"]))
+    return lines
+
+
 def title(job):
     """The job's description; a launchd label loses its reverse-domain prefix."""
     name = str(job.get("name") or job.get("id") or "Job")
@@ -319,6 +337,8 @@ def tone(job, quiet=(), now=None):
         return "warning"
     if running_since(job) or job.get("running") is True:
         return "accent"
+    if job.get("backup") and job["backup"].get("status") != "verified":
+        return None
     if job.get("state") == "ok":
         return "good"
     return None
@@ -337,7 +357,7 @@ def reason(job):
 
 def notable(job, now=None):
     """Shown on a computer's page before the system's own jobs: the user's jobs, and any job that failed or runs long."""
-    return own(job) or job.get("state") == "failed" or running_long(job, now)
+    return bool(job.get("backup")) or own(job) or job.get("state") == "failed" or running_long(job, now)
 
 
 def fleet(hosts, views, now=None):

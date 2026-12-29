@@ -2176,6 +2176,12 @@ class Fleetlight(Adw.Application):
             group = self.section("Running now", None)
             for row in running:
                 group.add(self.job_row(row["host"], row["job"], now, with_host=True))
+        backups = [r for r in rows if r["job"].get("backup") and id(r) not in listed]
+        if backups:
+            group = self.section("Backups", "Backup times and verification checks are separate. Failing checks appear above.")
+            for row in backups:
+                group.add(self.job_row(row["host"], row["job"], now, with_host=True, stale=row["stale"]))
+                listed.add(id(row))
         hidden = 0
         for host in self.configuration["hosts"]:
             mine = [row for row in rows if row["host"] is host and id(row) not in listed]
@@ -2194,7 +2200,7 @@ class Fleetlight(Adw.Application):
                          "Choose All jobs to list them.", "muted", wrap=True)
             self.content.append(note)
 
-    def job_row(self, host, job, now, with_host=False, toggle=False):
+    def job_row(self, host, job, now, with_host=False, toggle=False, stale=False):
         """One scheduled job: what it is, when it runs, how its last run went and, for a failure, why."""
         quiet = set(host.get("quiet_jobs") or [])
         name = schedule.title(job)
@@ -2203,7 +2209,15 @@ class Fleetlight(Adw.Application):
         upcoming = schedule.next_text(job, now)
         if upcoming:
             first += " · " + upcoming
-        lines = [first, schedule.outcome_text(job, now)]
+        lines = schedule.backup_text(job)
+        if lines:
+            if stale:
+                lines[0] = "Last known · " + lines[0]
+            lines.append("Check · " + first)
+            if job.get("running") or job.get("state") == "failed":
+                lines.append(schedule.outcome_text(job, now))
+        else:
+            lines = [first, schedule.outcome_text(job, now)]
         if schedule.reason(job):
             lines.append(schedule.reason(job))
         if job.get("state") == "failed" and job["id"] in quiet:
@@ -2214,9 +2228,9 @@ class Fleetlight(Adw.Application):
             lines.append("Running much longer than usual")
         row = Adw.ActionRow(title=GLib.markup_escape_text(title), subtitle=GLib.markup_escape_text("\n".join(lines)))
         row.set_title_lines(2)
-        row.set_subtitle_lines(5)
+        row.set_subtitle_lines(9 if job.get("backup") else 5)
         row.set_tooltip_text(job["id"] + {"user": " · runs in a user session", "launchd": " · launchd agent"}.get(job.get("scope"), ""))
-        tone = schedule.tone(job, quiet, now)
+        tone = None if stale else schedule.tone(job, quiet, now)
         row.add_prefix(status_dot(tone))
         if toggle:
             warn = Gtk.CheckButton(label="Warn when it fails", valign=Gtk.Align.CENTER)
@@ -2245,7 +2259,7 @@ class Fleetlight(Adw.Application):
         notable.sort(key=lambda job: (not schedule.alerting(job, quiet, now), not (job.get("running")),
                                       job.get("next") or float("inf")))
         for job in notable:
-            group.add(self.job_row(host, job, now, toggle=True))
+            group.add(self.job_row(host, job, now, toggle=True, stale=bool(data.get("cached") or data.get("status") != "online")))
         if rest:
             unknown = sum(job.get("state") != "ok" for job in rest)
             expander = Adw.ExpanderRow(title=f"{len(rest)} more from the system",

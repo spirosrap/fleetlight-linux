@@ -32,6 +32,41 @@ All screenshots use fictional demo data. The parallel update view shows three si
 
 ![Three computers updating concurrently, with their phases and the Stop queued updates control](docs/screenshot-parallel-updates.png)
 
+## Version 0.20.0
+
+- **Scheduled jobs → Backups** shows provider restore points and independent copies separately. Failing checks keep their place at the top. Open a computer to see its check history and alert settings.
+- The snapshot timestamp, last successful verification and most recent attempt have separate labels. A failed check retains the previous dates. Android 1.22 and iOS 1.3 show the same information from Linux 0.20 or Mac 5.11.
+
+### Backup checks
+
+To opt in, create `~/.config/fleetlight/backup-checks.json` on the computer running the checks. Each key is an existing systemd service or scheduled launch agent label. Use display names suitable for your observers and phones.
+
+```json
+{
+  "cloud-check.service": {
+    "name": "Cloud restore point",
+    "kind": "provider",
+    "file": "my-monitor/status/cloud.json",
+    "maxAgeHours": 28
+  },
+  "disk-check.service": {
+    "name": "External drive",
+    "kind": "copy",
+    "file": "my-monitor/status/disk.json"
+  }
+}
+```
+
+The monitor writes a small JSON receipt below `~/.local/share/` in the form `monitor-name/status/check-name.json`. Use regular files owned by the account running the probe. Keep the configuration and receipts private. Supported kinds are `provider`, `copy`, `source` and `archive`.
+
+```json
+{"ok":false,"latest":1796000000,"verified":1796002400,"checked":1796200000}
+```
+
+Timestamps are Unix seconds. `latest` is the backup time. `checked` is the most recent verification attempt. On success it supplies the verification time. On failure keep the previous backup time and the optional `verified` time of the last successful check. A missing receipt or pending first backup cannot show as verified. Set `maxAgeHours` to match the monitor’s deadline if it has one. The existing job result and alert settings still control notifications.
+
+The optional `scheduledJobs[].backup` object in the phone feed contains only `kind`, `status` and the available dates `backupAt`, `verifiedAt`, `checkedAt` in UTC. The collector never forwards receipt paths or arbitrary receipt text.
+
 ## Version 0.19.0
 
 - **Udacity Automation** shows the queue state and selected review server in Services and the Android feed. A paused queue is healthy. A stale cache, an unhealthy running queue or an unavailable status endpoint still raises a warning.

@@ -646,7 +646,8 @@ Unpacking hello (1.0)…
                                        f'if [ "$1" = update ]; then cp "$0" "$0.1795619401735436200.old"; echo {served} > {installed}; exit 0; fi\n'
                                        'exit 99\n')
         (local_bin / 'agy').chmod(0o700)
-        return dict(os.environ, HOME=str(home), PATH=str(local_bin) + os.pathsep + os.environ['PATH'], SHELL='/bin/sh')
+        return dict(os.environ, HOME=str(home), PATH=str(local_bin) + os.pathsep + self.system_tools(home),
+                    SHELL=self.plain_shell(home))
 
     def run_agy_updater(self, env, target='1.2.3'):
         return self.run_tool_updater('agy', env, target)
