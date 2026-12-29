@@ -314,6 +314,15 @@ private fun parseProgram(element: JsonElement): ProgramUse? {
     )
 }
 
+private fun parseBackup(item: JsonObject): BackupCheck? {
+    val kind = item.string("kind")?.takeIf { it in setOf("provider", "copy", "archive", "source") } ?: return null
+    val point = item.instant("backupAt")
+    val checked = item.instant("checkedAt")
+    val verified = item.instant("verifiedAt")?.takeIf { checked != null && point != null && it <= checked }
+    val status = item.string("status")?.takeUnless { it == "verified" && verified == null } ?: "unknown"
+    return BackupCheck(kind, status, point, verified, checked)
+}
+
 private fun parseScheduledJob(element: JsonElement): ScheduledJob? {
     val item = element as? JsonObject ?: return null
     val id = item.string("id") ?: return null
@@ -336,6 +345,7 @@ private fun parseScheduledJob(element: JsonElement): ScheduledJob? {
         lastRunAt = item.instant("lastRunAt"),
         nextRunAt = item.instant("nextRunAt")?.takeUnless { scheduled == false },
         lastSuccessAt = item.instant("lastSuccessAt"),
+        backup = (item["backup"] as? JsonObject)?.let(::parseBackup),
         failuresInARow = item.int("failuresInARow")?.takeIf { it > 0 },
     )
 }

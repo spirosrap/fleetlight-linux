@@ -30,7 +30,12 @@ import app.fleetlight.mobile.data.ScheduledJob
 internal fun ScheduledJob.statusText(): String = when {
     scheduled == false -> "Stopped"
     runningLong -> "Running long"
-    state == "running" -> "Running"
+    state == "running" -> if (backup != null) "Checking" else "Running"
+    backup?.status == "overdue" -> "Overdue"
+    backup?.status == "stale" -> "Check overdue"
+    backup?.status == "stopped" -> "Checks stopped"
+    backup?.status == "failed" -> "Check failed"
+    backup != null && state != "failed" -> if (backup.status == "verified") "Verified" else "Unverified"
     state == "failed" -> "Failed"
     state == "ok" -> "Succeeded"
     else -> "No result"
@@ -46,10 +51,19 @@ internal fun ScheduledJob.priority(): Int = when {
 
 @Composable
 internal fun ScheduledJobsSection(hostId: String, jobs: List<ScheduledJob>, observerName: String?) {
-    val ordered = jobs.sortedBy { it.priority() }
+    val backups = jobs.filter { it.backup != null }.sortedBy { it.priority() }
+    if (backups.isNotEmpty()) {
+        DetailSection("Backups · ${backups.size}") {
+            for (job in backups) {
+                key(hostId, job.id) { ScheduledJobCard(job) }
+            }
+        }
+    }
+    val ordered = jobs.filter { it.backup == null }.sortedBy { it.priority() }
+    if (ordered.isEmpty()) return
     val visible = maxOf(3, ordered.count { it.alerting || it.runningLong })
     var showAll by rememberSaveable(hostId) { mutableStateOf(false) }
-    DetailSection("Scheduled jobs · ${jobs.size}") {
+    DetailSection("Scheduled jobs · ${ordered.size}") {
         observerName?.takeIf { it.isNotBlank() }?.let {
             Text(
                 "Job status and alert settings from $it",
@@ -77,6 +91,7 @@ private fun ScheduledJobCard(job: ScheduledJob) {
         job.scheduled == false -> colors.onSurfaceVariant
         job.runningLong || job.state == "failed" -> colors.tertiary
         job.state == "running" -> colors.primary
+        job.backup != null && job.backup.status != "verified" -> colors.onSurfaceVariant
         job.state == "ok" -> colors.secondary
         else -> colors.onSurfaceVariant
     }
@@ -92,7 +107,7 @@ private fun ScheduledJobCard(job: ScheduledJob) {
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 StatusPill(job.statusText(), tone)
-                val summary = listOfNotNull(job.schedule, when {
+                val summary = listOfNotNull(job.schedule?.let { if (job.backup == null) it else "Check · $it" }, when {
                     job.quiet -> "Alerts muted"
                     job.alerting -> "Alert active"
                     else -> null
@@ -101,12 +116,17 @@ private fun ScheduledJobCard(job: ScheduledJob) {
                     Text(summary, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 }
             }
+            job.backup?.let { backup ->
+                backup.backupAt?.let { KeyValueRow(if (backup.kind == "provider") "Restore point" else "Backup", dateTime(it)) }
+                backup.verifiedAt?.let { KeyValueRow("Last verified", dateTime(it)) }
+                backup.checkedAt?.takeIf { it != backup.verifiedAt }?.let { KeyValueRow("Last check", dateTime(it)) }
+            }
             if (expanded) {
                 HorizontalDivider()
                 job.detail?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                 job.reason?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = tone) }
-                job.lastRunAt?.let { KeyValueRow("Last run", dateTime(it)) }
-                job.nextRunAt?.let { KeyValueRow("Next run", dateTime(it)) }
+                if (job.backup == null) job.lastRunAt?.let { KeyValueRow("Last run", dateTime(it)) }
+                job.nextRunAt?.let { KeyValueRow(if (job.backup == null) "Next run" else "Next check", dateTime(it)) }
                 if (job.state == "running" || job.scheduled == false) {
                     when (job.lastResult) {
                         "failed" -> KeyValueRow("Last result", "Failed")

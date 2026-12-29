@@ -15,6 +15,23 @@ class ScheduledJobsTest {
     )
 
     @Test
+    fun backupPointsStayIndependentFromLastCheckAndFromOtherDestinations() {
+        val jobs = parse("""
+            {"id":"cloud","state":"failed","alerting":true,"backup":{"kind":"provider","status":"overdue",
+             "backupAt":"2026-01-10T12:00:00Z","verifiedAt":"2026-01-11T12:00:00Z","checkedAt":"2026-01-15T12:00:00Z"}},
+            {"id":"disk","state":"ok","backup":{"kind":"copy","status":"verified",
+             "backupAt":"2026-01-15T02:00:00Z","verifiedAt":"2026-01-15T12:00:00Z","checkedAt":"2026-01-15T12:00:00Z"}},
+            {"id":"bad","state":"ok","backup":{"kind":"copy","status":"verified","backupAt":"bad"}},
+            {"id":"legacy","state":"ok"}
+        """).hosts.first().scheduledJobs
+        assertEquals(listOf("Overdue", "Verified", "Unverified", "Succeeded"), jobs.map { it.statusText() })
+        assertTrue(jobs.first().alerting)
+        assertEquals(Instant.parse("2026-01-10T12:00:00Z"), jobs.first().backup?.backupAt)
+        assertEquals(Instant.parse("2026-01-11T12:00:00Z"), jobs.first().backup?.verifiedAt)
+        assertNull(jobs.last().backup)
+    }
+
+    @Test
     fun showsARealFailureBeforeMutedAndRunningJobsWithoutChangingHostHealth() {
         val feed = parse(
             """

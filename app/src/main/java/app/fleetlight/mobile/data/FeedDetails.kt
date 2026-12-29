@@ -2,6 +2,15 @@ package app.fleetlight.mobile.data
 
 import java.time.Instant
 
+/** Snapshot creation, successful verification and the latest attempt are independent clocks. */
+data class BackupCheck(
+    val kind: String,
+    val status: String,
+    val backupAt: Instant?,
+    val verifiedAt: Instant?,
+    val checkedAt: Instant?,
+)
+
 /** A timer or scheduled agent observed on one host. Separate from update operations in progress. */
 data class ScheduledJob(
     val id: String,
@@ -20,6 +29,7 @@ data class ScheduledJob(
     val nextRunAt: Instant? = null,
     val lastSuccessAt: Instant? = null,
     val failuresInARow: Int? = null,
+    val backup: BackupCheck? = null,
 )
 
 /**

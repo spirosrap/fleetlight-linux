@@ -16,6 +16,8 @@ Check fleet health, compare response times and inspect a single reading on the T
 
 ## Highlights
 
+- **Backups** (1.22). Open a computer to see its provider restore point, independent copies and archives. Each card shows when the data was saved, when verification succeeded and when a later check failed. Expand it for the schedule and failure details. Works with [configured backup checks](https://github.com/spirosrap/fleetlight-linux#backup-checks) on Linux 0.20 or Mac 5.11. Older observers keep their usual scheduled jobs list.
+
 - **Alerts that wait** (1.21). Most problems clear by themselves within a minute or two, so a newer observer waits before it alerts (5 minutes unless you pick another time in Fleetlight on that computer). Until then a machine card says what is being watched in muted text, for example "Watching: Disk I/O stalled tasks 36% of the last minute · for 2 min", and a computer that did not answer one check says "Retrying connection · since 18:20" instead of turning offline. Its page lists each problem with how long it has been seen. A problem that cleared before it alerted is kept as a grey Brief event, with its own filter; it never notifies, never counts as needing attention and stays off the widget. Settings → Alerts says how long alerts wait. This needs Fleetlight for Linux 0.18 or Fleetlight for Mac 5.9 or newer; with older observers nothing changes.
 
 - **Operating systems** (1.20). Each machine card names the computer's operating system release and whether it has something to install, for example "macOS 27.3 · Up to date" or "Omarchy 4.6.1 · Omarchy 4.7.0 ready". A computer's page has a System section that says what is waiting, whether it installs automatically or needs you, and whether it needs a restart. Updates lists every computer's system, those that need an install first. This needs Fleetlight for Linux 0.17 or Fleetlight for Mac 5.7 or newer; with older observers nothing changes.
@@ -54,7 +56,7 @@ Check fleet health, compare response times and inspect a single reading on the T
 - `fleetlight://configure` endpoint links without compiling private addresses into the app
 - Optional stable release signing from an ignored properties file or environment variables
 
-- Version: **1.21.0 (42)**
+- Version: **1.22.0 (43)**
 - Application ID: `app.fleetlight.mobile`
 - Minimum Android: 8.0 / API 26
 - Compile and target SDK: 36
