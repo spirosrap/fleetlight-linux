@@ -11,6 +11,25 @@ func demoFeedData() throws -> Data {
 final class FeedTests: XCTestCase {
     func demo() throws -> Data { try demoFeedData() }
 
+    func testBackupClocksAndLegacyJobs() throws {
+        let jobs = try JSONDecoder().decode([ScheduledJob].self, from: Data("""
+        [
+          {"id":"cloud","state":"failed","alerting":true,"backup":{"kind":"provider","status":"overdue",
+           "backupAt":"2026-01-01T08:00:00Z","verifiedAt":"2026-01-01T09:00:00Z","checkedAt":"2026-01-05T08:15:00Z"}},
+          {"id":"copy","state":"ok","backup":{"kind":"copy","status":"verified","backupAt":"2026-01-05T02:00:00Z",
+           "verifiedAt":"2026-01-05T08:00:00Z","checkedAt":"2026-01-05T08:00:00Z"}},
+          {"id":"bad","backup":{"kind":"copy","status":"verified","backupAt":"bad"}},
+          {"id":"other","backup":{"kind":"future"}}, {"id":"legacy"}
+        ]
+        """.utf8))
+        XCTAssertEqual(jobs.map { $0.backup?.label }, ["Overdue", "Verified", "Unverified", nil, nil])
+        let result = try XCTUnwrap(jobs.first?.backup)
+        XCTAssertTrue(jobs[0].alerting)
+        XCTAssertEqual(result.backupAt, FeedDate.parse("2026-01-01T08:00:00Z"))
+        XCTAssertEqual(result.verifiedAt, FeedDate.parse("2026-01-01T09:00:00Z"))
+        XCTAssertEqual(result.checkedAt, FeedDate.parse("2026-01-05T08:15:00Z"))
+    }
+
     func testReadsTheWholeDemoFeed() throws {
         let feed = try FeedReader.parse(demo())
         XCTAssertEqual(feed.hosts.map(\.name), ["This Computer", "Studio Mac", "Home Server", "Lab Workstation"])

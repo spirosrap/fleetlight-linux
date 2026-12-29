@@ -14,6 +14,11 @@ Follow a failed backup from the fleet overview to the computer that needs attent
   <a href="docs/screenshots/events.png"><img src="docs/screenshots/events.png" width="32%" alt="Events grouped by day, including updates, a restart and a crash"></a>
 </p>
 
+## What's new in 1.3
+
+- A computer’s **Backups** section separates provider restore points, independent copies and archives. Each row shows the date of the saved data and its last successful verification. A later failed attempt appears separately, including on the fleet’s failing-jobs card.
+- Requires [configured backup checks](https://github.com/spirosrap/fleetlight-linux#backup-checks) on Linux 0.20 or Mac 5.11. Existing jobs and alerts work with older observers.
+
 ## What's new in 1.2
 
 - Alerts that wait. The observer holds a new problem back until it has lasted a few minutes (5 by default, set in Fleetlight on the observer), so a blip that clears on its own no longer brings a needs-attention and a healthy-again notification. Crashes and out-of-memory kills still alert at once.

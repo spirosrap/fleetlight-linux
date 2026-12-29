@@ -123,6 +123,7 @@ struct FailingJobsCard: View {
                 Button { router.open(host: item.host.id) } label: {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("\(item.host.name) · \(item.job.name)").font(.subheadline.weight(.semibold))
+                        if let backup = item.job.backup { BackupDetails(backup: backup) }
                         if let detail = item.job.detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
                         if let reason = item.job.reason { Text(reason).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
                     }

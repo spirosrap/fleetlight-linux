@@ -260,14 +260,21 @@ private struct HostDetail: View {
     }
 
     @ViewBuilder private var jobs: some View {
-        if !host.scheduledJobs.isEmpty {
-            Section("Scheduled jobs") {
-                ForEach(host.scheduledJobs) { job in
+        jobSection("Backups", jobs: host.scheduledJobs.filter { $0.backup != nil })
+        jobSection("Scheduled jobs", jobs: host.scheduledJobs.filter { $0.backup == nil })
+    }
+
+    @ViewBuilder private func jobSection(_ title: String, jobs: [ScheduledJob]) -> some View {
+        if !jobs.isEmpty {
+            Section(title) {
+                ForEach(jobs) { job in
                     HStack(alignment: .top, spacing: 10) {
                         StatusDot(color: jobColor(job)).padding(.top, 6)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(job.name).font(.subheadline.weight(.semibold))
-                            Text([job.schedule, job.nextRunAt.map { "next " + Wording.ago($0) }].compactMap { $0 }.joined(separator: " · "))
+                            if let backup = job.backup { BackupDetails(backup: backup) }
+                            let schedule = job.schedule.map { job.backup == nil ? $0 : "Check · " + $0 }
+                            Text([schedule, job.nextRunAt.map { "next " + Wording.ago($0) }].compactMap { $0 }.joined(separator: " · "))
                                 .font(.caption).foregroundStyle(.secondary)
                             if let detail = job.detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
                             if let reason = job.reason { Text(reason).font(.caption.monospaced()).foregroundStyle(Palette.attention).lineLimit(3) }
@@ -282,6 +289,7 @@ private struct HostDetail: View {
     private func jobColor(_ job: ScheduledJob) -> Color {
         if job.alerting || job.runningLong { return Palette.attention }
         if job.state == "running" { return Palette.away }
+        if let backup = job.backup, backup.status != "verified" { return .secondary }
         if job.state == "ok" { return Palette.good }
         if job.lastResult == "failed" { return Palette.attention.opacity(0.5) }
         return .gray
@@ -423,5 +431,28 @@ private struct SystemUpdateRow: View {
             }
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+struct BackupDetails: View {
+    let backup: BackupCheck
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(backup.label).fontWeight(.semibold)
+                .foregroundStyle(backup.status == "verified" ? Palette.good : Color.secondary)
+            if let point = backup.backupAt {
+                let label = backup.kind == "provider" ? "Restore point" : "Backup"
+                Text(label + " · " + point.formatted(date: .abbreviated, time: .shortened))
+            }
+            if let verified = backup.verifiedAt {
+                Text("Last verified · " + verified.formatted(date: .abbreviated, time: .shortened))
+            }
+            if let check = backup.checkedAt, check != backup.verifiedAt {
+                Text("Last check · " + check.formatted(date: .abbreviated, time: .shortened))
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
     }
 }

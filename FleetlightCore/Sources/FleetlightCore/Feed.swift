@@ -427,6 +427,43 @@ public struct HostApplication: Decodable, Sendable, Hashable {
     }
 }
 
+/// The snapshot date belongs to the backup. Checking it again never changes that date.
+public struct BackupCheck: Decodable, Sendable, Hashable {
+    public var kind: String
+    public var status: String
+    public var backupAt: Date?
+    public var checkedAt: Date?
+    public var verifiedAt: Date?
+
+    enum Keys: String, CodingKey { case kind, status, backupAt, checkedAt, verifiedAt }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        kind = try c.decode(String.self, forKey: .kind)
+        guard ["provider", "copy", "archive", "source"].contains(kind) else {
+            throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "Unknown backup kind")
+        }
+        status = c.value(.status) ?? "unknown"
+        backupAt = c.date(.backupAt)
+        checkedAt = c.date(.checkedAt)
+        if let checkedAt, let date = c.date(.verifiedAt), date <= checkedAt, backupAt != nil {
+            verifiedAt = date
+        }
+        if status == "verified" && verifiedAt == nil { status = "unknown" }
+    }
+
+    public var label: String {
+        switch status {
+        case "verified": "Verified"
+        case "failed": "Check failed"
+        case "overdue": "Overdue"
+        case "stopped": "Checks stopped"
+        case "stale": "Check overdue"
+        default: "Unverified"
+        }
+    }
+}
+
 /// A timer or scheduled agent (Fleetlight for Linux 0.15 or newer).
 public struct ScheduledJob: Decodable, Sendable, Hashable, Identifiable {
     public var id: String
@@ -444,10 +481,11 @@ public struct ScheduledJob: Decodable, Sendable, Hashable, Identifiable {
     public var failuresInARow: Int?
     public var lastSuccessAt: Date?
     public var runningLong: Bool
+    public var backup: BackupCheck?
 
     enum Keys: String, CodingKey {
         case id, name, state, lastResult, alerting, quiet, schedule, detail, reason, lastRunAt, nextRunAt, failuresInARow,
-             lastSuccessAt, runningLong
+             lastSuccessAt, runningLong, backup
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -465,6 +503,7 @@ public struct ScheduledJob: Decodable, Sendable, Hashable, Identifiable {
         failuresInARow = c.value(.failuresInARow)
         lastSuccessAt = c.date(.lastSuccessAt)
         runningLong = c.value(.runningLong) ?? false
+        backup = c.value(.backup)
     }
 }
 
