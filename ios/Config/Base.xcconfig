@@ -1,0 +1,7 @@
+// Public defaults. A free or paid Apple developer team needs bundle identifiers of its own: put them, and the team,
+// in Config/Local.xcconfig (ignored by git), for example:
+//   DEVELOPMENT_TEAM = <your 10-character team ID>
+//   FLEETLIGHT_BUNDLE_ID = com.example.Fleetlight
+FLEETLIGHT_BUNDLE_ID = app.fleetlight.ios
+FLEETLIGHT_APP_GROUP = group.$(FLEETLIGHT_BUNDLE_ID)
+#include? "Local.xcconfig"

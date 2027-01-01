@@ -1,0 +1,3 @@
+// Copy to Config/Local.xcconfig and fill in. Local.xcconfig is ignored by git.
+DEVELOPMENT_TEAM = ABCDE12345
+FLEETLIGHT_BUNDLE_ID = com.example.Fleetlight

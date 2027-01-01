@@ -1,0 +1,2830 @@
+{
+ "agents": [
+  {
+   "id": "codex",
+   "name": "Codex",
+   "state": "ok",
+   "plan": "Pro",
+   "remainingPercent": 64,
+   "windows": [
+    {
+     "label": "weekly",
+     "remainingPercent": 64,
+     "resetAt": "2026-12-09T20:07:40Z"
+    }
+   ]
+  },
+  {
+   "id": "claude",
+   "name": "Claude",
+   "state": "ok",
+   "plan": "Max 5x",
+   "remainingPercent": 72,
+   "windows": [
+    {
+     "label": "5h",
+     "remainingPercent": 72,
+     "resetAt": "2026-12-06T22:07:40Z"
+    },
+    {
+     "label": "weekly",
+     "remainingPercent": 90,
+     "resetAt": "2026-12-11T20:07:40Z"
+    }
+   ]
+  }
+ ],
+ "sites": [
+  {
+   "id": "status",
+   "name": "Status page",
+   "state": "ok",
+   "detail": "Updated 12 min ago",
+   "issues": [],
+   "checkedAt": "2026-12-06T20:06:40Z",
+   "generatedAt": "2026-12-06T19:55:40Z"
+  }
+ ],
+ "jobs": [],
+ "automaticUpdates": true,
+ "checkIntervalSeconds": 60,
+ "alertHoldSeconds": 300,
+ "schemaVersion": 1,
+ "generatedAt": "2026-12-06T20:07:40Z",
+ "metricsWindowHours": 24,
+ "metricsSampleIntervalSeconds": 1800,
+ "observer": {
+  "id": "local",
+  "name": "This Computer",
+  "appVersion": "v0.15.0 (Linux)",
+  "status": "reporting",
+  "lastRefreshDurationMilliseconds": 1800
+ },
+ "summary": {
+  "total": 4,
+  "online": 4,
+  "offline": 0,
+  "accessIssues": 0,
+  "slowConnections": 0,
+  "alerts": 1,
+  "updatesAvailable": 1,
+  "restartRequired": 0
+ },
+ "hosts": [
+  {
+   "id": "local",
+   "name": "This Computer",
+   "isPinned": false,
+   "services": [
+    {
+     "kind": "service",
+     "name": "tailscaled",
+     "state": "healthy",
+     "detail": "Active"
+    },
+    {
+     "kind": "service",
+     "name": "docker",
+     "state": "healthy",
+     "detail": "Active"
+    }
+   ],
+   "warnings": [],
+   "usuallyOnline": true,
+   "platform": "Linux",
+   "state": "online",
+   "status": "online",
+   "detail": "Root disk 34% used",
+   "checkedAt": "2026-12-06T20:07:40Z",
+   "issueTypes": [],
+   "health": 100,
+   "fullProbeMs": 342,
+   "operatingSystem": "Arch Linux",
+   "bootDescription": "2026-12-04 19:28",
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44,
+   "codexCliVersion": "1.0.0",
+   "cpuCount": 8,
+   "cpuTemperatureCelsius": 47,
+   "batteryPercent": 86,
+   "batteryState": "discharging",
+   "failedUnitCount": 0,
+   "topProcess": "firefox 34%",
+   "fleetlightVersion": "v0.15.0 (Linux)",
+   "restartRequired": false,
+   "cpuPercent": 18,
+   "uptimeSeconds": 182340,
+   "kernel": "6.16.4-arch1-1",
+   "architecture": "x86_64",
+   "memoryUsedBytes": 4466765988,
+   "memoryTotalBytes": 17179869184,
+   "diskFreeBytes": 362838837166,
+   "diskTotalBytes": 549755813888,
+   "swapUsedBytes": 0,
+   "swapTotalBytes": 0,
+   "batteryTemperatureCelsius": 32,
+   "networkInterface": "enp3s0",
+   "networkWireless": false,
+   "presence": {
+    "summary": "Desktop unlocked",
+    "inUse": true,
+    "rows": [
+     {
+      "title": "Hyprland",
+      "detail": "Unlocked",
+      "active": true
+     }
+    ]
+   },
+   "pressure": [
+    {
+     "name": "CPU",
+     "percent": 0.1,
+     "detail": "Some waiting: 10 s 0.0% \u00b7 1 min 0.1% \u00b7 5 min 0.2%",
+     "level": "ok"
+    },
+    {
+     "name": "Memory",
+     "percent": 0.0,
+     "detail": "Some waiting: 10 s 0.0% \u00b7 1 min 0.1% \u00b7 5 min 0.2% \u00b7 all stalled 0.0% over 1 min",
+     "level": "ok"
+    },
+    {
+     "name": "Disk I/O",
+     "percent": 0.0,
+     "detail": "Some waiting: 10 s 0.0% \u00b7 1 min 0.1% \u00b7 5 min 0.2% \u00b7 all stalled 0.0% over 1 min",
+     "level": "ok"
+    }
+   ],
+   "storage": [
+    {
+     "mount": "/",
+     "percent": 34,
+     "freeBytes": 362838837166,
+     "totalBytes": 549755813888,
+     "memory": false
+    }
+   ],
+   "topCpu": [
+    {
+     "name": "firefox",
+     "percent": 34,
+     "count": 1
+    },
+    {
+     "name": "gnome-shell",
+     "percent": 9,
+     "count": 1
+    },
+    {
+     "name": "code",
+     "percent": 6,
+     "count": 1
+    }
+   ],
+   "topMemory": [
+    {
+     "name": "firefox",
+     "bytes": 2576980377,
+     "count": 14
+    },
+    {
+     "name": "code",
+     "bytes": 1395864371,
+     "count": 9
+    },
+    {
+     "name": "gnome-shell",
+     "bytes": 644245094,
+     "count": 1
+    },
+    {
+     "name": "dockerd",
+     "bytes": 322122547,
+     "count": 1
+    }
+   ],
+   "stability": {
+    "since": "2026-12-04T20:07:40Z",
+    "crashCount": 0,
+    "crashes": [],
+    "crashAlert": false,
+    "oomKills": 0,
+    "loggedErrors": 12,
+    "loggedErrorsCapped": false,
+    "loggedErrorSources": "kernel 7, bluetoothd 3, wpa_supplicant 2"
+   },
+   "scheduledJobs": [
+    {
+     "id": "home-backup.service",
+     "name": "Back up the home folder to the NAS",
+     "state": "ok",
+     "lastResult": "ok",
+     "alerting": false,
+     "quiet": false,
+     "schedule": "Daily at 02:30",
+     "detail": "Succeeded today at 02:36 \u00b7 took 6 min",
+     "lastRunAt": "2026-12-06T00:30:00Z",
+     "nextRunAt": "2026-12-07T00:30:00Z",
+     "lastSuccessAt": "2026-12-06T00:36:12Z"
+    },
+    {
+     "id": "photo-sync.service",
+     "name": "Sync the photo library",
+     "state": "ok",
+     "lastResult": "ok",
+     "alerting": false,
+     "quiet": false,
+     "schedule": "Every 15 min",
+     "detail": "Succeeded today at 22:01 \u00b7 took 38 s",
+     "lastRunAt": "2026-12-06T20:00:40Z",
+     "nextRunAt": "2026-12-06T20:15:40Z",
+     "lastSuccessAt": "2026-12-06T20:01:18Z"
+    }
+   ],
+   "availability": [
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0
+   ],
+   "systemUpdate": {
+    "release": "Arch Linux",
+    "state": "current",
+    "summary": "Up to date",
+    "detail": "Arch Linux \u00b7 0 package updates",
+    "checkedAt": "2026-12-06T19:52:40Z"
+   }
+  },
+  {
+   "id": "studio",
+   "name": "Studio Mac",
+   "isPinned": false,
+   "services": [],
+   "warnings": [],
+   "usuallyOnline": false,
+   "platform": "Darwin",
+   "state": "online",
+   "status": "online",
+   "detail": "Root disk 43% used",
+   "checkedAt": "2026-12-06T20:05:40Z",
+   "issueTypes": [],
+   "health": 79,
+   "fullProbeMs": 462,
+   "operatingSystem": "macOS macOS",
+   "bootDescription": "2026-12-03 18:28",
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9,
+   "codexCliVersion": "1.0.0",
+   "cpuCount": 10,
+   "topProcess": "Xcode 22%",
+   "cpuPercent": 9,
+   "uptimeSeconds": 272340,
+   "kernel": "25.0.0",
+   "architecture": "arm64",
+   "memoryUsedBytes": 11338713661,
+   "memoryTotalBytes": 34359738368,
+   "diskFreeBytes": 612032839680,
+   "diskTotalBytes": 1073741824000,
+   "swapUsedBytes": 0,
+   "swapTotalBytes": 0,
+   "networkInterface": "en0",
+   "networkWireless": false,
+   "presence": {
+    "summary": "Locked \u00b7 idle 1 h",
+    "inUse": false,
+    "rows": [
+     {
+      "title": "macOS",
+      "detail": "Locked, idle 1 h",
+      "active": false
+     }
+    ]
+   },
+   "pressure": [
+    {
+     "name": "Memory pressure",
+     "detail": "Normal",
+     "level": "ok"
+    }
+   ],
+   "storage": [
+    {
+     "mount": "/",
+     "percent": 43,
+     "freeBytes": 612032839680,
+     "totalBytes": 1073741824000,
+     "memory": false
+    }
+   ],
+   "topCpu": [
+    {
+     "name": "Xcode",
+     "percent": 22,
+     "count": 1
+    },
+    {
+     "name": "WindowServer",
+     "percent": 7,
+     "count": 1
+    }
+   ],
+   "topMemory": [
+    {
+     "name": "Xcode",
+     "bytes": 5476083302,
+     "count": 3
+    },
+    {
+     "name": "Safari",
+     "bytes": 2362232012,
+     "count": 11
+    }
+   ],
+   "stability": {
+    "since": "2026-12-04T20:07:40Z",
+    "crashCount": 0,
+    "crashes": [],
+    "crashAlert": false,
+    "oomKills": 0
+   },
+   "scheduledJobs": [
+    {
+     "id": "com.example.notes-sync",
+     "name": "notes-sync",
+     "state": "ok",
+     "lastResult": "ok",
+     "alerting": false,
+     "quiet": false,
+     "schedule": "Every 30 min",
+     "detail": "Last wrote its log today at 21:57",
+     "lastRunAt": "2026-12-06T19:57:40Z",
+     "nextRunAt": "2026-12-06T20:27:40Z"
+    },
+    {
+     "id": "com.example.photos-export",
+     "name": "photos-export",
+     "state": "ok",
+     "lastResult": "ok",
+     "alerting": false,
+     "quiet": false,
+     "schedule": "Daily at 23:00",
+     "detail": "Last wrote its log yesterday at 23:04",
+     "lastRunAt": "2026-12-05T21:00:00Z",
+     "nextRunAt": "2026-12-06T21:00:00Z"
+    }
+   ],
+   "availability": [
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0
+   ],
+   "systemUpdate": {
+    "release": "macOS 26.1",
+    "state": "available",
+    "automatic": true,
+    "installer": "macOS",
+    "count": 1,
+    "newRelease": "macOS 26.1.1",
+    "items": [
+     "macOS Tahoe 26.1.1"
+    ],
+    "restartRequired": true,
+    "summary": "macOS 26.1.1 \u00b7 macOS installs it",
+    "detail": "macOS Tahoe 26.1.1 \u00b7 restarts the Mac \u00b7 macOS installs it automatically",
+    "checkedAt": "2026-12-06T19:40:40Z"
+   },
+   "reachability": {
+    "state": "retrying",
+    "since": "2026-12-06T20:06:40Z",
+    "detail": "SSH connection unavailable"
+   }
+  },
+  {
+   "id": "server",
+   "name": "Home Server",
+   "isPinned": false,
+   "services": [
+    {
+     "kind": "service",
+     "name": "tailscaled",
+     "state": "healthy",
+     "detail": "Active"
+    }
+   ],
+   "warnings": [
+    {
+     "kind": "alert",
+     "title": "Scheduled job failed: Nightly database dump"
+    }
+   ],
+   "usuallyOnline": true,
+   "platform": "Linux",
+   "state": "attention",
+   "status": "attention",
+   "detail": "Scheduled job failed: Nightly database dump",
+   "checkedAt": "2026-12-06T20:07:40Z",
+   "issueTypes": [
+    "alerts"
+   ],
+   "health": 90,
+   "fullProbeMs": 582,
+   "operatingSystem": "Arch Linux",
+   "bootDescription": "2026-12-02 17:28",
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24,
+   "codexCliVersion": "1.0.0",
+   "cpuCount": 4,
+   "cpuTemperatureCelsius": 52,
+   "failedUnitCount": 0,
+   "topProcess": "jellyfin 61%",
+   "restartRequired": false,
+   "cpuPercent": 31,
+   "uptimeSeconds": 362340,
+   "kernel": "6.16.4-arch1-1",
+   "architecture": "x86_64",
+   "memoryUsedBytes": 3435973837,
+   "memoryTotalBytes": 8589934592,
+   "diskFreeBytes": 131941395333,
+   "diskTotalBytes": 274877906944,
+   "swapUsedBytes": 0,
+   "swapTotalBytes": 0,
+   "networkInterface": "enp3s0",
+   "networkWireless": false,
+   "presence": {
+    "summary": "No one signed in",
+    "inUse": false,
+    "rows": [
+     {
+      "title": "Desktop",
+      "detail": "No one signed in at the computer",
+      "active": false
+     }
+    ]
+   },
+   "pressure": [
+    {
+     "name": "CPU",
+     "percent": 0.1,
+     "detail": "Some waiting: 10 s 0.0% \u00b7 1 min 0.1% \u00b7 5 min 0.2%",
+     "level": "ok"
+    },
+    {
+     "name": "Memory",
+     "percent": 0.0,
+     "detail": "Some waiting: 10 s 0.0% \u00b7 1 min 0.1% \u00b7 5 min 0.2% \u00b7 all stalled 0.0% over 1 min",
+     "level": "ok"
+    },
+    {
+     "name": "Disk I/O",
+     "percent": 0.0,
+     "detail": "Some waiting: 10 s 0.0% \u00b7 1 min 0.1% \u00b7 5 min 0.2% \u00b7 all stalled 0.0% over 1 min",
+     "level": "ok"
+    }
+   ],
+   "storage": [
+    {
+     "mount": "/",
+     "percent": 52,
+     "freeBytes": 131941395333,
+     "totalBytes": 274877906944,
+     "memory": false
+    },
+    {
+     "mount": "/srv/media",
+     "percent": 63,
+     "freeBytes": 1589137899520,
+     "totalBytes": 4294967296000,
+     "memory": false
+    }
+   ],
+   "topCpu": [
+    {
+     "name": "jellyfin",
+     "percent": 61,
+     "count": 1
+    },
+    {
+     "name": "postgres",
+     "percent": 12,
+     "count": 1
+    }
+   ],
+   "topMemory": [
+    {
+     "name": "jellyfin",
+     "bytes": 1503238553,
+     "count": 1
+    },
+    {
+     "name": "postgres",
+     "bytes": 966367641,
+     "count": 7
+    }
+   ],
+   "stability": {
+    "since": "2026-12-04T20:07:40Z",
+    "crashCount": 0,
+    "crashes": [],
+    "crashAlert": false,
+    "oomKills": 0,
+    "loggedErrors": 12,
+    "loggedErrorsCapped": false,
+    "loggedErrorSources": "kernel 7, bluetoothd 3, wpa_supplicant 2"
+   },
+   "scheduledJobs": [
+    {
+     "id": "db-dump.service",
+     "name": "Nightly database dump",
+     "state": "failed",
+     "lastResult": "failed",
+     "alerting": true,
+     "quiet": false,
+     "schedule": "Daily at 03:15",
+     "detail": "Failed today at 03:15 (exit status 1) \u00b7 3 runs in a row \u00b7 last good run Thu at 03:16",
+     "reason": "pg_dump: error: connection to server on socket \"/run/postgresql/.s.PGSQL.5432\" failed: No such file or directory",
+     "lastRunAt": "2026-12-06T01:15:00Z",
+     "nextRunAt": "2026-12-07T01:15:00Z",
+     "failuresInARow": 3,
+     "lastSuccessAt": "2026-12-03T01:16:00Z"
+    },
+    {
+     "id": "media-scan.service",
+     "name": "Scan the media library for new files",
+     "state": "running",
+     "lastResult": "ok",
+     "alerting": false,
+     "quiet": false,
+     "schedule": "Hourly at :00",
+     "detail": "Running for 25 min (started today at 21:42) \u00b7 usually takes 19 min",
+     "lastRunAt": "2026-12-06T19:42:40Z",
+     "nextRunAt": "2026-12-06T20:42:40Z",
+     "lastSuccessAt": "2026-12-06T19:42:40Z"
+    }
+   ],
+   "availability": [
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0
+   ],
+   "systemUpdate": {
+    "release": "Arch Linux",
+    "state": "available",
+    "automatic": true,
+    "installer": "Fleetlight",
+    "count": 4,
+    "summary": "4 updates ready",
+    "detail": "Arch Linux \u00b7 4 package updates",
+    "checkedAt": "2026-12-06T19:52:40Z"
+   }
+  },
+  {
+   "id": "lab",
+   "name": "Lab Workstation",
+   "isPinned": false,
+   "services": [],
+   "warnings": [],
+   "usuallyOnline": true,
+   "platform": "Linux",
+   "state": "online",
+   "status": "online",
+   "detail": "Root disk 61% used",
+   "checkedAt": "2026-12-06T20:07:40Z",
+   "issueTypes": [],
+   "health": 100,
+   "fullProbeMs": 702,
+   "operatingSystem": "Arch Linux",
+   "bootDescription": "2026-12-01 16:28",
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24,
+   "codexCliVersion": "1.0.0",
+   "cpuCount": 16,
+   "cpuTemperatureCelsius": 68,
+   "failedUnitCount": 0,
+   "topProcess": "python3 780%",
+   "restartRequired": false,
+   "cpuPercent": 64,
+   "uptimeSeconds": 452340,
+   "kernel": "6.16.4-arch1-1",
+   "architecture": "x86_64",
+   "memoryUsedBytes": 32298154066,
+   "memoryTotalBytes": 68719476736,
+   "diskFreeBytes": 837518622720,
+   "diskTotalBytes": 2147483648000,
+   "swapUsedBytes": 0,
+   "swapTotalBytes": 0,
+   "networkInterface": "enp3s0",
+   "networkWireless": false,
+   "presence": {
+    "summary": "Streaming to Moonlight since 21:42",
+    "inUse": true,
+    "rows": [
+     {
+      "title": "Hyprland",
+      "detail": "Unlocked",
+      "active": true
+     },
+     {
+      "title": "Sunshine stream",
+      "detail": "Client connected since 21:42",
+      "active": true
+     }
+    ]
+   },
+   "pressure": [
+    {
+     "name": "CPU",
+     "percent": 41.5,
+     "detail": "Some waiting: 10 s 38.0% \u00b7 1 min 41.5% \u00b7 5 min 36.2%",
+     "level": "ok"
+    },
+    {
+     "name": "Memory",
+     "percent": 5.3,
+     "detail": "Some waiting: 10 s 6.1% \u00b7 1 min 7.4% \u00b7 5 min 3.0% \u00b7 all stalled 5.3% over 1 min",
+     "level": "warning"
+    },
+    {
+     "name": "Disk I/O",
+     "percent": 0.0,
+     "detail": "Some waiting: 10 s 0.0% \u00b7 1 min 0.1% \u00b7 5 min 0.2% \u00b7 all stalled 0.0% over 1 min",
+     "level": "ok"
+    }
+   ],
+   "storage": [
+    {
+     "mount": "/",
+     "percent": 61,
+     "freeBytes": 837518622720,
+     "totalBytes": 2147483648000,
+     "memory": false
+    }
+   ],
+   "topCpu": [
+    {
+     "name": "python3",
+     "percent": 780,
+     "count": 1
+    },
+    {
+     "name": "nvidia-smi",
+     "percent": 3,
+     "count": 1
+    }
+   ],
+   "topMemory": [
+    {
+     "name": "python3",
+     "bytes": 23085449216,
+     "count": 4
+    },
+    {
+     "name": "jupyter-lab",
+     "bytes": 858993459,
+     "count": 1
+    }
+   ],
+   "stability": {
+    "since": "2026-12-04T20:07:40Z",
+    "crashCount": 2,
+    "crashes": [
+     {
+      "name": "python3",
+      "count": 1,
+      "lastAt": "2026-12-05T18:07:40Z",
+      "command": "python3 train.py --epochs 40",
+      "origin": "a login session (terminal or SSH)",
+      "reason": "invalid memory access"
+     },
+     {
+      "name": "jupyter-lab",
+      "count": 1,
+      "lastAt": "2026-12-05T14:07:40Z",
+      "command": "jupyter-lab --no-browser",
+      "origin": "jupyter.service",
+      "reason": "stopped itself (abort)"
+     }
+    ],
+    "crashAlert": false,
+    "oomKills": 0,
+    "loggedErrors": 12,
+    "loggedErrorsCapped": false,
+    "loggedErrorSources": "kernel 7, bluetoothd 3, wpa_supplicant 2"
+   },
+   "scheduledJobs": [
+    {
+     "id": "dataset-refresh.service",
+     "name": "Refresh the training datasets",
+     "state": "running",
+     "lastResult": "ok",
+     "alerting": false,
+     "quiet": false,
+     "schedule": "Daily at 16:57",
+     "detail": "Running for 5 h 10 min (started today at 16:57) \u00b7 usually takes 1 h 10 min",
+     "lastRunAt": "2026-12-06T14:57:40Z",
+     "nextRunAt": "2026-12-07T14:57:40Z",
+     "lastSuccessAt": "2026-12-06T14:57:40Z",
+     "runningLong": true
+    },
+    {
+     "id": "pool-scrub.service",
+     "name": "Weekly scrub of the data pool",
+     "state": "ok",
+     "lastResult": "ok",
+     "alerting": false,
+     "quiet": false,
+     "schedule": "Sundays at 03:00",
+     "detail": "Succeeded today at 05:40 \u00b7 took 2 h 40 min",
+     "lastRunAt": "2026-12-06T01:00:00Z",
+     "nextRunAt": "2026-12-13T01:00:00Z",
+     "lastSuccessAt": "2026-12-06T03:40:00Z"
+    }
+   ],
+   "availability": [
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0
+   ],
+   "systemUpdate": {
+    "release": "Arch Linux",
+    "state": "current",
+    "summary": "Up to date",
+    "detail": "Arch Linux \u00b7 0 package updates",
+    "checkedAt": "2026-12-06T19:52:40Z"
+   },
+   "settling": [
+    {
+     "title": "Disk I/O stalled tasks 36% of the last minute",
+     "since": "2026-12-06T20:05:40Z"
+    }
+   ]
+  }
+ ],
+ "linuxUpdates": [
+  {
+   "hostId": "local",
+   "hostName": "This Computer",
+   "state": "current",
+   "detail": "0 package updates",
+   "packageManager": "pacman",
+   "availableCount": 0,
+   "securityCount": 0,
+   "snapCount": 0,
+   "flatpakCount": 0,
+   "restartRequired": false,
+   "checkedAt": "2026-12-06T19:52:40Z"
+  },
+  {
+   "hostId": "server",
+   "hostName": "Home Server",
+   "state": "available",
+   "detail": "4 package updates",
+   "packageManager": "pacman",
+   "availableCount": 4,
+   "securityCount": 0,
+   "snapCount": 0,
+   "flatpakCount": 0,
+   "restartRequired": false,
+   "checkedAt": "2026-12-06T19:52:40Z",
+   "packages": [
+    "linux",
+    "mesa",
+    "openssl",
+    "curl"
+   ]
+  },
+  {
+   "hostId": "lab",
+   "hostName": "Lab Workstation",
+   "state": "current",
+   "detail": "0 package updates",
+   "packageManager": "pacman",
+   "availableCount": 0,
+   "securityCount": 0,
+   "snapCount": 0,
+   "flatpakCount": 0,
+   "restartRequired": false,
+   "checkedAt": "2026-12-06T19:52:40Z"
+  }
+ ],
+ "incidents": [
+  {
+   "id": "server-installed-1796577220239",
+   "hostId": "server",
+   "hostName": "3 computers",
+   "kind": "installed",
+   "severity": "info",
+   "title": "Claude CLI 0.9.9 \u2192 1.0.0",
+   "detail": "Home Server, This Computer, Studio Mac",
+   "startedAt": "2026-12-06T17:13:40Z"
+  },
+  {
+   "id": "lab-brief-1796574760239",
+   "hostId": "lab",
+   "hostName": "Lab Workstation",
+   "kind": "brief",
+   "severity": "info",
+   "title": "Disk I/O stalled tasks 41% of the last minute",
+   "detail": "4 times, each cleared before it alerted",
+   "startedAt": "2026-12-06T16:32:40Z"
+  },
+  {
+   "id": "studio-brief-1796560720239",
+   "hostId": "studio",
+   "hostName": "Studio Mac",
+   "kind": "brief",
+   "severity": "info",
+   "title": "Briefly unreachable",
+   "detail": "Back after 1 min, before it alerted",
+   "startedAt": "2026-12-06T12:38:40Z"
+  },
+  {
+   "id": "lab-installed-1796517460239",
+   "hostId": "lab",
+   "hostName": "Lab Workstation",
+   "kind": "installed",
+   "severity": "info",
+   "title": "2 packages updated",
+   "detail": "linux 6.16.3 \u2192 6.16.4, openssl 3.5.1 \u2192 3.5.2",
+   "startedAt": "2026-12-06T00:37:40Z"
+  },
+  {
+   "id": "lab-restarted-1796516380239",
+   "hostId": "lab",
+   "hostName": "Lab Workstation",
+   "kind": "restarted",
+   "severity": "info",
+   "title": "Restarted",
+   "detail": "The start before this one was 6 d earlier",
+   "startedAt": "2026-12-06T00:19:40Z"
+  },
+  {
+   "id": "local-installed-1796515660239",
+   "hostId": "local",
+   "hostName": "This Computer",
+   "kind": "installed",
+   "severity": "info",
+   "title": "3 packages updated",
+   "detail": "linux 6.16.3 \u2192 6.16.4, mesa 25.2.1 \u2192 25.2.2, curl 8.15.0 \u2192 8.16.0",
+   "startedAt": "2026-12-06T00:07:40Z"
+  },
+  {
+   "id": "lab-crashed-1796494060239",
+   "hostId": "lab",
+   "hostName": "Lab Workstation",
+   "kind": "crashed",
+   "severity": "warning",
+   "title": "python3 crashed",
+   "detail": "invalid memory access \u00b7 python3 train.py --epochs 40 \u00b7 from a login session (terminal or SSH)",
+   "startedAt": "2026-12-05T18:07:40Z"
+  },
+  {
+   "id": "server-installed-1796492260239",
+   "hostId": "server",
+   "hostName": "3 computers",
+   "kind": "installed",
+   "severity": "info",
+   "title": "Codex CLI 0.9.8 \u2192 1.0.0",
+   "detail": "Home Server, Lab Workstation, This Computer",
+   "startedAt": "2026-12-05T17:37:40Z"
+  },
+  {
+   "id": "lab-crashed-1796479660239",
+   "hostId": "lab",
+   "hostName": "Lab Workstation",
+   "kind": "crashed",
+   "severity": "warning",
+   "title": "jupyter-lab crashed",
+   "detail": "stopped itself (abort) \u00b7 jupyter-lab --no-browser \u00b7 from jupyter.service",
+   "startedAt": "2026-12-05T14:07:40Z"
+  },
+  {
+   "id": "studio-installed-1796407660239",
+   "hostId": "studio",
+   "hostName": "Studio Mac",
+   "kind": "installed",
+   "severity": "info",
+   "title": "ChatGPT 0.9.6 \u2192 1.0.0",
+   "detail": "",
+   "startedAt": "2026-12-04T18:07:40Z"
+  }
+ ],
+ "metrics": [
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-05T20:07:40Z",
+   "state": "online",
+   "fullProbeMs": 400,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-05T20:37:40Z",
+   "state": "online",
+   "fullProbeMs": 403,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-05T21:07:40Z",
+   "state": "online",
+   "fullProbeMs": 406,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-05T21:37:40Z",
+   "state": "online",
+   "fullProbeMs": 409,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-05T22:07:40Z",
+   "state": "online",
+   "fullProbeMs": 412,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-05T22:37:40Z",
+   "state": "online",
+   "fullProbeMs": 415,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-05T23:07:40Z",
+   "state": "online",
+   "fullProbeMs": 418,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-05T23:37:40Z",
+   "state": "online",
+   "fullProbeMs": 421,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T00:07:40Z",
+   "state": "online",
+   "fullProbeMs": 424,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T00:37:40Z",
+   "state": "online",
+   "fullProbeMs": 427,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T01:07:40Z",
+   "state": "online",
+   "fullProbeMs": 430,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T01:37:40Z",
+   "state": "online",
+   "fullProbeMs": 433,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T02:07:40Z",
+   "state": "online",
+   "fullProbeMs": 436,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T02:37:40Z",
+   "state": "online",
+   "fullProbeMs": 439,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T03:07:40Z",
+   "state": "online",
+   "fullProbeMs": 442,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T03:37:40Z",
+   "state": "online",
+   "fullProbeMs": 445,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T04:07:40Z",
+   "state": "online",
+   "fullProbeMs": 448,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T04:37:40Z",
+   "state": "online",
+   "fullProbeMs": 451,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T05:07:40Z",
+   "state": "online",
+   "fullProbeMs": 454,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T05:37:40Z",
+   "state": "online",
+   "fullProbeMs": 457,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T06:07:40Z",
+   "state": "online",
+   "fullProbeMs": 460,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T06:37:40Z",
+   "state": "online",
+   "fullProbeMs": 463,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T07:07:40Z",
+   "state": "online",
+   "fullProbeMs": 466,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T07:37:40Z",
+   "state": "online",
+   "fullProbeMs": 469,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T08:07:40Z",
+   "state": "online",
+   "fullProbeMs": 472,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T08:37:40Z",
+   "state": "online",
+   "fullProbeMs": 475,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T09:07:40Z",
+   "state": "online",
+   "fullProbeMs": 478,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T09:37:40Z",
+   "state": "online",
+   "fullProbeMs": 481,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T10:07:40Z",
+   "state": "online",
+   "fullProbeMs": 484,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T10:37:40Z",
+   "state": "online",
+   "fullProbeMs": 487,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T11:07:40Z",
+   "state": "online",
+   "fullProbeMs": 490,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T11:37:40Z",
+   "state": "online",
+   "fullProbeMs": 493,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T12:07:40Z",
+   "state": "online",
+   "fullProbeMs": 496,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T12:37:40Z",
+   "state": "online",
+   "fullProbeMs": 499,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T13:07:40Z",
+   "state": "online",
+   "fullProbeMs": 502,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T13:37:40Z",
+   "state": "online",
+   "fullProbeMs": 505,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T14:07:40Z",
+   "state": "online",
+   "fullProbeMs": 508,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T14:37:40Z",
+   "state": "online",
+   "fullProbeMs": 511,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T15:07:40Z",
+   "state": "online",
+   "fullProbeMs": 514,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T15:37:40Z",
+   "state": "online",
+   "fullProbeMs": 517,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T16:07:40Z",
+   "state": "online",
+   "fullProbeMs": 520,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T16:37:40Z",
+   "state": "online",
+   "fullProbeMs": 523,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T17:07:40Z",
+   "state": "online",
+   "fullProbeMs": 526,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T17:37:40Z",
+   "state": "online",
+   "fullProbeMs": 529,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T18:07:40Z",
+   "state": "online",
+   "fullProbeMs": 532,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T18:37:40Z",
+   "state": "online",
+   "fullProbeMs": 535,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T19:07:40Z",
+   "state": "online",
+   "fullProbeMs": 538,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "local",
+   "capturedAt": "2026-12-06T19:37:40Z",
+   "state": "online",
+   "fullProbeMs": 541,
+   "diskPercent": 34,
+   "memoryPercent": 26,
+   "loadAverage": 1.44
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-05T20:07:40Z",
+   "state": "online",
+   "fullProbeMs": 400,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-05T20:37:40Z",
+   "state": "online",
+   "fullProbeMs": 403,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-05T21:07:40Z",
+   "state": "online",
+   "fullProbeMs": 406,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-05T21:37:40Z",
+   "state": "online",
+   "fullProbeMs": 409,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-05T22:07:40Z",
+   "state": "online",
+   "fullProbeMs": 412,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-05T22:37:40Z",
+   "state": "online",
+   "fullProbeMs": 415,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-05T23:07:40Z",
+   "state": "online",
+   "fullProbeMs": 418,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-05T23:37:40Z",
+   "state": "online",
+   "fullProbeMs": 421,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T00:07:40Z",
+   "state": "online",
+   "fullProbeMs": 424,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T00:37:40Z",
+   "state": "online",
+   "fullProbeMs": 427,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T01:07:40Z",
+   "state": "online",
+   "fullProbeMs": 430,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T01:37:40Z",
+   "state": "online",
+   "fullProbeMs": 433,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T02:07:40Z",
+   "state": "online",
+   "fullProbeMs": 436,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T02:37:40Z",
+   "state": "online",
+   "fullProbeMs": 439,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T03:07:40Z",
+   "state": "online",
+   "fullProbeMs": 442,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T03:37:40Z",
+   "state": "online",
+   "fullProbeMs": 445,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T04:07:40Z",
+   "state": "online",
+   "fullProbeMs": 448,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T04:37:40Z",
+   "state": "online",
+   "fullProbeMs": 451,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T05:07:40Z",
+   "state": "online",
+   "fullProbeMs": 454,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T05:37:40Z",
+   "state": "online",
+   "fullProbeMs": 457,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T06:07:40Z",
+   "state": "offline",
+   "fullProbeMs": 460,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T06:37:40Z",
+   "state": "offline",
+   "fullProbeMs": 463,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T07:07:40Z",
+   "state": "offline",
+   "fullProbeMs": 466,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T07:37:40Z",
+   "state": "offline",
+   "fullProbeMs": 469,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T08:07:40Z",
+   "state": "offline",
+   "fullProbeMs": 472,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T08:37:40Z",
+   "state": "offline",
+   "fullProbeMs": 475,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T09:07:40Z",
+   "state": "offline",
+   "fullProbeMs": 478,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T09:37:40Z",
+   "state": "offline",
+   "fullProbeMs": 481,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T10:07:40Z",
+   "state": "offline",
+   "fullProbeMs": 484,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T10:37:40Z",
+   "state": "offline",
+   "fullProbeMs": 487,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T11:07:40Z",
+   "state": "online",
+   "fullProbeMs": 490,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T11:37:40Z",
+   "state": "online",
+   "fullProbeMs": 493,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T12:07:40Z",
+   "state": "online",
+   "fullProbeMs": 496,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T12:37:40Z",
+   "state": "online",
+   "fullProbeMs": 499,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T13:07:40Z",
+   "state": "online",
+   "fullProbeMs": 502,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T13:37:40Z",
+   "state": "online",
+   "fullProbeMs": 505,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T14:07:40Z",
+   "state": "online",
+   "fullProbeMs": 508,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T14:37:40Z",
+   "state": "online",
+   "fullProbeMs": 511,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T15:07:40Z",
+   "state": "online",
+   "fullProbeMs": 514,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T15:37:40Z",
+   "state": "online",
+   "fullProbeMs": 517,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T16:07:40Z",
+   "state": "online",
+   "fullProbeMs": 520,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T16:37:40Z",
+   "state": "online",
+   "fullProbeMs": 523,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T17:07:40Z",
+   "state": "online",
+   "fullProbeMs": 526,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T17:37:40Z",
+   "state": "online",
+   "fullProbeMs": 529,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T18:07:40Z",
+   "state": "online",
+   "fullProbeMs": 532,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T18:37:40Z",
+   "state": "online",
+   "fullProbeMs": 535,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T19:07:40Z",
+   "state": "online",
+   "fullProbeMs": 538,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "studio",
+   "capturedAt": "2026-12-06T19:37:40Z",
+   "state": "online",
+   "fullProbeMs": 541,
+   "diskPercent": 43,
+   "memoryPercent": 33,
+   "loadAverage": 0.9
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-05T20:07:40Z",
+   "state": "online",
+   "fullProbeMs": 400,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-05T20:37:40Z",
+   "state": "online",
+   "fullProbeMs": 403,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-05T21:07:40Z",
+   "state": "online",
+   "fullProbeMs": 406,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-05T21:37:40Z",
+   "state": "online",
+   "fullProbeMs": 409,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-05T22:07:40Z",
+   "state": "online",
+   "fullProbeMs": 412,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-05T22:37:40Z",
+   "state": "online",
+   "fullProbeMs": 415,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-05T23:07:40Z",
+   "state": "online",
+   "fullProbeMs": 418,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-05T23:37:40Z",
+   "state": "online",
+   "fullProbeMs": 421,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T00:07:40Z",
+   "state": "online",
+   "fullProbeMs": 424,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T00:37:40Z",
+   "state": "online",
+   "fullProbeMs": 427,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T01:07:40Z",
+   "state": "online",
+   "fullProbeMs": 430,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T01:37:40Z",
+   "state": "online",
+   "fullProbeMs": 433,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T02:07:40Z",
+   "state": "online",
+   "fullProbeMs": 436,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T02:37:40Z",
+   "state": "online",
+   "fullProbeMs": 439,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T03:07:40Z",
+   "state": "online",
+   "fullProbeMs": 442,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T03:37:40Z",
+   "state": "online",
+   "fullProbeMs": 445,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T04:07:40Z",
+   "state": "online",
+   "fullProbeMs": 448,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T04:37:40Z",
+   "state": "online",
+   "fullProbeMs": 451,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T05:07:40Z",
+   "state": "online",
+   "fullProbeMs": 454,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T05:37:40Z",
+   "state": "online",
+   "fullProbeMs": 457,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T06:07:40Z",
+   "state": "online",
+   "fullProbeMs": 460,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T06:37:40Z",
+   "state": "online",
+   "fullProbeMs": 463,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T07:07:40Z",
+   "state": "online",
+   "fullProbeMs": 466,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T07:37:40Z",
+   "state": "online",
+   "fullProbeMs": 469,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T08:07:40Z",
+   "state": "online",
+   "fullProbeMs": 472,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T08:37:40Z",
+   "state": "online",
+   "fullProbeMs": 475,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T09:07:40Z",
+   "state": "online",
+   "fullProbeMs": 478,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T09:37:40Z",
+   "state": "online",
+   "fullProbeMs": 481,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T10:07:40Z",
+   "state": "online",
+   "fullProbeMs": 484,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T10:37:40Z",
+   "state": "online",
+   "fullProbeMs": 487,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T11:07:40Z",
+   "state": "online",
+   "fullProbeMs": 490,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T11:37:40Z",
+   "state": "online",
+   "fullProbeMs": 493,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T12:07:40Z",
+   "state": "online",
+   "fullProbeMs": 496,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T12:37:40Z",
+   "state": "online",
+   "fullProbeMs": 499,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T13:07:40Z",
+   "state": "online",
+   "fullProbeMs": 502,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T13:37:40Z",
+   "state": "online",
+   "fullProbeMs": 505,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T14:07:40Z",
+   "state": "online",
+   "fullProbeMs": 508,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T14:37:40Z",
+   "state": "online",
+   "fullProbeMs": 511,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T15:07:40Z",
+   "state": "online",
+   "fullProbeMs": 514,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T15:37:40Z",
+   "state": "online",
+   "fullProbeMs": 517,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T16:07:40Z",
+   "state": "online",
+   "fullProbeMs": 520,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T16:37:40Z",
+   "state": "online",
+   "fullProbeMs": 523,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T17:07:40Z",
+   "state": "online",
+   "fullProbeMs": 526,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T17:37:40Z",
+   "state": "online",
+   "fullProbeMs": 529,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T18:07:40Z",
+   "state": "online",
+   "fullProbeMs": 532,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T18:37:40Z",
+   "state": "online",
+   "fullProbeMs": 535,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T19:07:40Z",
+   "state": "online",
+   "fullProbeMs": 538,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "server",
+   "capturedAt": "2026-12-06T19:37:40Z",
+   "state": "online",
+   "fullProbeMs": 541,
+   "diskPercent": 52,
+   "memoryPercent": 40,
+   "loadAverage": 1.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-05T20:07:40Z",
+   "state": "online",
+   "fullProbeMs": 400,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-05T20:37:40Z",
+   "state": "online",
+   "fullProbeMs": 403,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-05T21:07:40Z",
+   "state": "online",
+   "fullProbeMs": 406,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-05T21:37:40Z",
+   "state": "online",
+   "fullProbeMs": 409,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-05T22:07:40Z",
+   "state": "online",
+   "fullProbeMs": 412,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-05T22:37:40Z",
+   "state": "online",
+   "fullProbeMs": 415,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-05T23:07:40Z",
+   "state": "online",
+   "fullProbeMs": 418,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-05T23:37:40Z",
+   "state": "online",
+   "fullProbeMs": 421,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T00:07:40Z",
+   "state": "online",
+   "fullProbeMs": 424,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T00:37:40Z",
+   "state": "online",
+   "fullProbeMs": 427,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T01:07:40Z",
+   "state": "online",
+   "fullProbeMs": 430,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T01:37:40Z",
+   "state": "online",
+   "fullProbeMs": 433,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T02:07:40Z",
+   "state": "online",
+   "fullProbeMs": 436,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T02:37:40Z",
+   "state": "online",
+   "fullProbeMs": 439,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T03:07:40Z",
+   "state": "online",
+   "fullProbeMs": 442,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T03:37:40Z",
+   "state": "online",
+   "fullProbeMs": 445,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T04:07:40Z",
+   "state": "online",
+   "fullProbeMs": 448,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T04:37:40Z",
+   "state": "online",
+   "fullProbeMs": 451,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T05:07:40Z",
+   "state": "online",
+   "fullProbeMs": 454,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T05:37:40Z",
+   "state": "online",
+   "fullProbeMs": 457,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T06:07:40Z",
+   "state": "online",
+   "fullProbeMs": 460,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T06:37:40Z",
+   "state": "online",
+   "fullProbeMs": 463,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T07:07:40Z",
+   "state": "online",
+   "fullProbeMs": 466,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T07:37:40Z",
+   "state": "online",
+   "fullProbeMs": 469,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T08:07:40Z",
+   "state": "online",
+   "fullProbeMs": 472,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T08:37:40Z",
+   "state": "online",
+   "fullProbeMs": 475,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T09:07:40Z",
+   "state": "online",
+   "fullProbeMs": 478,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T09:37:40Z",
+   "state": "online",
+   "fullProbeMs": 481,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T10:07:40Z",
+   "state": "online",
+   "fullProbeMs": 484,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T10:37:40Z",
+   "state": "online",
+   "fullProbeMs": 487,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T11:07:40Z",
+   "state": "online",
+   "fullProbeMs": 490,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T11:37:40Z",
+   "state": "online",
+   "fullProbeMs": 493,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T12:07:40Z",
+   "state": "online",
+   "fullProbeMs": 496,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T12:37:40Z",
+   "state": "online",
+   "fullProbeMs": 499,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T13:07:40Z",
+   "state": "online",
+   "fullProbeMs": 502,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T13:37:40Z",
+   "state": "online",
+   "fullProbeMs": 505,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T14:07:40Z",
+   "state": "online",
+   "fullProbeMs": 508,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T14:37:40Z",
+   "state": "online",
+   "fullProbeMs": 511,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T15:07:40Z",
+   "state": "online",
+   "fullProbeMs": 514,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T15:37:40Z",
+   "state": "online",
+   "fullProbeMs": 517,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T16:07:40Z",
+   "state": "online",
+   "fullProbeMs": 520,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T16:37:40Z",
+   "state": "online",
+   "fullProbeMs": 523,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T17:07:40Z",
+   "state": "online",
+   "fullProbeMs": 526,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T17:37:40Z",
+   "state": "online",
+   "fullProbeMs": 529,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T18:07:40Z",
+   "state": "online",
+   "fullProbeMs": 532,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T18:37:40Z",
+   "state": "online",
+   "fullProbeMs": 535,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T19:07:40Z",
+   "state": "online",
+   "fullProbeMs": 538,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  },
+  {
+   "hostId": "lab",
+   "capturedAt": "2026-12-06T19:37:40Z",
+   "state": "online",
+   "fullProbeMs": 541,
+   "diskPercent": 61,
+   "memoryPercent": 47,
+   "loadAverage": 10.24
+  }
+ ],
+ "timingComparisons": [
+  {
+   "hostId": "studio",
+   "metric": "fullProbe",
+   "windowHours": 1,
+   "currentAverageMs": 541,
+   "currentSampleCount": 1,
+   "currentCoverageSeconds": null,
+   "previousAverageMs": 536,
+   "previousSampleCount": 2,
+   "previousCoverageSeconds": 1800.0
+  },
+  {
+   "hostId": "studio",
+   "metric": "fullProbe",
+   "windowHours": 6,
+   "currentAverageMs": 526,
+   "currentSampleCount": 11,
+   "currentCoverageSeconds": 18000.0,
+   "previousAverageMs": 499,
+   "previousSampleCount": 7,
+   "previousCoverageSeconds": 10800.0
+  },
+  {
+   "hostId": "studio",
+   "metric": "fullProbe",
+   "windowHours": 24,
+   "currentAverageMs": 472,
+   "currentSampleCount": 37,
+   "currentCoverageSeconds": 82800.0,
+   "previousAverageMs": 400,
+   "previousSampleCount": 1,
+   "previousCoverageSeconds": null
+  },
+  {
+   "hostId": "server",
+   "metric": "fullProbe",
+   "windowHours": 1,
+   "currentAverageMs": 541,
+   "currentSampleCount": 1,
+   "currentCoverageSeconds": null,
+   "previousAverageMs": 536,
+   "previousSampleCount": 2,
+   "previousCoverageSeconds": 1800.0
+  },
+  {
+   "hostId": "server",
+   "metric": "fullProbe",
+   "windowHours": 6,
+   "currentAverageMs": 526,
+   "currentSampleCount": 11,
+   "currentCoverageSeconds": 18000.0,
+   "previousAverageMs": 492,
+   "previousSampleCount": 12,
+   "previousCoverageSeconds": 19800.0
+  },
+  {
+   "hostId": "server",
+   "metric": "fullProbe",
+   "windowHours": 24,
+   "currentAverageMs": 472,
+   "currentSampleCount": 47,
+   "currentCoverageSeconds": 82800.0,
+   "previousAverageMs": 400,
+   "previousSampleCount": 1,
+   "previousCoverageSeconds": null
+  },
+  {
+   "hostId": "lab",
+   "metric": "fullProbe",
+   "windowHours": 1,
+   "currentAverageMs": 541,
+   "currentSampleCount": 1,
+   "currentCoverageSeconds": null,
+   "previousAverageMs": 536,
+   "previousSampleCount": 2,
+   "previousCoverageSeconds": 1800.0
+  },
+  {
+   "hostId": "lab",
+   "metric": "fullProbe",
+   "windowHours": 6,
+   "currentAverageMs": 526,
+   "currentSampleCount": 11,
+   "currentCoverageSeconds": 18000.0,
+   "previousAverageMs": 492,
+   "previousSampleCount": 12,
+   "previousCoverageSeconds": 19800.0
+  },
+  {
+   "hostId": "lab",
+   "metric": "fullProbe",
+   "windowHours": 24,
+   "currentAverageMs": 472,
+   "currentSampleCount": 47,
+   "currentCoverageSeconds": 82800.0,
+   "previousAverageMs": 400,
+   "previousSampleCount": 1,
+   "previousCoverageSeconds": null
+  }
+ ]
+}
