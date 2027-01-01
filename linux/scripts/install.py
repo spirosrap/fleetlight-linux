@@ -11,7 +11,9 @@ stage = Path(tempfile.mkdtemp(prefix=".fleetlight-stage-", dir=share.parent))
 previous = share.with_name("fleetlight.previous")
 try:
     shutil.copytree(root / "fleetlight", stage / "fleetlight", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    shutil.copy(root / "LICENSE", stage / "LICENSE")
+    # The licence sits at the top of the repository, beside linux/.
+    licence = next(p for p in (root / "LICENSE", root.parent / "LICENSE") if p.is_file())
+    shutil.copy(licence, stage / "LICENSE")
     if previous.exists():
         shutil.rmtree(previous)
     if share.exists():
