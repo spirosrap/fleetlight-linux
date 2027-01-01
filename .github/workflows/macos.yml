@@ -16,15 +16,12 @@ jobs:
         os: [macos-26-intel, macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    # The Mac privacy check runs in privacy.yml, on Linux, where ripgrep installs in seconds.
     defaults:
       run:
         working-directory: macos
     steps:
       - uses: actions/checkout@v4
-      - name: Privacy gate
-        run: |
-          command -v rg >/dev/null || brew install ripgrep
-          zsh Scripts/privacy_check.sh
       - name: The shared probe matches the Linux app's
         run: |
           sh Scripts/sync_shared_probe.sh

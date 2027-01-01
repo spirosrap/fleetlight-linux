@@ -9,3 +9,13 @@ jobs:
       - uses: actions/checkout@v4
       - name: No private addresses, paths, keys or fleet files anywhere in the repository
         run: python3 scripts/privacy_check.py
+      - name: Install ripgrep and zsh for the app folders' own checks
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep zsh
+      - name: Linux
+        run: cd linux && python3 scripts/privacy_check.py
+      - name: Mac
+        run: cd macos && zsh Scripts/privacy_check.sh
+      - name: Android
+        run: cd android && bash scripts/privacy-check.sh
+      - name: iPhone
+        run: cd ios && bash scripts/privacy-check.sh
