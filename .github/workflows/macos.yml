@@ -10,11 +10,9 @@ jobs:
   build-and-test:
     # Intel runners: GitHub's Apple-silicon runners have been short of machines, and the
     # Apple-silicon app is built on the Mac that runs it in any case.
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-26-intel, macos-15-intel]
-    runs-on: ${{ matrix.os }}
+    # macOS 26 only: the 5.x code needs a newer Swift than the macOS 15 image's (data-race checks and
+    # type-checking limits fail there).
+    runs-on: macos-26-intel
     timeout-minutes: 30
     # The Mac privacy check runs in privacy.yml, on Linux, where ripgrep installs in seconds.
     defaults:
