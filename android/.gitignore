@@ -1,0 +1,23 @@
+.gradle/
+.kotlin/
+.idea/
+build/
+**/build/
+local.properties
+keystore.properties
+*.jks
+*.keystore
+*.apk
+*.aab
+captures/
+.DS_Store
+
+# Runtime state must never enter source control.
+mobile-feed*.json
+endpoints*.json
+endpoint-config*
+control-credentials*
+control-active-job*
+!fixtures/demo-feed.json
+!app/src/main/assets/demo-feed.json
+!app/src/test/resources/demo-feed.json

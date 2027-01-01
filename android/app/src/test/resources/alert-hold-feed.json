@@ -1,0 +1,70 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-24T12:41:50Z",
+  "alertHoldSeconds": 300,
+  "observer": { "id": "desk", "name": "Desk", "appVersion": "0.18.0" },
+  "hosts": [
+    {
+      "id": "desk", "name": "Desk", "platform": "Linux", "state": "online", "status": "online", "usuallyOnline": true,
+      "checkedAt": "2026-12-24T12:41:45Z", "warnings": [],
+      "settling": [
+        { "title": "Disk I/O stalled tasks 36% of the last minute", "since": "2026-12-24T12:39:42Z" },
+        { "title": "Memory pressure is high", "since": "2026-12-24T12:41:20Z" }
+      ]
+    },
+    {
+      "id": "server", "name": "Server", "platform": "Linux", "state": "online", "status": "online", "usuallyOnline": true,
+      "checkedAt": "2026-12-24T12:37:10Z", "pingMs": 14, "diskPercent": 61,
+      "reachability": { "state": "retrying", "since": "2026-12-24T12:38:10Z", "detail": "SSH connection unavailable" }
+    },
+    {
+      "id": "garage", "name": "Garage", "platform": "Linux", "state": "attention", "status": "attention", "usuallyOnline": true,
+      "issueTypes": ["alerts"],
+      "warnings": [{ "kind": "disk", "title": "Root disk is nearly full", "detail": "94% used" }],
+      "settling": [{ "title": "Swap use is high", "since": "2026-12-24T12:38:00Z" }]
+    },
+    {
+      "id": "laptop", "name": "Laptop", "platform": "Darwin", "state": "online", "status": "online",
+      "reachability": { "state": "asleep", "since": "2026-12-24T12:30:00Z" },
+      "settling": [
+        { "since": "2026-12-24T12:40:00Z" },
+        "Battery is hot",
+        { "title": "  " },
+        { "title": "Fan is stuck", "since": "yesterday" }
+      ]
+    },
+    {
+      "id": "attic", "name": "Attic", "platform": "Linux", "state": "online", "status": "online",
+      "reachability": { "state": " Retrying " },
+      "settling": []
+    },
+    { "id": "lab", "name": "Lab", "platform": "Linux", "state": "offline", "status": "offline", "usuallyOnline": true },
+    { "id": "old", "name": "Old", "platform": "Darwin", "state": "online", "status": "online", "reachability": "retrying", "settling": "Disk" }
+  ],
+  "incidents": [
+    {
+      "id": "desk-brief-1798115982543", "hostId": "desk", "hostName": "Desk", "kind": "brief", "severity": "info",
+      "title": "Disk I/O stalled tasks 36% of the last minute", "detail": "Cleared after 1 min, before it alerted",
+      "startedAt": "2026-12-24T12:39:42Z"
+    },
+    {
+      "id": "garage-attention-1798115900000", "hostId": "garage", "hostName": "Garage", "kind": "attention",
+      "severity": "warning", "title": "Garage needs attention", "detail": "Root disk is nearly full",
+      "startedAt": "2026-12-24T12:38:20Z"
+    },
+    {
+      "id": "desk-brief-1798100000000", "hostId": "desk", "hostName": "Desk", "kind": "brief", "severity": "info",
+      "title": "Disk I/O stalled tasks 41% of the last minute", "detail": "4 times, each cleared before it alerted",
+      "startedAt": "2026-12-24T04:32:00Z"
+    },
+    {
+      "id": "server-recovered-1798099500000", "hostId": "server", "hostName": "Server", "kind": "recovered",
+      "severity": "info", "title": "Server is healthy again", "startedAt": "2026-12-24T02:05:00Z"
+    },
+    {
+      "id": "server-brief-1798099000000", "hostId": "server", "hostName": "Server", "kind": "Brief",
+      "severity": "info", "title": "Briefly unreachable", "detail": "Back after 1 min, before it alerted",
+      "startedAt": "2026-12-24T00:38:00Z"
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+<resources>
+    <color name="widget_background">#182331</color>
+    <color name="widget_text">#EAF0F7</color>
+    <color name="widget_muted">#9BAABB</color>
+    <color name="widget_good">#6CD5B0</color>
+    <color name="widget_attention">#F6C76E</color>
+    <color name="widget_ring_away">#3A546C</color>
+</resources>

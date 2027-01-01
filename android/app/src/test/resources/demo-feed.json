@@ -1,0 +1,99 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-01-15T12:00:00Z",
+  "metricsWindowHours": 24,
+  "metricsSampleIntervalSeconds": 1800,
+  "observer": { "id": "primary-observer", "name": "Primary Observer", "appVersion": "1.0" },
+  "summary": {
+    "total": 3,
+    "online": 2,
+    "offline": 1,
+    "slowConnections": 1,
+    "accessIssues": 1,
+    "alerts": 1,
+    "updatesAvailable": 1,
+    "restartRequired": 1
+  },
+  "hosts": [
+    {
+      "id": "design-workstation",
+      "name": "Design Workstation",
+      "isPinned": true,
+      "platform": "macOS",
+      "status": "online",
+      "checkedAt": "2026-01-15T11:59:55Z",
+      "health": 100,
+      "pingMs": 8,
+      "diskPercent": 44,
+      "memoryPercent": 61,
+      "loadAverage": 1.2,
+      "bootDescription": "Up for 4 days",
+      "codexDesktopAppPlatform": "macOS",
+      "codexDesktopAppProvider": "macos-appcast",
+      "codexDesktopAppVersion": "1.0",
+      "codexDesktopAppBuild": "100",
+      "codexDesktopAppAvailableVersion": "1.0",
+      "codexDesktopAppState": "current",
+      "codexDesktopAppUpdateAvailable": false,
+      "codexDesktopAppCheckedAt": "2026-01-15T11:59:30Z",
+      "services": [{ "name": "Web service", "state": "running" }]
+    },
+    {
+      "id": "media-server",
+      "name": "Media Server",
+      "platform": "Linux",
+      "status": "slow",
+      "issueTypes": ["slow", "access"],
+      "codexDesktopAppPlatform": "Linux",
+      "codexDesktopAppProvider": "linux-apt",
+      "codexDesktopAppVersion": "1.0",
+      "codexDesktopAppAvailableVersion": "1.1",
+      "codexDesktopAppState": "update-available",
+      "codexDesktopAppUpdateAvailable": true,
+      "codexDesktopAppCheckedAt": "2026-01-15T11:59:00Z",
+      "restartRequired": true,
+      "warnings": [{ "kind": "restart", "title": "Restart required", "detail": "A new kernel is ready." }]
+    },
+    {
+      "id": "lab-computer",
+      "name": "Lab Computer",
+      "platform": "Linux",
+      "status": "offline"
+    }
+  ],
+  "linuxUpdates": [
+    {
+      "hostId": "media-server",
+      "hostName": "Media Server",
+      "state": "updatesAvailable",
+      "availableCount": 4,
+      "restartRequired": true
+    }
+  ],
+  "incidents": [
+    {
+      "id": "sample-incident",
+      "hostId": "lab-computer",
+      "hostName": "Lab Computer",
+      "kind": "availability",
+      "title": "Machine went offline",
+      "startedAt": "2026-01-15T11:42:00Z"
+    }
+  ],
+  "timingComparisons": [
+    {
+      "hostId": "media-server",
+      "metric": "ping",
+      "windowHours": 6,
+      "currentAverageMs": 74,
+      "currentSampleCount": 12,
+      "currentCoverageSeconds": 16200,
+      "previousAverageMs": 81,
+      "previousSampleCount": 12,
+      "previousCoverageSeconds": 14400
+    }
+  ],
+  "metrics": [
+    { "hostId": "media-server", "capturedAt": "2026-01-15T11:59:50Z", "pingMs": 74 }
+  ]
+}

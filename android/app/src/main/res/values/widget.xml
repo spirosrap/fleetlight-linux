@@ -1,0 +1,39 @@
+<resources>
+    <color name="widget_background">#F7F9FC</color>
+    <color name="widget_text">#161B23</color>
+    <color name="widget_muted">#5A6575</color>
+    <color name="widget_good">#1C7A45</color>
+    <color name="widget_attention">#9C5A00</color>
+    <color name="widget_ring_away">#C3CCD8</color>
+    <dimen name="widget_radius">22dp</dimen>
+
+    <string name="widget_name">Fleet status</string>
+    <string name="widget_description">Every computer by name, what needs attention, agent quota and the latest events</string>
+    <string name="widget_preview_title">9/10 online</string>
+    <string name="widget_preview_headline">All healthy</string>
+    <string name="widget_preview_footer">Updated 09:41</string>
+    <string name="widget_preview_host1" translatable="false">Laptop</string>
+    <string name="widget_preview_host2" translatable="false">Desktop</string>
+    <string name="widget_preview_host3" translatable="false">Server</string>
+    <string name="widget_preview_host4" translatable="false">Studio</string>
+    <string name="widget_preview_quota" translatable="false">Claude 68% · Codex 98% left</string>
+    <string name="widget_preview_event" translatable="false">09:12 · Server · 2 packages updated</string>
+
+    <style name="Widget.Fleetlight.Line" parent="">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:singleLine">true</item>
+        <item name="android:textColor">@color/widget_text</item>
+        <item name="android:textSize">12sp</item>
+        <item name="android:includeFontPadding">false</item>
+        <item name="android:paddingBottom">2dp</item>
+    </style>
+
+    <style name="Widget.Fleetlight.Cell" parent="Widget.Fleetlight.Line">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:drawablePadding">6dp</item>
+        <item name="android:paddingEnd">8dp</item>
+    </style>
+</resources>

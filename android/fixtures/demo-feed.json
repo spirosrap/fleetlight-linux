@@ -1,0 +1,204 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-01-15T12:00:00Z",
+  "metricsWindowHours": 24,
+  "metricsSampleIntervalSeconds": 1800,
+  "alertHoldSeconds": 300,
+  "observer": {
+    "id": "primary-observer",
+    "name": "Primary Observer",
+    "appVersion": "1.0"
+  },
+  "summary": {
+    "total": 5,
+    "online": 4,
+    "offline": 1,
+    "slowConnections": 1,
+    "accessIssues": 1,
+    "alerts": 1,
+    "updatesAvailable": 1,
+    "restartRequired": 1
+  },
+  "hosts": [
+    {
+      "id": "design-workstation",
+      "name": "Design Workstation",
+      "isPinned": true,
+      "platform": "macOS",
+      "status": "online",
+      "checkedAt": "2026-01-15T11:59:55Z",
+      "health": 100,
+      "pingMs": 8,
+      "jitterMs": 1,
+      "packetLossPercent": 0,
+      "sshReadyMs": 160,
+      "fullProbeMs": 490,
+      "diskPercent": 44,
+      "memoryPercent": 61,
+      "loadAverage": 1.2,
+      "bootDescription": "Up for 4 days",
+      "codexCliVersion": "1.0.0",
+      "codexDesktopAppPlatform": "macOS",
+      "codexDesktopAppProvider": "macos-appcast",
+      "codexDesktopAppVersion": "1.0",
+      "codexDesktopAppBuild": "100",
+      "codexDesktopAppAvailableVersion": "1.0",
+      "codexDesktopAppState": "current",
+      "codexDesktopAppUpdateAvailable": false,
+      "codexDesktopAppCheckedAt": "2026-01-15T11:59:30Z",
+      "fleetlightVersion": "1.0",
+      "services": [
+        { "name": "Web service", "state": "running" }
+      ],
+      "warnings": [],
+      "systemUpdate": {
+        "release": "macOS 27.3",
+        "state": "current",
+        "summary": "Up to date",
+        "detail": "macOS 27.3 · Software Update has nothing to install",
+        "checkedAt": "2026-01-15T11:59:30Z"
+      }
+    },
+    {
+      "id": "media-server",
+      "name": "Media Server",
+      "platform": "Linux",
+      "status": "slow",
+      "detail": "Network response is above its normal range",
+      "checkedAt": "2026-01-15T11:59:50Z",
+      "issueTypes": ["slow", "access"],
+      "health": 91,
+      "pingMs": 74,
+      "jitterMs": 7,
+      "packetLossPercent": 0,
+      "codexDesktopAppPlatform": "Linux",
+      "codexDesktopAppProvider": "linux-apt",
+      "codexDesktopAppVersion": "1.0",
+      "codexDesktopAppAvailableVersion": "1.1",
+      "codexDesktopAppState": "update-available",
+      "codexDesktopAppUpdateAvailable": true,
+      "codexDesktopAppCheckedAt": "2026-01-15T11:59:00Z",
+      "restartRequired": true,
+      "warnings": [
+        { "kind": "restart", "title": "Restart required", "detail": "A new kernel is ready." }
+      ],
+      "systemUpdate": {
+        "release": "Ubuntu 26.04 LTS",
+        "state": "available",
+        "automatic": true,
+        "installer": "Fleetlight",
+        "count": 4,
+        "restartRequired": true,
+        "summary": "4 updates ready",
+        "detail": "4 package updates · Fleetlight installs them",
+        "checkedAt": "2026-01-15T11:59:45Z"
+      }
+    },
+    {
+      "id": "build-server",
+      "name": "Build Server",
+      "platform": "Linux",
+      "status": "online",
+      "checkedAt": "2026-01-15T11:59:52Z",
+      "health": 100,
+      "pingMs": 12,
+      "diskPercent": 57,
+      "memoryPercent": 48,
+      "warnings": [],
+      "settling": [
+        { "title": "Disk I/O stalled tasks 36% of the last minute", "since": "2026-01-15T11:57:50Z" }
+      ]
+    },
+    {
+      "id": "studio-mac",
+      "name": "Studio Mac",
+      "platform": "Darwin",
+      "operatingSystem": "macOS 27.3",
+      "status": "online",
+      "checkedAt": "2026-01-15T11:56:40Z",
+      "health": 100,
+      "pingMs": 9,
+      "diskPercent": 35,
+      "memoryPercent": 54,
+      "warnings": [],
+      "reachability": { "state": "retrying", "since": "2026-01-15T11:57:40Z", "detail": "SSH connection unavailable" }
+    },
+    {
+      "id": "lab-computer",
+      "name": "Lab Computer",
+      "platform": "Linux",
+      "status": "offline",
+      "detail": "Last reachable 18 minutes ago",
+      "checkedAt": "2026-01-15T11:42:00Z",
+      "issueTypes": ["availability"]
+    }
+  ],
+  "linuxUpdates": [
+    {
+      "hostId": "media-server",
+      "hostName": "Media Server",
+      "state": "updatesAvailable",
+      "packageManager": "apt",
+      "availableCount": 4,
+      "restartRequired": true,
+      "checkedAt": "2026-01-15T11:59:45Z"
+    }
+  ],
+  "incidents": [
+    {
+      "id": "sample-incident",
+      "hostId": "lab-computer",
+      "hostName": "Lab Computer",
+      "kind": "availability",
+      "severity": "warning",
+      "title": "Machine went offline",
+      "detail": "The observer could not establish a connection.",
+      "startedAt": "2026-01-15T11:42:00Z"
+    },
+    {
+      "id": "build-server-brief-1768467600000",
+      "hostId": "build-server",
+      "hostName": "Build Server",
+      "kind": "brief",
+      "severity": "info",
+      "title": "Disk I/O stalled tasks 41% of the last minute",
+      "detail": "4 times, each cleared before it alerted",
+      "startedAt": "2026-01-15T09:00:00Z"
+    },
+    {
+      "id": "studio-mac-brief-1768460400000",
+      "hostId": "studio-mac",
+      "hostName": "Studio Mac",
+      "kind": "brief",
+      "severity": "info",
+      "title": "Briefly unreachable",
+      "detail": "Back after 1 min, before it alerted",
+      "startedAt": "2026-01-15T07:00:00Z"
+    }
+  ],
+  "timingComparisons": [
+    {
+      "hostId": "media-server",
+      "metric": "ping",
+      "windowHours": 6,
+      "currentAverageMs": 74,
+      "currentSampleCount": 12,
+      "currentCoverageSeconds": 16200,
+      "previousAverageMs": 81,
+      "previousSampleCount": 12,
+      "previousCoverageSeconds": 14400
+    }
+  ],
+  "metrics": [
+    {
+      "hostId": "media-server",
+      "capturedAt": "2026-01-15T11:59:50Z",
+      "pingMs": 74,
+      "jitterMs": 7,
+      "packetLossPercent": 0,
+      "sshReadyMs": 540,
+      "fullProbeMs": 1120,
+      "health": 91
+    }
+  ]
+}
