@@ -4,6 +4,8 @@ set -euo pipefail
 ROOT="${0:A:h:h}"
 cd "$ROOT"
 
+command -v rg >/dev/null 2>&1 || { print -u2 "Privacy check needs ripgrep (rg)."; exit 1; }
+
 patterns=(
   '-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----'
   'AKIA[0-9A-Z]{16}'

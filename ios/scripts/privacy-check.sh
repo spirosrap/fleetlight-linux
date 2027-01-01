@@ -4,6 +4,8 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 
+command -v rg >/dev/null 2>&1 || { echo "Privacy check needs ripgrep (rg)."; exit 1; }
+
 patterns=(
   '-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----'
   'AKIA[0-9A-Z]{16}'

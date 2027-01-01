@@ -27,7 +27,9 @@ jobs:
       - uses: gradle/actions/wrapper-validation@v4
       - uses: gradle/actions/setup-gradle@v4
       - name: Privacy gate
-        run: ./scripts/privacy-check.sh
+        run: |
+          command -v rg >/dev/null || sudo apt-get install -y -qq ripgrep
+          ./scripts/privacy-check.sh
       - name: Unit tests, lint, and debug APK
         run: ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug
       - uses: actions/upload-artifact@v4
