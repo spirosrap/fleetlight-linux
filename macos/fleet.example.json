@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "hosts": [
+    {
+      "id": "local",
+      "displayName": "This Mac",
+      "systemImage": "laptopcomputer",
+      "isLocal": true,
+      "fleetlightObserver": true,
+      "codexDesktopApp": true,
+      "codexDesktopAppPlatform": "macos"
+    },
+    {
+      "id": "home-server",
+      "displayName": "Home Server",
+      "systemImage": "server.rack",
+      "codexDesktopApp": true,
+      "codexDesktopAppPlatform": "linux",
+      "linuxUpdates": true,
+      "services": ["tailscale", "docker"],
+      "wakeMACAddress": "00:11:22:33:44:55",
+      "wakeBroadcastAddress": "192.0.2.255",
+      "routes": [
+        { "alias": "home-server", "displayName": "Direct" },
+        { "alias": "home-server-lan", "displayName": "Local network" }
+      ]
+    }
+  ]
+}
