@@ -1,10 +1,10 @@
 #!/bin/sh
 # Copies fleetlight-linux's read-only probe (fleetlight/probe.py) into the app as SharedProbeSource.swift,
 # so both apps read computers the same way. Run it after the Linux probe changes:
-#   sh Scripts/sync_shared_probe.sh [path/to/fleetlight-linux/fleetlight/probe.py]
+#   sh Scripts/sync_shared_probe.sh [path/to/linux/fleetlight/probe.py]
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
-probe=${1:-"$root/../fleetlight-linux/fleetlight/probe.py"}
+probe=${1:-"$root/../linux/fleetlight/probe.py"}
 out="$root/Sources/FleetlightCore/SharedProbeSource.swift"
 [ -f "$probe" ] || { echo "No probe at $probe" >&2; exit 1; }
 if grep -q '"""##' "$probe" || grep -q '\\##(' "$probe"; then

@@ -105,7 +105,7 @@ class FleetScreenHelpersTest {
     @Test
     fun `issue line names degraded services before generic issue types`() {
         val host = FleetHost(
-            "chris", "ChrisSrv", "Linux", HostState.ATTENTION, "attention",
+            "backup", "Backup Server", "Linux", HostState.ATTENTION, "attention",
             detail = "Root disk 17% used",
             issueTypes = listOf("alerts"),
             services = listOf(

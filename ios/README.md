@@ -1,8 +1,8 @@
 # Fleetlight for iPhone
 
-A native SwiftUI companion for the [Fleetlight](https://github.com/spirosrap/fleetlight-linux) fleet monitor: your computers' health, what needs attention, updates, scheduled jobs and recent events, read from an observer's phone feed. It is the iPhone sibling of [Fleetlight for Android](https://github.com/spirosrap/fleetlight-android) and reads the same feed.
+A native SwiftUI companion for the [Fleetlight](..) fleet monitor: your computers' health, what needs attention, updates, scheduled jobs and recent events, read from an observer's phone feed. It is the iPhone sibling of [Fleetlight for Android](https://github.com/spirosrap/fleetlight-android) and reads the same feed.
 
-This repository is the public edition. It contains no fleet names, addresses, endpoint defaults, tailnet details, team identifiers or credentials.
+This folder is the public edition. It contains no fleet names, addresses, endpoint defaults, tailnet details, team identifiers or credentials.
 
 ## Screenshots
 
@@ -17,7 +17,7 @@ Follow a failed backup from the fleet overview to the computer that needs attent
 ## What's new in 1.3
 
 - A computer’s **Backups** section separates provider restore points, independent copies and archives. Each row shows the date of the saved data and its last successful verification. A later failed attempt appears separately, including on the fleet’s failing-jobs card.
-- Requires [configured backup checks](https://github.com/spirosrap/fleetlight-linux#backup-checks) on Linux 0.20 or Mac 5.11. Existing jobs and alerts work with older observers.
+- Requires [configured backup checks](../linux/README.md#backup-checks) on Linux 0.20 or Mac 5.11. Existing jobs and alerts work with older observers.
 
 ## What's new in 1.2
 
@@ -51,7 +51,7 @@ Fleetlight for iPhone is read-only: it cannot start updates or restarts.
 ## Requirements
 
 - iOS 17 or newer.
-- An observer publishing the phone feed over HTTPS. With [Fleetlight for Linux](https://github.com/spirosrap/fleetlight-linux) turn on Settings › Monitoring › Publish a feed for the phone app and put a proxy in front, for example `tailscale serve --bg --set-path /fleetlight http://127.0.0.1:8787/fleetlight`. The address is then the computer's Tailscale HTTPS name followed by `/fleetlight/mobile-feed.json`, reachable while the iPhone's Tailscale is on.
+- An observer publishing the phone feed over HTTPS. With [Fleetlight for Linux](../linux) turn on Settings › Monitoring › Publish a feed for the phone app and put a proxy in front, for example `tailscale serve --bg --set-path /fleetlight http://127.0.0.1:8787/fleetlight`. The address is then the computer's Tailscale HTTPS name followed by `/fleetlight/mobile-feed.json`, reachable while the iPhone's Tailscale is on.
 
 ## Add a feed
 
@@ -93,8 +93,9 @@ The tests read `Fixtures/demo-feed.json`, the feed of Fleetlight for Linux's fic
 
 ## Related projects
 
-- [Fleetlight for Linux](https://github.com/spirosrap/fleetlight-linux), the desktop dashboard and an observer that publishes the feed.
-- [Fleetlight for Android](https://github.com/spirosrap/fleetlight-android).
+- [Fleetlight for Linux](../linux), the desktop dashboard and an observer that publishes the feed.
+- [Fleetlight for Android](../android).
+- [Fleetlight for Mac](../macos), the menu-bar observer.
 
 ## License
 

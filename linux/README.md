@@ -160,7 +160,7 @@ The optional `scheduledJobs[].backup` object in the phone feed contains only `ki
 
 ## Version 0.13.0
 
-- The phone feed carries what the app's pages show, so the [Android companion](https://github.com/spirosrap/fleetlight-android) (1.17.0) can show it too. For each computer: CPU in use, temperature, fan, battery, swap, uptime, kernel, who is using it, pressure, storage, the busiest and largest programs, crashes and out-of-memory kills, failed units, every tracked program with its verdict from the Software table, the names of the packages waiting to be installed and the ones held back, and reachability over the last day by the hour.
+- The phone feed carries what the app's pages show, so the [Android companion](../android) (1.17.0) can show it too. For each computer: CPU in use, temperature, fan, battery, swap, uptime, kernel, who is using it, pressure, storage, the busiest and largest programs, crashes and out-of-memory kills, failed units, every tracked program with its verdict from the Software table, the names of the packages waiting to be installed and the ones held back, and reachability over the last day by the hour.
 - Beside the computers the feed now has the agent quota cards (remaining allowance, each window's reset time, plan and renewal), the watched websites, the Software page in brief (not updating, on the way, waiting for a publisher, recently installed) and the updates and restarts in progress.
 - As before, addresses, account names and home folders are left out. The Activity rows say that a desktop is unlocked or that SSH terminals are open, never whose or from where; websites travel by name, without their addresses.
 - Every addition is optional to a reader: an older phone app ignores what it does not know, and the feed's schema number is unchanged.
@@ -209,7 +209,7 @@ The optional `scheduledJobs[].backup` object in the phone feed contains only `ki
 
 ## Version 0.9.0
 
-- Fleetlight can publish the fleet's status for the [Android companion](https://github.com/spirosrap/fleetlight-android), in the same feed format as the Fleetlight Mac observer, so the phone no longer needs a Mac running. Turn on Settings › Monitoring › Publish a feed for the phone app (or `"mobile_feed": true`), then see [Phone feed](#phone-feed). The phone already uses whichever of its configured observers answers with the newest snapshot, so a Linux computer and the Macs can stand in for one another.
+- Fleetlight can publish the fleet's status for the [Android companion](../android), in the same feed format as the Fleetlight Mac observer, so the phone no longer needs a Mac running. Turn on Settings › Monitoring › Publish a feed for the phone app (or `"mobile_feed": true`), then see [Phone feed](#phone-feed). The phone already uses whichever of its configured observers answers with the newest snapshot, so a Linux computer and the Macs can stand in for one another.
 - A dismissed crash no longer writes a status event on every check. The event history compared the bare check results with what the window shows, so a computer with dismissed crashes logged the same line once a minute.
 
 ## Version 0.8.11
@@ -395,8 +395,8 @@ sudo apt install python3 python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1
 Then:
 
 ```sh
-git clone https://github.com/spirosrap/fleetlight-linux.git
-cd fleetlight-linux
+git clone https://github.com/spirosrap/fleetlight.git
+cd fleetlight/linux
 bash scripts/install.sh
 ~/.local/bin/fleetlight
 ```
@@ -483,7 +483,7 @@ A computer keeps its own order and comparisons on the phone by its ID. When anot
 
 Updates run one at a time in Fleetlight. Jobs continue after an SSH interruption or controller crash, and Fleetlight resumes watching the saved job when reopened. It verifies the active version before reporting success. Job state and logs are retained on each target at `~/.local/state/fleetlight/update-jobs`; controller receipts are in the local state folder. Do not remove these while a job is running. Package-manager locks also apply; do not run competing manual updates.
 
-Fleetlight itself can be updated by pulling this repository and rerunning `bash scripts/install.sh` after closing the app. Its own updater is not yet integrated.
+Fleetlight itself can be updated by pulling the repository and rerunning `bash scripts/install.sh` after closing the app. Its own updater is not yet integrated.
 
 ## Command line
 
@@ -518,6 +518,6 @@ Close Fleetlight and disable **Open Fleetlight when I log in** in Settings. Remo
 
 ## Related projects
 
-[Fleetlight for macOS](https://github.com/spirosrap/fleetlight-macos) · [Fleetlight for Android](https://github.com/spirosrap/fleetlight-android)
+[Fleetlight for Mac](../macos) · [Fleetlight for Android](../android) · [Fleetlight for iPhone](../ios), in the same repository
 
-MIT licensed. See [LICENSE](LICENSE).
+MIT licensed. See [LICENSE](../LICENSE).

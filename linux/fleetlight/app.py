@@ -39,7 +39,7 @@ JOBS = "scheduled-jobs"
 AWAY_SECONDS = 15 * 60
 # The summary stays this long after coming back, unless it is dismissed.
 CATCH_UP_SECONDS = 2 * 3600
-WEBSITE = "https://github.com/spirosrap/fleetlight-linux"
+WEBSITE = "https://github.com/spirosrap/fleetlight"
 # History chart choices: field in the saved history, title, unit and axis limit (None scales to the data).
 CHART_METRICS = (("cpu", "CPU", "%", 100), ("memory", "Memory", "%", 100), ("disk", "Root disk", "%", 100),
                  ("temperature", "Temperature", "°C", None), ("ms", "Check time", "ms", None))

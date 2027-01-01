@@ -1,0 +1,35 @@
+name: Mac build
+on:
+  push:
+    paths: [macos/**, linux/fleetlight/probe.py, linux/fleetlight/__init__.py, .github/workflows/macos.yml]
+  pull_request:
+    paths: [macos/**, linux/fleetlight/probe.py, linux/fleetlight/__init__.py, .github/workflows/macos.yml]
+permissions:
+  contents: read
+jobs:
+  build-and-test:
+    # Intel runners: GitHub's Apple-silicon runners have been short of machines, and the
+    # Apple-silicon app is built on the Mac that runs it in any case.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26-intel, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: macos
+    steps:
+      - uses: actions/checkout@v4
+      - name: Privacy gate
+        run: |
+          command -v rg >/dev/null || brew install ripgrep
+          zsh Scripts/privacy_check.sh
+      - name: The shared probe matches the Linux app's
+        run: |
+          sh Scripts/sync_shared_probe.sh
+          git diff --exit-code -- Sources/FleetlightCore/SharedProbeSource.swift
+      - name: Build
+        run: swift build
+      - name: Self-test
+        run: swift run FleetlightSelfTest

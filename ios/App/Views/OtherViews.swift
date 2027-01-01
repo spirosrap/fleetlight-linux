@@ -300,7 +300,7 @@ struct SettingsView: View {
                         LabeledRow(title: "Observer", value: feed.observer.name + (feed.observer.appVersion.map { " · \($0)" } ?? ""))
                         LabeledRow(title: "Feed", value: "Schema \(feed.schemaVersion) · \(Wording.ago(feed.generatedAt))")
                     }
-                    Link("Source code", destination: URL(string: "https://github.com/spirosrap/fleetlight-ios")!)
+                    Link("Source code", destination: URL(string: "https://github.com/spirosrap/fleetlight/tree/main/ios")!)
                 }
             }
             .navigationTitle("Settings")

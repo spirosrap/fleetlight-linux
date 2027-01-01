@@ -1,7 +1,7 @@
 # Updater sources
 
 The desktop update and release-check scripts are adapted from the MIT-licensed
-[Fleetlight macOS](https://github.com/spirosrap/fleetlight-macos) shared updater
+[Fleetlight for Mac](../../../macos) shared updater
 builders (commit `08355a6`). The CLI updater follows the same native installation
 selection. Copyright (c) 2026 Fleetlight contributors; distributed under the repository MIT license.
 

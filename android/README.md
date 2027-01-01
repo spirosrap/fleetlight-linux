@@ -2,7 +2,7 @@
 
 Fleetlight is a fast Android companion for the Fleetlight macOS fleet monitor. It shows current machine health, simultaneous issue types, update status, incidents, and recent metrics. An explicitly paired controller can also initiate allowlisted Codex CLI, ChatGPT Desktop App, and Linux OS update jobs or restart an eligible Linux machine without placing SSH keys or administrative credentials on the phone. Desktop-app status and updates cover both macOS and Linux machines.
 
-This repository is the sanitized public edition. It contains no fleet names, addresses, endpoint defaults, tailnet details, device identifiers, or private credentials.
+This folder is the sanitized public edition. It contains no fleet names, addresses, endpoint defaults, tailnet details, device identifiers, or private credentials.
 
 ## Screenshots
 
@@ -16,7 +16,7 @@ Check fleet health, compare response times and inspect a single reading on the T
 
 ## Highlights
 
-- **Backups** (1.22). Open a computer to see its provider restore point, independent copies and archives. Each card shows when the data was saved, when verification succeeded and when a later check failed. Expand it for the schedule and failure details. Works with [configured backup checks](https://github.com/spirosrap/fleetlight-linux#backup-checks) on Linux 0.20 or Mac 5.11. Older observers keep their usual scheduled jobs list.
+- **Backups** (1.22). Open a computer to see its provider restore point, independent copies and archives. Each card shows when the data was saved, when verification succeeded and when a later check failed. Expand it for the schedule and failure details. Works with [configured backup checks](../linux/README.md#backup-checks) on Linux 0.20 or Mac 5.11. Older observers keep their usual scheduled jobs list.
 
 - **Alerts that wait** (1.21). Most problems clear by themselves within a minute or two, so a newer observer waits before it alerts (5 minutes unless you pick another time in Fleetlight on that computer). Until then a machine card says what is being watched in muted text, for example "Watching: Disk I/O stalled tasks 36% of the last minute · for 2 min", and a computer that did not answer one check says "Retrying connection · since 18:20" instead of turning offline. Its page lists each problem with how long it has been seen. A problem that cleared before it alerted is kept as a grey Brief event, with its own filter; it never notifies, never counts as needing attention and stays off the widget. Settings → Alerts says how long alerts wait. This needs Fleetlight for Linux 0.18 or Fleetlight for Mac 5.9 or newer; with older observers nothing changes.
 
@@ -180,4 +180,4 @@ The privacy check rejects common secrets, private/tailnet addressing, home-direc
 
 ## License
 
-MIT. See [`LICENSE`](LICENSE).
+MIT. See [`LICENSE`](../LICENSE).

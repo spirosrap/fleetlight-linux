@@ -296,7 +296,7 @@ class AlertTests(unittest.TestCase):
 class SettingsAndFeedTests(unittest.TestCase):
     def test_quiet_jobs_setting(self):
         base = {"version": 1, "hosts": [{"id": "server", "name": "Server", "alias": "server"}]}
-        for good in (["chrissrv-backup.service"], ["com.example.agent"], ["user\\x2dsync.service"], []):
+        for good in (["nightly-backup.service"], ["com.example.agent"], ["user\\x2dsync.service"], []):
             base["hosts"][0]["quiet_jobs"] = good
             config.validate(base)
         for bad in ("backup.service", ["a b"], [7], ["x"] * 81):

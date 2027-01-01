@@ -1,0 +1,11 @@
+name: Privacy
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: No private addresses, paths, keys or fleet files anywhere in the repository
+        run: python3 scripts/privacy_check.py
