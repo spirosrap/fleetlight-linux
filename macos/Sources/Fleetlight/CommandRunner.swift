@@ -8,9 +8,24 @@ private final class ProcessOutputCapture: @unchecked Sendable {
     private var stdoutData = Data()
     private var stderrData = Data()
     private var firstOutputMilliseconds: Int?
+    private var truncated = false
+    /// Bytes kept per stream; nil keeps everything. The pipe is still drained past the
+    /// limit so the child never blocks on a full pipe.
+    private let limitBytes: Int?
 
-    init(startedAt: Date) {
+    init(startedAt: Date, limitBytes: Int? = nil) {
         self.startedAt = startedAt
+        self.limitBytes = limitBytes.map { max(0, $0) }
+    }
+
+    private func append(_ data: Data, to buffer: inout Data) {
+        guard let limitBytes else {
+            buffer.append(data)
+            return
+        }
+        let room = limitBytes - buffer.count
+        if data.count > room { truncated = true }
+        if room > 0 { buffer.append(data.prefix(room)) }
     }
 
     func appendStdout(_ data: Data) {
@@ -19,21 +34,21 @@ private final class ProcessOutputCapture: @unchecked Sendable {
         if firstOutputMilliseconds == nil {
             firstOutputMilliseconds = Int(Date().timeIntervalSince(startedAt) * 1_000)
         }
-        stdoutData.append(data)
+        append(data, to: &stdoutData)
         lock.unlock()
     }
 
     func appendStderr(_ data: Data) {
         guard !data.isEmpty else { return }
         lock.lock()
-        stderrData.append(data)
+        append(data, to: &stderrData)
         lock.unlock()
     }
 
-    func snapshot() -> (stdout: Data, stderr: Data, firstOutputMilliseconds: Int?) {
+    func snapshot() -> (stdout: Data, stderr: Data, firstOutputMilliseconds: Int?, truncated: Bool) {
         lock.lock()
         defer { lock.unlock() }
-        return (stdoutData, stderrData, firstOutputMilliseconds)
+        return (stdoutData, stderrData, firstOutputMilliseconds, truncated)
     }
 }
 
@@ -74,7 +89,8 @@ enum CommandRunner {
     static func runAsync(
         executable: String,
         arguments: [String],
-        timeout: TimeInterval
+        timeout: TimeInterval,
+        outputLimitBytes: Int? = nil
     ) async -> CommandResult {
         let cancellation = CommandCancellationState()
         return await withTaskCancellationHandler {
@@ -84,6 +100,7 @@ enum CommandRunner {
                         executable: executable,
                         arguments: arguments,
                         timeout: timeout,
+                        outputLimitBytes: outputLimitBytes,
                         isCancelled: { cancellation.isCancelled }
                     ))
                 }
@@ -101,13 +118,14 @@ enum CommandRunner {
         executable: String,
         arguments: [String],
         timeout: TimeInterval,
+        outputLimitBytes: Int? = nil,
         isCancelled: (@Sendable () -> Bool)? = nil
     ) -> CommandResult {
         let process = Process()
         let stdoutPipe = Pipe()
         let stderrPipe = Pipe()
         let startedAt = Date()
-        let capture = ProcessOutputCapture(startedAt: startedAt)
+        let capture = ProcessOutputCapture(startedAt: startedAt, limitBytes: outputLimitBytes)
 
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
@@ -137,20 +155,26 @@ enum CommandRunner {
         let readers = DispatchGroup()
         readers.enter()
         DispatchQueue.global(qos: .utility).async {
-            while true {
+            // Each chunk is autoreleased; without a pool per read a noisy command's
+            // discarded output would pile up until the process exits.
+            while autoreleasepool(invoking: {
                 let data = stdoutPipe.fileHandleForReading.availableData
-                guard !data.isEmpty else { break }
+                guard !data.isEmpty else { return false }
                 capture.appendStdout(data)
-            }
+                return true
+            }) {}
             readers.leave()
         }
         readers.enter()
         DispatchQueue.global(qos: .utility).async {
-            while true {
+            // Each chunk is autoreleased; without a pool per read a noisy command's
+            // discarded output would pile up until the process exits.
+            while autoreleasepool(invoking: {
                 let data = stderrPipe.fileHandleForReading.availableData
-                guard !data.isEmpty else { break }
+                guard !data.isEmpty else { return false }
                 capture.appendStderr(data)
-            }
+                return true
+            }) {}
             readers.leave()
         }
 
@@ -192,7 +216,8 @@ enum CommandRunner {
             stderr: String(decoding: output.stderr, as: UTF8.self),
             elapsedMilliseconds: Int(Date().timeIntervalSince(startedAt) * 1_000),
             firstOutputMilliseconds: output.firstOutputMilliseconds,
-            timedOut: timedOut
+            timedOut: timedOut,
+            outputTruncated: output.truncated
         )
     }
 }

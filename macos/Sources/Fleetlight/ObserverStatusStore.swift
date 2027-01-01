@@ -4,7 +4,7 @@ import FleetlightCore
 enum ObserverStatusStore {
     private static var directoryURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Fleetlight Public", isDirectory: true)
+            .appendingPathComponent("Fleetlight", isDirectory: true)
     }
 
     static var statusURL: URL {

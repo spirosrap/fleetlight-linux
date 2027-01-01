@@ -2,7 +2,7 @@
 set -euo pipefail
 
 TAILSCALE_BIN="${TAILSCALE_BIN:-/Applications/Tailscale.app/Contents/MacOS/Tailscale}"
-FEED_TARGET="${FLEETLIGHT_MOBILE_TARGET:-http://127.0.0.1:8797}"
+FEED_TARGET="${FLEETLIGHT_MOBILE_TARGET:-http://127.0.0.1:8787}"
 SERVE_PATH="${FLEETLIGHT_MOBILE_PATH:-/fleetlight}"
 
 if [[ ! -x "$TAILSCALE_BIN" ]]; then

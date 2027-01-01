@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import FleetlightCore
 import Security
@@ -73,14 +74,25 @@ enum MobileControlCrypto {
     }
 }
 
+/// Paired-device records: device identity plus a SHA-256 hash of each bearer token. Nothing here
+/// decrypts into a usable secret, so a user-only file under the app's folder protects it as well
+/// as the configuration next to it. The keychain was used before 4.54.0, but a self-signed app is
+/// treated as a new app by the keychain after every rebuild, so each update of the observer stalled
+/// on an "allow access" prompt that a headless Mac cannot answer. Existing keychain records are
+/// migrated once and then left alone.
 final class MobileControlCredentialStore: @unchecked Sendable {
     static let shared = MobileControlCredentialStore()
 
     private let lock = NSLock()
     private let service = "\(Bundle.main.bundleIdentifier ?? "app.fleetlight.private").mobile-control"
     private let account = "paired-devices-v1"
+    private var migrationAttempted = false
 
     private init() {}
+
+    private var fileURL: URL {
+        FleetConfigurationStore.directoryURL.appendingPathComponent("mobile-control-credentials.json")
+    }
 
     func count() -> Int {
         lock.lock()
@@ -136,13 +148,38 @@ final class MobileControlCredentialStore: @unchecked Sendable {
     func revokeAll() throws {
         lock.lock()
         defer { lock.unlock() }
+        if FileManager.default.fileExists(atPath: fileURL.path) {
+            try FileManager.default.removeItem(at: fileURL)
+        }
+        // Clear any pre-4.54.0 keychain copy too; a missing item is fine.
         let status = SecItemDelete(baseQuery() as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
+        guard status == errSecSuccess || status == errSecItemNotFound
+                || status == errSecInteractionNotAllowed || status == errSecAuthFailed else {
             throw MobileControlCredentialError.keychain(status)
         }
     }
 
     private func loadUnlocked() throws -> [MobileControlPairedCredential] {
+        if FileManager.default.fileExists(atPath: fileURL.path) {
+            try ensurePrivateRegularFile(at: fileURL)
+            let data = try Data(contentsOf: fileURL)
+            if data.isEmpty { return [] }
+            guard let credentials = try? decoder.decode([MobileControlPairedCredential].self, from: data) else {
+                throw MobileControlCredentialError.corruptKeychainData
+            }
+            return credentials
+        }
+        guard !migrationAttempted else { return [] }
+        migrationAttempted = true
+        // One-time migration from the keychain used before 4.54.0. On a failure (denied prompt,
+        // locked keychain) nothing is written, so the next launch tries again.
+        let migrated = try loadFromKeychainUnlocked()
+        try saveUnlocked(migrated)
+        SecItemDelete(baseQuery() as CFDictionary)
+        return migrated
+    }
+
+    private func loadFromKeychainUnlocked() throws -> [MobileControlPairedCredential] {
         var query = baseQuery()
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -159,20 +196,27 @@ final class MobileControlCredentialStore: @unchecked Sendable {
 
     private func saveUnlocked(_ credentials: [MobileControlPairedCredential]) throws {
         let data = try encoder.encode(credentials)
-        let updateStatus = SecItemUpdate(
-            baseQuery() as CFDictionary,
-            [kSecValueData as String: data] as CFDictionary
+        try FileManager.default.createDirectory(
+            at: FleetConfigurationStore.directoryURL,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: NSNumber(value: 0o700)]
         )
-        if updateStatus == errSecSuccess { return }
-        guard updateStatus == errSecItemNotFound else {
-            throw MobileControlCredentialError.keychain(updateStatus)
+        if FileManager.default.fileExists(atPath: fileURL.path) {
+            try ensurePrivateRegularFile(at: fileURL)
         }
+        try data.write(to: fileURL, options: [.atomic])
+        guard chmod(fileURL.path, mode_t(S_IRUSR | S_IWUSR)) == 0 else {
+            throw MobileControlCredentialError.keychain(errSecIO)
+        }
+    }
 
-        var item = baseQuery()
-        item[kSecValueData as String] = data
-        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let addStatus = SecItemAdd(item as CFDictionary, nil)
-        guard addStatus == errSecSuccess else { throw MobileControlCredentialError.keychain(addStatus) }
+    private func ensurePrivateRegularFile(at url: URL) throws {
+        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        let owner = try FileManager.default.attributesOfItem(atPath: url.path)[.ownerAccountID] as? NSNumber
+        guard values.isRegularFile == true, values.isSymbolicLink != true, owner?.uint32Value == getuid() else {
+            throw MobileControlCredentialError.corruptKeychainData
+        }
+        _ = chmod(url.path, mode_t(S_IRUSR | S_IWUSR))
     }
 
     private func baseQuery() -> [String: Any] {
@@ -187,6 +231,7 @@ final class MobileControlCredentialStore: @unchecked Sendable {
     private var encoder: JSONEncoder {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.sortedKeys]
         return encoder
     }
 
@@ -202,6 +247,11 @@ private struct PersistedMobileControlJobs: Codable {
     let jobs: [MobileControlJob]
 }
 
+private struct PersistedMobileControlChecks: Codable {
+    let schemaVersion: Int
+    let checks: [MobileControlCheck]
+}
+
 struct MobileControlJobJournalLoad: Sendable {
     let jobs: [MobileControlJob]
     let isAvailable: Bool
@@ -211,7 +261,7 @@ enum MobileControlJobStore {
     private static var fileURL: URL {
         let bundleID = Bundle.main.bundleIdentifier ?? "app.fleetlight.private"
         return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Fleetlight Public", isDirectory: true)
+            .appendingPathComponent("Fleetlight", isDirectory: true)
             .appendingPathComponent(bundleID, isDirectory: true)
             .appendingPathComponent("mobile-control-jobs.json")
     }
@@ -265,42 +315,29 @@ enum MobileControlJobStore {
     }
 }
 
-private struct PersistedMobileControlChecks: Codable {
-    let schemaVersion: Int
-    let checks: [MobileControlCheck]
-}
-
-struct MobileControlCheckJournalLoad: Sendable {
-    let checks: [MobileControlCheck]
-    let isAvailable: Bool
-}
-
 enum MobileControlCheckStore {
     private static var fileURL: URL {
-        let bundleID = Bundle.main.bundleIdentifier ?? "app.fleetlight.public"
+        let bundleID = Bundle.main.bundleIdentifier ?? "app.fleetlight.private"
         return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Fleetlight Public", isDirectory: true)
+            .appendingPathComponent("Fleetlight", isDirectory: true)
             .appendingPathComponent(bundleID, isDirectory: true)
             .appendingPathComponent("mobile-control-checks.json")
     }
 
-    static func load() -> MobileControlCheckJournalLoad {
+    static func load() -> (checks: [MobileControlCheck], isAvailable: Bool) {
         guard FileManager.default.fileExists(atPath: fileURL.path) else {
-            return MobileControlCheckJournalLoad(checks: [], isAvailable: true)
+            return ([], true)
         }
         guard let data = try? Data(contentsOf: fileURL) else {
-            return MobileControlCheckJournalLoad(checks: [], isAvailable: false)
+            return ([], false)
         }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         guard let journal = try? decoder.decode(PersistedMobileControlChecks.self, from: data),
               journal.schemaVersion == 1 else {
-            return MobileControlCheckJournalLoad(checks: [], isAvailable: false)
+            return ([], false)
         }
-        return MobileControlCheckJournalLoad(
-            checks: MobileControlCheckRetention.retained(journal.checks),
-            isAvailable: true
-        )
+        return (MobileControlCheckRetention.retained(journal.checks), true)
     }
 
     @discardableResult
@@ -314,8 +351,8 @@ enum MobileControlCheckStore {
     }
 
     static func saveDurably(_ checks: [MobileControlCheck]) throws {
-        // Live checks are read-only, so a bounded replay window prevents journal growth
-        // without risking a repeated install or restart after an old entry is evicted.
+        // Preserve every active check and the latest completed requests. Older
+        // read-only requests may safely run again after bounded eviction.
         let journal = PersistedMobileControlChecks(
             schemaVersion: 1,
             checks: MobileControlCheckRetention.retained(checks)

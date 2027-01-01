@@ -183,6 +183,8 @@ public enum ServiceKind: String, Codable, CaseIterable, Hashable, Identifiable, 
     case docker
     case plex
     case samba
+    case qbitVPN = "qbit-vpn"
+    case udacity
 
     public var id: String { rawValue }
 
@@ -192,6 +194,8 @@ public enum ServiceKind: String, Codable, CaseIterable, Hashable, Identifiable, 
         case .docker: "Docker"
         case .plex: "Plex"
         case .samba: "Samba"
+        case .qbitVPN: "qBittorrent VPN"
+        case .udacity: "Udacity Automation"
         }
     }
 
@@ -201,6 +205,8 @@ public enum ServiceKind: String, Codable, CaseIterable, Hashable, Identifiable, 
         case .docker: "shippingbox"
         case .plex: "play.rectangle"
         case .samba: "externaldrive.connected.to.line.below"
+        case .qbitVPN: "lock.shield"
+        case .udacity: "checkmark.circle"
         }
     }
 }
@@ -253,6 +259,12 @@ public enum SSHMultiplexing {
 
     public static func retirementSucceeded(_ result: CommandResult) -> Bool {
         result.exitCode == 0 && !result.timedOut
+    }
+
+    /// The local control socket failed before the read-only probe reached the host.
+    public static func shouldRetryProbeUnpooled(_ result: CommandResult) -> Bool {
+        result.exitCode == 255 && !result.timedOut && result.stdout.isEmpty
+            && result.stderr.contains("mux_client_request_session: send fds failed")
     }
 
     private static func makeControlDirectory() -> String? {
@@ -561,9 +573,8 @@ public struct FleetHost: Identifiable, Hashable, Codable, Sendable {
     public let displayName: String
     public let systemImage: String
     public let isLocal: Bool
+    public let canWake: Bool
     public let isFleetlightObserver: Bool
-    public let wakeMACAddress: String?
-    public let wakeBroadcastAddress: String?
     public let supportsCodexDesktopApp: Bool
     public let codexDesktopAppPlatform: CodexDesktopAppPlatform?
     public let supportsLinuxUpdates: Bool
@@ -575,9 +586,8 @@ public struct FleetHost: Identifiable, Hashable, Codable, Sendable {
         displayName: String,
         systemImage: String,
         isLocal: Bool = false,
+        canWake: Bool = false,
         isFleetlightObserver: Bool = false,
-        wakeMACAddress: String? = nil,
-        wakeBroadcastAddress: String? = nil,
         supportsCodexDesktopApp: Bool = false,
         codexDesktopAppPlatform: CodexDesktopAppPlatform? = nil,
         supportsLinuxUpdates: Bool = false,
@@ -588,9 +598,8 @@ public struct FleetHost: Identifiable, Hashable, Codable, Sendable {
         self.displayName = displayName
         self.systemImage = systemImage
         self.isLocal = isLocal
+        self.canWake = canWake
         self.isFleetlightObserver = isFleetlightObserver
-        self.wakeMACAddress = wakeMACAddress
-        self.wakeBroadcastAddress = wakeBroadcastAddress
         self.supportsCodexDesktopApp = supportsCodexDesktopApp
         self.codexDesktopAppPlatform = supportsCodexDesktopApp
             ? (codexDesktopAppPlatform ?? (supportsLinuxUpdates ? .linux : .macOS))
@@ -602,8 +611,6 @@ public struct FleetHost: Identifiable, Hashable, Codable, Sendable {
             : routes
     }
 
-    public var canWake: Bool { wakeMACAddress != nil }
-
     public var codexDesktopAppUpdateProvider: CodexDesktopAppUpdateProvider? {
         codexDesktopAppPlatform?.updateProvider
     }
@@ -613,9 +620,8 @@ public struct FleetHost: Identifiable, Hashable, Codable, Sendable {
         case displayName
         case systemImage
         case isLocal
+        case canWake
         case isFleetlightObserver = "fleetlightObserver"
-        case wakeMACAddress
-        case wakeBroadcastAddress
         case supportsCodexDesktopApp = "codexDesktopApp"
         case codexDesktopAppPlatform
         case supportsLinuxUpdates = "linuxUpdates"
@@ -628,58 +634,139 @@ public struct FleetHost: Identifiable, Hashable, Codable, Sendable {
         let id = try container.decode(String.self, forKey: .id)
         let displayName = try container.decode(String.self, forKey: .displayName)
         let isLocal = try container.decodeIfPresent(Bool.self, forKey: .isLocal) ?? false
-        let supportsCodexDesktopApp = try container.decodeIfPresent(
-            Bool.self,
-            forKey: .supportsCodexDesktopApp
-        ) ?? false
         let supportsLinuxUpdates = try container.decodeIfPresent(
             Bool.self,
             forKey: .supportsLinuxUpdates
         ) ?? false
-        let codexDesktopAppPlatform = try container.decodeIfPresent(
-            CodexDesktopAppPlatform.self,
-            forKey: .codexDesktopAppPlatform
-        )
-        let inferredPlatform = supportsCodexDesktopApp
-            ? (codexDesktopAppPlatform ?? (supportsLinuxUpdates ? .linux : .macOS))
-            : nil
         self.init(
             id: id,
             displayName: displayName,
             systemImage: try container.decodeIfPresent(String.self, forKey: .systemImage)
                 ?? (isLocal ? "laptopcomputer" : "desktopcomputer"),
             isLocal: isLocal,
-            // Prior configuration files did not have an observer capability.
-            // Preserve their previous behavior while allowing new files to opt
-            // macOS machines out of observer-consistency checks explicitly.
+            canWake: try container.decodeIfPresent(Bool.self, forKey: .canWake) ?? false,
             isFleetlightObserver: try container.decodeIfPresent(
                 Bool.self,
                 forKey: .isFleetlightObserver
-            ) ?? (isLocal || inferredPlatform == .macOS),
-            wakeMACAddress: try container.decodeIfPresent(String.self, forKey: .wakeMACAddress),
-            wakeBroadcastAddress: try container.decodeIfPresent(String.self, forKey: .wakeBroadcastAddress),
-            supportsCodexDesktopApp: supportsCodexDesktopApp,
-            codexDesktopAppPlatform: codexDesktopAppPlatform,
+            ) ?? false,
+            supportsCodexDesktopApp: try container.decodeIfPresent(
+                Bool.self,
+                forKey: .supportsCodexDesktopApp
+            ) ?? false,
+            codexDesktopAppPlatform: try container.decodeIfPresent(
+                CodexDesktopAppPlatform.self,
+                forKey: .codexDesktopAppPlatform
+            ),
             supportsLinuxUpdates: supportsLinuxUpdates,
             services: try container.decodeIfPresent([ServiceKind].self, forKey: .services) ?? [],
             routes: try container.decodeIfPresent([SSHRoute].self, forKey: .routes) ?? []
         )
     }
 
-    public static let defaults: [FleetHost] = [
+    private static let configuredDefaults: [FleetHost] = [
         FleetHost(
-            id: "local",
-            displayName: "This Mac",
+            id: "laptop-mac",
+            displayName: "MacBook Air",
             systemImage: "laptopcomputer",
-            isLocal: true,
             isFleetlightObserver: true,
-            supportsCodexDesktopApp: true
+            supportsCodexDesktopApp: true,
+            routes: [
+                SSHRoute(alias: "laptop-mac-direct", displayName: "Direct Tailscale"),
+                SSHRoute(alias: "laptop-mac-lan-current", displayName: "Local network"),
+                SSHRoute(alias: "laptop-mac-via-desk-pc", displayName: "Via Desk PC"),
+            ]
+        ),
+        FleetHost(
+            id: "mac-mini",
+            displayName: "Mac mini",
+            systemImage: "macmini",
+            isFleetlightObserver: true,
+            supportsCodexDesktopApp: true,
+            services: [.udacity],
+            routes: [
+                SSHRoute(alias: "mac-mini", displayName: "Direct Tailscale"),
+                SSHRoute(alias: "mac-mini-lan", displayName: "Local network"),
+                SSHRoute(alias: "mac-mini-via-desk-pc", displayName: "Via Desk PC"),
+                SSHRoute(alias: "mac-mini-via-media-server", displayName: "Via Media Server"),
+                SSHRoute(alias: "mac-mini-via-spare-pc", displayName: "Via Spare PC"),
+            ]
+        ),
+        FleetHost(
+            id: "media-server",
+            displayName: "Media Server",
+            systemImage: "desktopcomputer",
+            supportsCodexDesktopApp: true,
+            supportsLinuxUpdates: true,
+            services: [.tailscale, .plex, .samba, .qbitVPN],
+            routes: [
+                SSHRoute(alias: "media-server-direct", displayName: "Direct Tailscale"),
+                SSHRoute(alias: "media-server-via-desk-pc", displayName: "Via Desk PC"),
+            ]
+        ),
+        FleetHost(
+            id: "office-pc",
+            displayName: "Office PC",
+            systemImage: "pc",
+            canWake: true,
+            supportsCodexDesktopApp: true,
+            supportsLinuxUpdates: true,
+            services: [.tailscale],
+            routes: [
+                SSHRoute(alias: "office-pc-direct", displayName: "Direct Tailscale"),
+                SSHRoute(alias: "office-pc-via-file-server", displayName: "Via File Server LAN"),
+                SSHRoute(alias: "office-pc-via-desk-pc", displayName: "Via Desk PC"),
+            ]
+        ),
+        FleetHost(
+            id: "desk-pc",
+            displayName: "Desk PC",
+            systemImage: "desktopcomputer",
+            supportsCodexDesktopApp: true,
+            supportsLinuxUpdates: true,
+            services: [.tailscale, .docker, .samba],
+            routes: [
+                SSHRoute(alias: "desk-pc-direct", displayName: "Direct Tailscale"),
+                SSHRoute(alias: "desk-pc-lan-current", displayName: "Local network"),
+            ]
+        ),
+        FleetHost(
+            id: "spare-pc",
+            displayName: "Spare PC",
+            systemImage: "desktopcomputer",
+            supportsCodexDesktopApp: true,
+            supportsLinuxUpdates: true,
+            services: [.tailscale],
+            routes: [
+                SSHRoute(alias: "spare-pc-direct", displayName: "Direct Tailscale"),
+                SSHRoute(alias: "spare-pc-lan-current", displayName: "Local network"),
+                SSHRoute(alias: "spare-pc-via-desk-pc", displayName: "Via Desk PC"),
+            ]
+        ),
+        FleetHost(
+            id: "file-server",
+            displayName: "File Server",
+            systemImage: "server.rack",
+            supportsCodexDesktopApp: true,
+            supportsLinuxUpdates: true,
+            services: [.tailscale, .samba],
+            routes: [
+                SSHRoute(alias: "file-server-direct", displayName: "Direct Tailscale"),
+                SSHRoute(alias: "file-server-via-office-pc", displayName: "Via Office PC LAN"),
+                SSHRoute(alias: "file-server-via-desk-pc", displayName: "Via Desk PC"),
+            ]
         ),
     ]
 
-    public static func resolvingLocalHost(in hosts: [FleetHost], hostname: String) -> [FleetHost] {
-        resolvingLocalHost(in: hosts, hostnames: [hostname])
+    public static let defaults = resolvingLocalHost(in: configuredDefaults)
+
+    /// The script that wakes this machine, in `~/.codex/skills/ssh-fleet/scripts/`: `wake_<id>.sh`
+    /// with hyphens as underscores. A machine marked `canWake` needs one there.
+    public var wakeScriptName: String {
+        "wake_" + id.replacingOccurrences(of: "-", with: "_") + ".sh"
     }
+
+    /// The persisted configuration template before this Mac is resolved as local.
+    public static let canonicalDefaults = configuredDefaults
 
     public static func resolvingLocalHost(in hosts: [FleetHost]) -> [FleetHost] {
         resolvingLocalHost(
@@ -690,6 +777,10 @@ public struct FleetHost: Identifiable, Hashable, Codable, Sendable {
                 ProcessInfo.processInfo.hostName,
             ].compactMap { $0 }
         )
+    }
+
+    public static func resolvingLocalHost(in hosts: [FleetHost], hostname: String) -> [FleetHost] {
+        resolvingLocalHost(in: hosts, hostnames: [hostname])
     }
 
     public static func resolvingLocalHost(in hosts: [FleetHost], hostnames: [String]) -> [FleetHost] {
@@ -716,9 +807,8 @@ public struct FleetHost: Identifiable, Hashable, Codable, Sendable {
                 displayName: displayName,
                 systemImage: host.systemImage,
                 isLocal: isLocal,
+                canWake: host.canWake,
                 isFleetlightObserver: host.isFleetlightObserver,
-                wakeMACAddress: host.wakeMACAddress,
-                wakeBroadcastAddress: host.wakeBroadcastAddress,
                 supportsCodexDesktopApp: host.supportsCodexDesktopApp,
                 codexDesktopAppPlatform: host.codexDesktopAppPlatform,
                 supportsLinuxUpdates: host.supportsLinuxUpdates,
@@ -737,26 +827,6 @@ public struct FleetHost: Identifiable, Hashable, Codable, Sendable {
         return shortName.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Returns the stable identifier Fleetlight uses for configuration keys,
-    /// history, mobile-control targets, and observer reports.
-    public static func normalizedID(_ value: String) -> String {
-        let lowered = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        var result = ""
-        var previousWasSeparator = false
-        for scalar in lowered.unicodeScalars {
-            let isASCIIAlphaNumeric = (scalar.value >= 48 && scalar.value <= 57)
-                || (scalar.value >= 97 && scalar.value <= 122)
-            if isASCIIAlphaNumeric {
-                result.unicodeScalars.append(scalar)
-                previousWasSeparator = false
-            } else if !result.isEmpty && !previousWasSeparator {
-                result.append("-")
-                previousWasSeparator = true
-            }
-        }
-        return result.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
-    }
-
     private static func friendlyHostName(_ identifier: String) -> String {
         identifier.replacingOccurrences(of: "-", with: " ").capitalized
     }
@@ -764,158 +834,139 @@ public struct FleetHost: Identifiable, Hashable, Codable, Sendable {
 
 public struct FleetConfiguration: Codable, Equatable, Sendable {
     public static let currentVersion = 1
+    public static let maximumHostCount = 64
     public static let maximumRoutesPerHost = 8
 
     public let version: Int
     public let hosts: [FleetHost]
+    /// When set, the observer with this machine ID owns the fleet definition and every other
+    /// observer copies its fleet.json instead of keeping a hand-edited one. Optional so older
+    /// files and single-observer fleets stay valid.
+    public let primaryObserverID: String?
 
-    public init(version: Int = currentVersion, hosts: [FleetHost]) {
+    public init(version: Int = currentVersion, hosts: [FleetHost], primaryObserverID: String? = nil) {
         self.version = version
         self.hosts = hosts
+        self.primaryObserverID = primaryObserverID
     }
 
-    public static let `default` = FleetConfiguration(hosts: FleetHost.defaults)
+    /// Defaults stay unresolved so the same file is safe on every Fleetlight observer.
+    public static let `default` = FleetConfiguration(hosts: FleetHost.canonicalDefaults)
 
     public var validationErrors: [String] {
         var errors: [String] = []
-        if version != Self.currentVersion { errors.append("Unsupported configuration version: \(version)") }
-        if hosts.isEmpty { errors.append("At least one machine is required") }
-        if hosts.count > 128 { errors.append("A fleet can contain at most 128 machines") }
+        if version != Self.currentVersion {
+            errors.append("Unsupported configuration version: \(version)")
+        }
+        if hosts.isEmpty {
+            errors.append("At least one machine is required")
+        } else if hosts.count > Self.maximumHostCount {
+            errors.append("No more than \(Self.maximumHostCount) machines may be configured")
+        }
 
         let hostIDs = hosts.map(\.id)
-        if Set(hostIDs).count != hostIDs.count { errors.append("Machine IDs must be unique") }
-        if hosts.filter(\.isLocal).count > 1 { errors.append("Only one machine can be local") }
+        if Set(hostIDs).count != hostIDs.count {
+            errors.append("Machine IDs must be unique")
+        }
+        let normalizedNames = hosts.map {
+            $0.displayName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }
+        if Set(normalizedNames).count != normalizedNames.count {
+            errors.append("Machine names must be unique")
+        }
+        if hosts.contains(where: \.isLocal) {
+            errors.append("fleet.json must stay unresolved; Fleetlight determines the local machine at runtime")
+        }
         if !hosts.contains(where: \.isFleetlightObserver) {
             errors.append("At least one Fleetlight observer is required")
         }
+        if let primaryObserverID {
+            if let primary = hosts.first(where: { $0.id == primaryObserverID }) {
+                if !primary.isFleetlightObserver {
+                    errors.append("Primary observer '\(primaryObserverID)' must be a Fleetlight observer")
+                }
+            } else {
+                errors.append("Primary observer '\(primaryObserverID)' is not a configured machine")
+            }
+        }
 
-        var allRouteAliases = Set<String>()
-
+        var allRouteAliases: Set<String> = []
         for host in hosts {
-            let normalizedID = FleetHost.normalizedID(host.id)
-            if host.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                errors.append("Machine IDs cannot be empty")
-            } else if host.id != normalizedID || !(1...63).contains(host.id.count) {
-                errors.append("Machine ID \(host.id) must be a normalized 1–63 character name using lowercase letters, numbers, and hyphens")
+            let label = host.id.isEmpty ? "a machine" : host.id
+            if !Self.isValidMachineID(host.id) {
+                errors.append("Machine ID '\(host.id)' must use 1-64 lowercase letters, numbers, or hyphens")
             }
-            if !Self.isSafeLabel(host.displayName, maximumLength: 80) {
-                errors.append("Machine \(host.id) must have a readable name of at most 80 characters")
+            if !Self.isSafeDisplayText(host.displayName, maximumUTF8Count: 80) {
+                errors.append("Machine name for \(label) must be 1-80 printable characters")
             }
-            if !Self.isSafeSystemImage(host.systemImage) {
-                errors.append("Machine \(host.id) has an invalid system image name")
+            if !Self.isValidSystemImage(host.systemImage) {
+                errors.append("System image for \(label) is invalid")
             }
-            if host.isLocal && host.routes.first?.alias != "local" {
-                errors.append("Local machine \(host.id) must use the local process route")
-            }
-            if !host.isLocal && host.routes.isEmpty {
-                errors.append("Machine \(host.id) requires at least one SSH route")
+            if host.routes.isEmpty {
+                errors.append("\(label) needs at least one SSH route")
             } else if host.routes.count > Self.maximumRoutesPerHost {
-                errors.append("Machine \(host.id) can have at most \(Self.maximumRoutesPerHost) SSH routes")
+                errors.append("\(label) has more than \(Self.maximumRoutesPerHost) SSH routes")
             }
-
-            let aliases = host.routes.map(\.alias)
-            if Set(aliases).count != aliases.count {
-                errors.append("SSH route aliases for \(host.id) must be unique")
-            }
-            for route in host.routes {
-                if !Self.isSafeSSHRouteAlias(route.alias) {
-                    errors.append("Machine \(host.id) has an invalid SSH route alias: \(route.alias)")
-                }
-                if !Self.isSafeLabel(route.displayName, maximumLength: 60) {
-                    errors.append("SSH route \(route.alias) on \(host.id) needs a readable name")
-                }
-                if route.alias == "local" && !host.isLocal {
-                    errors.append("The local route is reserved for the local machine")
-                }
-                if !allRouteAliases.insert(route.alias).inserted {
-                    errors.append("SSH route alias \(route.alias) is assigned to more than one machine")
-                }
-            }
-
             if Set(host.services).count != host.services.count {
-                errors.append("Services for \(host.id) must be unique")
-            }
-            if let macAddress = host.wakeMACAddress,
-               !Self.isValidMACAddress(macAddress) {
-                errors.append("Machine \(host.id) has an invalid Wake-on-LAN MAC address")
-            }
-            if let broadcastAddress = host.wakeBroadcastAddress {
-                if host.wakeMACAddress == nil {
-                    errors.append("Machine \(host.id) needs a MAC address before a Wake-on-LAN broadcast address")
-                }
-                if !Self.isValidIPv4Address(broadcastAddress) {
-                    errors.append("Machine \(host.id) has an invalid Wake-on-LAN broadcast address")
-                }
-            }
-            if host.supportsCodexDesktopApp && host.codexDesktopAppPlatform == nil {
-                errors.append("Machine \(host.id) needs a desktop app platform")
-            }
-            if !host.supportsCodexDesktopApp && host.codexDesktopAppPlatform != nil {
-                errors.append("Machine \(host.id) has a desktop app platform but desktop app management is disabled")
-            }
-            if host.isLocal && !host.isFleetlightObserver {
-                errors.append("Local machine \(host.id) must be a Fleetlight observer")
+                errors.append("Services for \(label) must be unique")
             }
             if host.isFleetlightObserver,
                (!host.supportsCodexDesktopApp || host.codexDesktopAppPlatform != .macOS) {
-                errors.append("Fleetlight observer \(host.id) must be a managed macOS desktop-app host")
+                errors.append("Fleetlight observer \(label) must be a managed macOS desktop-app host")
+            }
+            if host.supportsLinuxUpdates, host.codexDesktopAppPlatform == .macOS {
+                errors.append("Linux update host \(label) cannot use the macOS desktop-app provider")
+            }
+
+            var hostRouteAliases: Set<String> = []
+            for route in host.routes {
+                if !Self.isValidRouteAlias(route.alias) {
+                    errors.append("SSH route alias '\(route.alias)' for \(label) is invalid")
+                }
+                if !Self.isSafeDisplayText(route.displayName, maximumUTF8Count: 80) {
+                    errors.append("SSH route name for \(label) must be 1-80 printable characters")
+                }
+                let normalizedAlias = route.alias.lowercased()
+                if normalizedAlias == "local" {
+                    errors.append("SSH route alias 'local' is reserved for the current machine")
+                }
+                if !hostRouteAliases.insert(normalizedAlias).inserted {
+                    errors.append("SSH route aliases for \(label) must be unique")
+                }
+                if !allRouteAliases.insert(normalizedAlias).inserted {
+                    errors.append("SSH route alias '\(route.alias)' is used by more than one machine")
+                }
             }
         }
-        return errors
+        return Array(Set(errors)).sorted()
     }
 
-    private static func isSafeLabel(_ value: String, maximumLength: Int) -> Bool {
+    public static func isValidMachineID(_ value: String) -> Bool {
+        value.utf8.count <= 64
+            && value.range(
+                of: #"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$|^[a-z0-9]$"#,
+                options: .regularExpression
+            ) != nil
+    }
+
+    public static func isValidRouteAlias(_ value: String) -> Bool {
+        !value.isEmpty
+            && value.utf8.count <= 128
+            && value.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]*$"#, options: .regularExpression) != nil
+    }
+
+    private static func isSafeDisplayText(_ value: String, maximumUTF8Count: Int) -> Bool {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         return !trimmed.isEmpty
             && trimmed == value
-            && trimmed.count <= maximumLength
-            && trimmed.unicodeScalars.allSatisfy {
-                !CharacterSet.controlCharacters.contains($0)
-                    && !CharacterSet.newlines.contains($0)
-            }
+            && value.utf8.count <= maximumUTF8Count
+            && !value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
     }
 
-    private static func isSafeSystemImage(_ value: String) -> Bool {
-        guard (1...80).contains(value.count) else { return false }
-        return value.unicodeScalars.allSatisfy { scalar in
-            (scalar.value >= 48 && scalar.value <= 57)
-                || (scalar.value >= 65 && scalar.value <= 90)
-                || (scalar.value >= 97 && scalar.value <= 122)
-                || scalar == "."
-                || scalar == "-"
-        }
-    }
-
-    private static func isSafeSSHRouteAlias(_ value: String) -> Bool {
-        guard (1...255).contains(value.count), value.first != "-" else { return false }
-        return value.unicodeScalars.allSatisfy { scalar in
-            (scalar.value >= 48 && scalar.value <= 57)
-                || (scalar.value >= 65 && scalar.value <= 90)
-                || (scalar.value >= 97 && scalar.value <= 122)
-                || ".-_@%:+".unicodeScalars.contains(scalar)
-        }
-    }
-
-    private static func isValidMACAddress(_ value: String) -> Bool {
-        guard value.count == 17 else { return false }
-        let separators = value.enumerated().compactMap { index, character in
-            (index == 2 || index == 5 || index == 8 || index == 11 || index == 14) ? character : nil
-        }
-        guard let separator = separators.first,
-              (separator == ":" || separator == "-"),
-              separators.allSatisfy({ $0 == separator }) else { return false }
-        let hex = CharacterSet(charactersIn: "0123456789abcdefABCDEF")
-        return value.enumerated().allSatisfy { index, character in
-            if index == 2 || index == 5 || index == 8 || index == 11 || index == 14 {
-                return character == separator
-            }
-            return character.unicodeScalars.allSatisfy(hex.contains)
-        }
-    }
-
-    private static func isValidIPv4Address(_ value: String) -> Bool {
-        var address = in_addr()
-        return value.withCString { inet_pton(AF_INET, $0, &address) == 1 }
+    private static func isValidSystemImage(_ value: String) -> Bool {
+        !value.isEmpty
+            && value.utf8.count <= 96
+            && value.range(of: #"^[A-Za-z0-9][A-Za-z0-9.-]*$"#, options: .regularExpression) != nil
     }
 }
 
@@ -930,6 +981,10 @@ public struct HostSnapshot: Sendable, Equatable {
     public var latencyMilliseconds: Int?
     public var probeDurationMilliseconds: Int?
     public var operatingSystem: String?
+    public var operatingSystemRelease: String?
+    public var systemDisplayName: String? {
+        operatingSystemRelease ?? (operatingSystem == "Darwin" ? "macOS" : operatingSystem)
+    }
     public var bootDescription: String?
     public var codexVersion: String?
     public var codexDesktopAppVersion: String?
@@ -942,6 +997,14 @@ public struct HostSnapshot: Sendable, Equatable {
     public var diskPercent: Int?
     public var memoryPercent: Int?
     public var loadAverage: Double?
+    public var claudeVersion: String?
+    public var cpuCount: Int?
+    public var swapPercent: Int?
+    public var cpuTemperatureCelsius: Int?
+    public var batteryPercent: Int?
+    public var batteryState: String?
+    public var failedUnitCount: Int?
+    public var topProcess: String?
     public var linuxRestartRequired: Bool?
     public var routeName: String?
     public var routeAlias: String?
@@ -959,6 +1022,7 @@ public struct HostSnapshot: Sendable, Equatable {
         latencyMilliseconds: Int? = nil,
         probeDurationMilliseconds: Int? = nil,
         operatingSystem: String? = nil,
+        operatingSystemRelease: String? = nil,
         bootDescription: String? = nil,
         codexVersion: String? = nil,
         codexDesktopAppVersion: String? = nil,
@@ -971,6 +1035,14 @@ public struct HostSnapshot: Sendable, Equatable {
         diskPercent: Int? = nil,
         memoryPercent: Int? = nil,
         loadAverage: Double? = nil,
+        claudeVersion: String? = nil,
+        cpuCount: Int? = nil,
+        swapPercent: Int? = nil,
+        cpuTemperatureCelsius: Int? = nil,
+        batteryPercent: Int? = nil,
+        batteryState: String? = nil,
+        failedUnitCount: Int? = nil,
+        topProcess: String? = nil,
         linuxRestartRequired: Bool? = nil,
         routeName: String? = nil,
         routeAlias: String? = nil,
@@ -987,6 +1059,7 @@ public struct HostSnapshot: Sendable, Equatable {
         self.latencyMilliseconds = latencyMilliseconds
         self.probeDurationMilliseconds = probeDurationMilliseconds
         self.operatingSystem = operatingSystem
+        self.operatingSystemRelease = operatingSystemRelease
         self.bootDescription = bootDescription
         self.codexVersion = codexVersion
         self.codexDesktopAppVersion = codexDesktopAppVersion
@@ -999,6 +1072,14 @@ public struct HostSnapshot: Sendable, Equatable {
         self.diskPercent = diskPercent
         self.memoryPercent = memoryPercent
         self.loadAverage = loadAverage
+        self.claudeVersion = claudeVersion
+        self.cpuCount = cpuCount
+        self.swapPercent = swapPercent
+        self.cpuTemperatureCelsius = cpuTemperatureCelsius
+        self.batteryPercent = batteryPercent
+        self.batteryState = batteryState
+        self.failedUnitCount = failedUnitCount
+        self.topProcess = topProcess
         self.linuxRestartRequired = linuxRestartRequired
         self.routeName = routeName
         self.routeAlias = routeAlias
@@ -1006,8 +1087,10 @@ public struct HostSnapshot: Sendable, Equatable {
         self.detail = detail
     }
 
+    public var restartPending: Bool { state == .online && linuxRestartRequired == true }
+
     public var needsAttention: Bool {
-        state == .unreachable
+        state == .unreachable || restartPending
             || (diskPercent ?? 0) >= 90
             || services.contains(where: { $0.state.needsAttention })
     }
@@ -1382,6 +1465,7 @@ public struct FleetAttentionSummary: Equatable, Sendable {
     public let monitoringAccessIssueCount: Int
     public let performanceWarningCount: Int
     public let serviceOrResourceAlertCount: Int
+    public let restartCount: Int
     public let uniqueAttentionCount: Int
 
     public init(
@@ -1390,6 +1474,7 @@ public struct FleetAttentionSummary: Equatable, Sendable {
         monitoringAccessIssueCount: Int,
         performanceWarningCount: Int,
         serviceOrResourceAlertCount: Int,
+        restartCount: Int = 0,
         uniqueAttentionCount: Int
     ) {
         self.onlineCount = onlineCount
@@ -1397,6 +1482,7 @@ public struct FleetAttentionSummary: Equatable, Sendable {
         self.monitoringAccessIssueCount = monitoringAccessIssueCount
         self.performanceWarningCount = performanceWarningCount
         self.serviceOrResourceAlertCount = serviceOrResourceAlertCount
+        self.restartCount = restartCount
         self.uniqueAttentionCount = uniqueAttentionCount
     }
 
@@ -1410,6 +1496,7 @@ public struct FleetAttentionSummary: Equatable, Sendable {
         if serviceOrResourceAlertCount > 0 {
             parts.append("\(serviceOrResourceAlertCount) alert\(serviceOrResourceAlertCount == 1 ? "" : "s")")
         }
+        if restartCount > 0 { parts.append("\(restartCount) restart\(restartCount == 1 ? "" : "s") required") }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }
@@ -1460,27 +1547,36 @@ public enum FleetAttentionAnalyzer {
         case .access: hasAccessIssue
         case .slow: isSlow
         case .alerts: hasAlert
-        case .attention: isOffline || hasAccessIssue || isSlow || hasAlert
+        case .attention: isOffline || hasAccessIssue || isSlow || hasAlert || snapshot.restartPending
         }
     }
 
+    /// `settling` holds each machine's problem keys still inside the alert delay (see AlertHoldTracker):
+    /// they do not count until they alert.
     public static func summarize(
         hosts: [FleetHost],
         snapshots: [String: HostSnapshot],
-        thresholds: PerformanceThresholds
+        thresholds: PerformanceThresholds,
+        settling: [String: Set<String>] = [:]
     ) -> FleetAttentionSummary {
         var onlineCount = 0
         var unreachableCount = 0
         var monitoringAccessIssueCount = 0
         var performanceWarningCount = 0
         var serviceOrResourceAlertCount = 0
+        var restartCount = 0
         var attentionHostIDs: Set<String> = []
 
         for host in hosts {
             let snapshot = snapshots[host.id] ?? HostSnapshot()
             if snapshot.state == .online { onlineCount += 1 }
+            let held = settling[host.id] ?? []
 
             let connectionStatus = FleetConnectionClassifier.status(for: snapshot)
+            if (connectionStatus == .offline || connectionStatus == .accessIssue), held.contains(AlertProblem.unreachableKey) {
+                // Being retried: not offline until the alert delay runs out.
+                continue
+            }
             if connectionStatus == .offline {
                 unreachableCount += 1
                 attentionHostIDs.insert(host.id)
@@ -1497,10 +1593,14 @@ public enum FleetAttentionAnalyzer {
                 attentionHostIDs.insert(host.id)
             }
 
-            let hasServiceOrResourceAlert = (snapshot.diskPercent ?? 0) >= 90
-                || snapshot.services.contains(where: { $0.state.needsAttention })
+            let alertKeys = AlertProblem.problems(for: snapshot).map(\.key)
+            let hasServiceOrResourceAlert = !alertKeys.isEmpty && !alertKeys.allSatisfy { held.contains($0) }
             if hasServiceOrResourceAlert {
                 serviceOrResourceAlertCount += 1
+                attentionHostIDs.insert(host.id)
+            }
+            if snapshot.restartPending {
+                restartCount += 1
                 attentionHostIDs.insert(host.id)
             }
         }
@@ -1511,6 +1611,7 @@ public enum FleetAttentionAnalyzer {
             monitoringAccessIssueCount: monitoringAccessIssueCount,
             performanceWarningCount: performanceWarningCount,
             serviceOrResourceAlertCount: serviceOrResourceAlertCount,
+            restartCount: restartCount,
             uniqueAttentionCount: attentionHostIDs.count
         )
     }
@@ -1593,9 +1694,7 @@ public enum FleetHostSorter {
         let connectionStatus = FleetConnectionClassifier.status(for: snapshot)
         if connectionStatus == .offline { return 0 }
         if connectionStatus == .accessIssue { return 1 }
-        if snapshot.state == .online,
-           (snapshot.diskPercent ?? 0) >= 90
-            || snapshot.services.contains(where: { $0.state.needsAttention }) {
+        if snapshot.state == .online && snapshot.needsAttention {
             return 2
         }
         if snapshot.state == .online,
@@ -3281,6 +3380,8 @@ public enum IncidentKind: String, Codable, Sendable {
     case wakeUnverified
     case performanceAttention
     case performanceRecovered
+    /// A problem that cleared before it lasted the alert delay; kept quietly, never notified.
+    case brief
 
     public var displayName: String {
         switch self {
@@ -3294,6 +3395,7 @@ public enum IncidentKind: String, Codable, Sendable {
         case .wakeUnverified: "Wake unverified"
         case .performanceAttention: "Performance warning"
         case .performanceRecovered: "Performance recovered"
+        case .brief: "Cleared before alerting"
         }
     }
 
@@ -3309,6 +3411,7 @@ public enum IncidentKind: String, Codable, Sendable {
         case .wakeUnverified: "power.dotted"
         case .performanceAttention: "gauge.with.dots.needle.67percent"
         case .performanceRecovered: "gauge.with.dots.needle.0percent"
+        case .brief: "bell.slash"
         }
     }
 
@@ -3317,7 +3420,7 @@ public enum IncidentKind: String, Codable, Sendable {
         case .hostDown, .hostRecovered, .wakeVerified, .wakeUnverified: .availability
         case .serviceAttention, .serviceRecovered: .services
         case .performanceAttention, .performanceRecovered: .performance
-        case .diskWarning, .routeChanged: .system
+        case .diskWarning, .routeChanged, .brief: .system
         }
     }
 }
@@ -3413,7 +3516,7 @@ public struct ActiveIncidentState: Equatable, Sendable {
             ("service:\(event.hostID):\(serviceName(from: event.title))", true)
         case .serviceRecovered:
             ("service:\(event.hostID):\(serviceName(from: event.title))", false)
-        case .diskWarning, .routeChanged, .wakeVerified, .wakeUnverified:
+        case .diskWarning, .routeChanged, .wakeVerified, .wakeUnverified, .brief:
             nil
         }
     }
@@ -3540,6 +3643,8 @@ public struct CommandResult: Sendable {
     public let elapsedMilliseconds: Int
     public let firstOutputMilliseconds: Int?
     public let timedOut: Bool
+    /// True when the runner stopped keeping output because a stream passed its byte limit.
+    public let outputTruncated: Bool
 
     public init(
         exitCode: Int32,
@@ -3547,7 +3652,8 @@ public struct CommandResult: Sendable {
         stderr: String,
         elapsedMilliseconds: Int,
         firstOutputMilliseconds: Int? = nil,
-        timedOut: Bool
+        timedOut: Bool,
+        outputTruncated: Bool = false
     ) {
         self.exitCode = exitCode
         self.stdout = stdout
@@ -3555,6 +3661,7 @@ public struct CommandResult: Sendable {
         self.elapsedMilliseconds = elapsedMilliseconds
         self.firstOutputMilliseconds = firstOutputMilliseconds
         self.timedOut = timedOut
+        self.outputTruncated = outputTruncated
     }
 }
 
@@ -3830,6 +3937,14 @@ public enum ProbeParser {
         let disk = diskText.flatMap(Int.init)
         let memory = value(after: "MEM=", in: lines).flatMap(Int.init)
         let load = value(after: "LOAD=", in: lines).flatMap(Double.init)
+        let claudeVersion = preferredClaudeVersion(values(after: "CLAUDE=", in: lines))
+        let cpuCount = value(after: "CPUS=", in: lines).flatMap(Int.init)
+        let swap = value(after: "SWAP=", in: lines).flatMap(Int.init)
+        let temperature = value(after: "TEMP=", in: lines).flatMap(Int.init)
+        let battery = value(after: "BATTERY=", in: lines).flatMap(Int.init)
+        let batteryState = value(after: "BATTERY_STATE=", in: lines)?.lowercased()
+        let failedUnits = value(after: "FAILED_UNITS=", in: lines).flatMap(Int.init)
+        let topProcess = value(after: "TOP=", in: lines)
         let linuxRestartRequired = value(after: "RESTART_REQUIRED=", in: lines).flatMap { value in
             switch value {
             case "required": true
@@ -3846,6 +3961,7 @@ public enum ProbeParser {
             latencyMilliseconds: result.firstOutputMilliseconds ?? result.elapsedMilliseconds,
             probeDurationMilliseconds: result.elapsedMilliseconds,
             operatingSystem: os,
+            operatingSystemRelease: value(after: "OS_RELEASE=", in: lines),
             bootDescription: normalizeBoot(boot),
             codexVersion: codexVersion,
             codexDesktopAppVersion: codexDesktopAppVersion,
@@ -3857,12 +3973,32 @@ public enum ProbeParser {
             diskPercent: disk,
             memoryPercent: memory,
             loadAverage: load,
+            claudeVersion: claudeVersion,
+            cpuCount: cpuCount,
+            swapPercent: swap,
+            cpuTemperatureCelsius: temperature,
+            batteryPercent: battery,
+            batteryState: batteryState,
+            failedUnitCount: failedUnits,
+            topProcess: topProcess,
             linuxRestartRequired: linuxRestartRequired,
             routeName: route?.displayName,
             routeAlias: route?.alias,
             services: services,
             detail: diskDetail
         )
+    }
+
+    /// First real version among the `CLAUDE=` lines ("2.1.300 (Claude Code)" becomes "2.1.300").
+    public static func preferredClaudeVersion(_ rawValues: [String]) -> String? {
+        for raw in rawValues {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, trimmed != "not-installed", trimmed != "unavailable" else { continue }
+            if let token = trimmed.split(separator: " ").first, token.first?.isNumber == true {
+                return String(token)
+            }
+        }
+        return nil
     }
 
     private static func value(after prefix: String, in lines: [String]) -> String? {
@@ -3961,6 +4097,42 @@ public enum ProbeParser {
     }
 }
 
+/// Reads the Udacity automation toolkit's bounded `/fleetlight-status` endpoint.
+///
+/// The toolkit reports `ok:false` whenever its own dashboard health is not "Healthy", which includes the
+/// everyday idle state: queues switched off for the night and the dashboard tab closed, so the watcher
+/// cannot observe the queues ("Mixed"). That is not a fleet incident, so a queue that is off is reported
+/// healthy. Attention is reserved for a stale status cache, an unhealthy queue that is actually on, or
+/// an endpoint that does not answer.
+/// The endpoint may relay another Mac's response. Only label the reviewer identified by that response.
+public enum UdacityServiceProbe {
+    public static func shellCommand() -> String {
+        #"""
+        if command -v curl >/dev/null 2>&1; then
+          payload=$(curl -fsS --max-time 2 http://127.0.0.1:8765/fleetlight-status 2>/dev/null)
+          if [ $? -eq 0 ]; then
+            udacity_server=''
+            if printf '%s' "$payload" | grep -Eq '"reviewServer"[[:space:]]*:[[:space:]]*"airspiros"'; then udacity_server=' · AirSpiros'
+            elif printf '%s' "$payload" | grep -Eq '"reviewServer"[[:space:]]*:[[:space:]]*"macmini"'; then udacity_server=' · Mac mini'; fi
+            if printf '%s' "$payload" | grep -Eq '"on"[[:space:]]*:[[:space:]]*true'; then queue=on
+            elif printf '%s' "$payload" | grep -Eq '"on"[[:space:]]*:[[:space:]]*false'; then queue=off
+            else queue=unknown; fi
+            if printf '%s' "$payload" | grep -Eq '"stale"[[:space:]]*:[[:space:]]*true'; then
+              udacity_result='degraded|Status cache stale'
+            elif [ "$queue" = off ]; then
+              udacity_result='healthy|Queue off'
+            elif printf '%s' "$payload" | grep -Eq '"ok"[[:space:]]*:[[:space:]]*false'; then
+              if [ "$queue" = on ]; then udacity_result='degraded|Queue on, needs attention'
+              else udacity_result='degraded|Needs attention'; fi
+            elif [ "$queue" = on ]; then udacity_result='healthy|Queue on'
+            else udacity_result='healthy|Status endpoint responding'; fi
+            printf 'SERVICE=udacity|%s%s\n' "$udacity_result" "$udacity_server"
+          else printf 'SERVICE=udacity|stopped|Status endpoint unavailable\n'; fi
+        else printf 'SERVICE=udacity|unavailable|curl missing\n'; fi
+        """#
+    }
+}
+
 public enum TailscaleServiceProbe {
     public static func shellCommand() -> String {
         #"""
@@ -3997,6 +4169,53 @@ public enum TailscaleServiceProbe {
     }
 }
 
+private let linuxDistributionFacts = """
+distribution=$(awk -F= '/^PRETTY_NAME=/{value=$2; gsub(/^"|"$/,"",value); print value; exit}' /etc/os-release 2>/dev/null)
+release_id=$(awk -F= '/^VERSION_ID=/{value=$2; gsub(/^"|"$/,"",value); print value; exit}' /etc/os-release 2>/dev/null)
+case "$distribution" in
+  *[0-9]*) ;;
+  *) [ -n "$distribution" ] && [ -n "$release_id" ] && distribution="$distribution $release_id" ;;
+esac
+[ -n "$distribution" ] || distribution=$(uname -s)
+"""
+
+// Use the same test for monitoring, update checks, completed installs and restart preflight.
+// Arch's kernel-modules-hook can leave an unowned copy of the old kernel after an upgrade.
+private func linuxRestartCheck(_ prefix: String) -> String {
+    """
+    (
+      restart=not-required
+      marker="$HOME/.local/state/fleetlight/system-restart.json"
+      if [ -f /var/run/reboot-required ] || [ -f /run/reboot-required ]; then
+        restart=required
+      elif [ -r "$marker" ] && command -v python3 >/dev/null 2>&1 &&
+           python3 -IB -c 'import json,sys; boot=open("/proc/sys/kernel/random/boot_id").read().strip(); sys.exit(not (boot and json.load(open(sys.argv[1])).get("boot_id")==boot))' "$marker" 2>/dev/null; then
+        restart=required
+      elif command -v pacman >/dev/null 2>&1 && [ -d /usr/lib/modules ]; then
+        release=$(uname -r 2>/dev/null)
+        modules="/usr/lib/modules/$release"
+        if [ -z "$release" ]; then
+          restart=unknown
+        elif [ ! -d "$modules" ]; then
+          restart=required
+        elif [ -r "$modules/pkgbase" ]; then
+          base=$(cat "$modules/pkgbase" 2>/dev/null)
+          if [ -n "$base" ] && pacman -Qq -- "$base" >/dev/null 2>&1 &&
+             ! pacman -Qqo -- "$modules/vmlinuz" >/dev/null 2>&1; then
+            restart=required
+          fi
+        fi
+      fi
+      if [ "$restart" = not-required ] && command -v needs-restarting >/dev/null 2>&1; then
+        rc=0
+        needs-restarting -r >/dev/null 2>&1 || rc=$?
+        case "$rc" in 0) ;; 1) restart=required ;; *) restart=unknown ;; esac
+      fi
+      printf '\(prefix)%s\\n' "$restart"
+    )
+    """
+}
+
 public enum RemoteCommandBuilder {
     public static func build(services: [ServiceKind]) -> String {
         let marker = """
@@ -4006,6 +4225,8 @@ public enum RemoteCommandBuilder {
         (
         os=$(uname -s)
         if [ "$os" = Darwin ]; then
+          release=$(/usr/bin/sw_vers -productVersion 2>/dev/null)
+          [ -z "$release" ] || printf 'OS_RELEASE=macOS %s\n' "$release"
           boot=$(sysctl -n kern.boottime 2>/dev/null)
           load=$(sysctl -n vm.loadavg 2>/dev/null | awk '{gsub(/[{}]/,""); print $1}')
           mem=$(memory_pressure -Q 2>/dev/null | awk -F': ' '/free percentage/{gsub(/%/,"",$2); printf "%.0f",100-$2}')
@@ -4016,7 +4237,9 @@ public enum RemoteCommandBuilder {
         fi
         disk=$(df -Pk / 2>/dev/null | awk 'NR==2 {print $5}')
         if [ "$os" = Linux ]; then
-          if [ -f /var/run/reboot-required ]; then printf 'RESTART_REQUIRED=required\n'; else printf 'RESTART_REQUIRED=not-required\n'; fi
+          \(linuxDistributionFacts)
+          printf 'OS_RELEASE=%s\n' "$distribution"
+          \(linuxRestartCheck("RESTART_REQUIRED="))
           printf 'CODEX_APP_PLATFORM=linux\n'
           codex_app_status=$(dpkg-query -W -f='${Status}' chatgpt 2>/dev/null || true)
           if [ "$codex_app_status" = 'install ok installed' ] && [ -x /usr/lib/chatgpt/ChatGPT ]; then
@@ -4102,7 +4325,53 @@ public enum RemoteCommandBuilder {
             fi
           fi
         fi
+        cpus=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || true)
+        swap=''
+        temp=''
+        battery=''
+        battery_state=''
+        failed_units=''
+        top_process=''
+        if [ "$os" = Darwin ]; then
+          swap=$(sysctl -n vm.swapusage 2>/dev/null | awk '{total=$3; used=$6; gsub(/[A-Za-z]/,"",total); gsub(/[A-Za-z]/,"",used); if (total+0 > 0) printf "%.0f", (used+0)*100/(total+0)}')
+          battery_line=$(pmset -g batt 2>/dev/null | grep -i InternalBattery | head -n 1)
+          if [ -n "$battery_line" ]; then
+            battery=$(printf '%s' "$battery_line" | sed -n 's/.*[[:space:]]\\([0-9][0-9]*\\)%.*/\\1/p')
+            battery_state=$(printf '%s' "$battery_line" | awk -F';' '{for (i = 2; i <= NF; i++) { f = $i; gsub(/^[[:space:]]+|[[:space:]]+$/, "", f); if (f ~ /charg/) { sub(/ present:.*/, "", f); print f; exit } }}')
+          fi
+          top_process=$(ps -Aro %cpu=,comm= 2>/dev/null | awk 'NR==1 && $1 >= 1 {cpu=$1; $1=""; name=$0; sub(/^[[:space:]]+/, "", name); sub(/.*\\//, "", name); sub(/[[:space:]].*/, "", name); sub(/:$/, "", name); printf "%s %.0f%%", name, cpu}')
+        else
+          swap=$(awk '/SwapTotal/{t=$2}/SwapFree/{f=$2} END{if(t>0)printf "%.0f",(t-f)*100/t}' /proc/meminfo 2>/dev/null)
+          temp=$(
+            {
+              for hwmon in /sys/class/hwmon/hwmon*; do
+                [ -r "$hwmon/name" ] || continue
+                if cat "$hwmon/name" 2>/dev/null | grep -Eqx 'coretemp|k10temp|zenpower|cpu_thermal|soc_thermal|acpitz'; then
+                  cat "$hwmon"/temp*_input 2>/dev/null
+                fi
+              done
+              for zone in /sys/class/thermal/thermal_zone*; do
+                [ -r "$zone/type" ] || continue
+                if cat "$zone/type" 2>/dev/null | grep -Eqx 'x86_pkg_temp|cpu-thermal|cpu_thermal|soc_thermal|TCPU|acpitz'; then
+                  cat "$zone/temp" 2>/dev/null
+                fi
+              done
+            } | awk '$1 > 0 { v = $1 / 1000; if (v > max) max = v } END { if (max > 0 && max < 150) printf "%.0f", max }'
+          )
+          for supply in /sys/class/power_supply/BAT*; do
+            if [ -r "$supply/capacity" ]; then
+              battery=$(cat "$supply/capacity" 2>/dev/null)
+              battery_state=$(cat "$supply/status" 2>/dev/null | tr 'A-Z' 'a-z')
+              break
+            fi
+          done
+          if command -v systemctl >/dev/null 2>&1; then
+            failed_units=$(systemctl --failed --no-legend --plain 2>/dev/null | grep -c . || true)
+          fi
+          top_process=$(ps -eo etimes=,comm=,%cpu= --sort=-%cpu 2>/dev/null | awk '$1 >= 10 && $3 >= 1 {printf "%s %.0f%%", $2, $3; exit}')
+        fi
         printf 'OS=%s\nBOOT=%s\nDISK=%s\nLOAD=%s\nMEM=%s\n' "$os" "$boot" "$disk" "$load" "$mem"
+        printf 'CPUS=%s\nSWAP=%s\nTEMP=%s\nBATTERY=%s\nBATTERY_STATE=%s\nFAILED_UNITS=%s\nTOP=%s\n' "$cpus" "$swap" "$temp" "$battery" "$battery_state" "$failed_units" "$top_process"
         ) &
         """
         let codexFacts = """
@@ -4126,11 +4395,32 @@ public enum RemoteCommandBuilder {
         if [ -n "$codex_versions" ]; then printf '%s\n' "$codex_versions"; else printf 'CODEX=not-installed\n'; fi
         ) &
         """
+        let claudeFacts = """
+        (
+        if [ -n "${ZSH_VERSION:-}" ]; then setopt NULL_GLOB 2>/dev/null || true; fi
+        claude_candidates=$(
+          command -v claude 2>/dev/null || true
+          for candidate in "$HOME/.local/bin/claude" "$HOME/.claude/local/claude" "$HOME/.npm-global/bin/claude" /opt/homebrew/bin/claude /usr/local/bin/claude "$HOME/.local/share/mise/shims/claude"; do
+            if [ -x "$candidate" ]; then printf '%s\n' "$candidate"; fi
+          done
+          for candidate in "$HOME"/.nvm/versions/node/*/bin/claude; do
+            if [ -x "$candidate" ]; then printf '%s\n' "$candidate"; fi
+          done
+        )
+        claude_versions=$(
+          printf '%s\n' "$claude_candidates" | awk 'NF && !seen[$0]++' | while IFS= read -r claude_bin; do
+            claude_version=$("$claude_bin" --version 2>/dev/null | sed -n '1p' | tr -d '\r')
+            if [ -n "$claude_version" ]; then printf 'CLAUDE=%s\n' "$claude_version"; else printf 'CLAUDE=unavailable\n'; fi
+          done
+        )
+        if [ -n "$claude_versions" ]; then printf '%s\n' "$claude_versions"; else printf 'CLAUDE=not-installed\n'; fi
+        ) &
+        """
 
         let concurrentServices = services.map { service in
             "(\n\(serviceCommand(service))\n) &"
         }
-        return ([marker] + concurrentServices + [platformFacts, codexFacts, "wait"]).joined(separator: "\n")
+        return ([marker] + concurrentServices + [platformFacts, codexFacts, claudeFacts, "wait"]).joined(separator: "\n")
     }
 
     private static func serviceCommand(_ service: ServiceKind) -> String {
@@ -4152,10 +4442,51 @@ public enum RemoteCommandBuilder {
             """
         case .samba:
             return """
-            if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet smbd 2>/dev/null; then printf 'SERVICE=samba|healthy|File sharing active\n'
+            if command -v systemctl >/dev/null 2>&1 && { systemctl is-active --quiet smbd 2>/dev/null || systemctl is-active --quiet smb 2>/dev/null; }; then printf 'SERVICE=samba|healthy|File sharing active\n'
             else printf 'SERVICE=samba|stopped|File sharing inactive\n'; fi
             """
+        case .qbitVPN:
+            return """
+            if ! command -v systemctl >/dev/null 2>&1; then
+              printf 'SERVICE=qbit-vpn|unavailable|Service manager unavailable\n'
+            elif systemctl is-active --quiet qbit-tailscale-netns.service 2>/dev/null \
+                && systemctl is-active --quiet tailscaled-qbit.service 2>/dev/null \
+                && systemctl is-active --quiet qbittorrent-tailscale.service 2>/dev/null; then
+              qbit_watchdog_result=$(systemctl show -p Result --value qbit-tailscale-watchdog.service 2>/dev/null || true)
+              if ! systemctl is-active --quiet qbit-tailscale-watchdog.timer 2>/dev/null \
+                  || [ "$qbit_watchdog_result" != "success" ]; then
+                printf 'SERVICE=qbit-vpn|degraded|VPN route check unavailable\n'
+              elif command -v curl >/dev/null 2>&1 \
+                  && curl -fsS --max-time 2 http://127.0.0.1:8080/ >/dev/null 2>&1; then
+                printf 'SERVICE=qbit-vpn|healthy|VPN route verified\n'
+              else
+                printf 'SERVICE=qbit-vpn|degraded|VPN active; Web UI unavailable\n'
+              fi
+            elif systemctl is-active --quiet qbitvpn-netns.service 2>/dev/null; then
+              printf 'SERVICE=qbit-vpn|healthy|VPN namespace active\n'
+            elif systemctl list-unit-files --no-legend 2>/dev/null | grep -Eq '^(qbit-tailscale-netns|tailscaled-qbit|qbittorrent-tailscale|qbitvpn-netns)\\.service'; then
+              printf 'SERVICE=qbit-vpn|stopped|Protected service inactive\n'
+            else
+              printf 'SERVICE=qbit-vpn|unavailable|VPN service not configured\n'
+            fi
+            """
+        case .udacity:
+            return UdacityServiceProbe.shellCommand()
         }
+    }
+}
+
+public enum ReleaseFeedRequestBuilder {
+    public static func make(url: URL, accept: String, timeout: TimeInterval = 8) -> URLRequest {
+        var request = URLRequest(
+            url: url,
+            cachePolicy: .reloadIgnoringLocalCacheData,
+            timeoutInterval: timeout
+        )
+        request.setValue(accept, forHTTPHeaderField: "Accept")
+        request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        request.setValue("no-cache", forHTTPHeaderField: "Pragma")
+        return request
     }
 }
 
@@ -4291,6 +4622,36 @@ public enum CodexUpdateFailureReconciler {
     }
 }
 
+/// Retires saved Codex operation results that later installs have overtaken.
+///
+/// A finished batch stays on screen as a "saved operation result" until it is cleared, so a row
+/// could keep saying "Codex 0.156.1 is current" weeks after the standalone installer moved the
+/// host to a newer release. Once a live probe reports a newer installed version than the result
+/// recorded, the result is stale and must not be shown as the host's Codex state.
+public enum CodexUpdateResultReconciler {
+    public static let supersededSuffix = "updated since this result"
+
+    /// The Codex version a saved per-host detail recorded, e.g. "0.156.1" from "Codex 0.156.1 is current".
+    public static func recordedVersion(inDetail detail: String) -> String? {
+        guard let match = detail.firstMatch(of: /Codex\s+(\d+\.\d+\.\d+[0-9A-Za-z.\-]*)/) else { return nil }
+        return String(match.1)
+    }
+
+    /// True when the live installed version is newer than the version the saved detail recorded.
+    public static func isSuperseded(detail: String, installedVersion: String?) -> Bool {
+        guard let recorded = recordedVersion(inDetail: detail), let installedVersion else { return false }
+        return CodexReleaseChecker.isUpdateAvailable(installedVersion: recorded, latestVersion: installedVersion)
+    }
+
+    public static func supersededDetail(installedVersion: String) -> String {
+        "Codex \(installedVersion) is current · \(supersededSuffix)"
+    }
+
+    public static func isSupersededDetail(_ detail: String) -> Bool {
+        detail.hasSuffix(supersededSuffix)
+    }
+}
+
 public enum CodexUpdateResultPresentation {
     public static func summary(
         verifiedCount: Int,
@@ -4355,15 +4716,6 @@ public enum LinuxUpdateState: String, Codable, Sendable {
     case offline
     case unsupported
     case failed
-}
-
-public enum LinuxUpdateCheckRetryPolicy {
-    public static let maximumRetryCount = 1
-
-    public static func shouldRetry(state: LinuxUpdateState, completedRetryCount: Int) -> Bool {
-        guard completedRetryCount < maximumRetryCount else { return false }
-        return state == .offline || state == .failed
-    }
 }
 
 public struct LinuxUpdateSnapshot: Codable, Equatable, Sendable {
@@ -4880,7 +5232,7 @@ public enum ObserverStatusCommandBuilder {
     public static func build() -> String {
         """
         printf 'FLEETLIGHT_OBSERVER_STATUS\n'
-        status_file="$HOME/Library/Application Support/Fleetlight Public/observer-status.json"
+        status_file="$HOME/Library/Application Support/Fleetlight/observer-status.json"
         if [ ! -r "$status_file" ]; then
           printf 'STATUS:missing\n'
           exit 4
@@ -5174,6 +5526,12 @@ public enum UpdateMachineFilterMatcher {
     }
 }
 
+public enum LinuxUpdateCheckRetryPolicy {
+    public static func shouldRetry(state: LinuxUpdateState) -> Bool {
+        state == .offline || state == .failed
+    }
+}
+
 public enum LinuxUpdateRecoveryPlanner {
     public static func hostsToRecheck(
         hosts: [FleetHost],
@@ -5236,8 +5594,7 @@ public enum LinuxUpdateCheckCommandBuilder {
           exit 3
         fi
 
-        distribution=$(awk -F= '/^PRETTY_NAME=/{value=$2; gsub(/^"|"$/,"",value); print value; exit}' /etc/os-release 2>/dev/null)
-        [ -n "$distribution" ] || distribution=$(uname -s)
+        \(linuxDistributionFacts)
         printf 'DISTRIBUTION:%s\nKERNEL:%s\n' "$distribution" "$(uname -r 2>/dev/null)"
 
         if [ "$refresh_metadata" -eq 0 ]; then
@@ -5256,7 +5613,7 @@ public enum LinuxUpdateCheckCommandBuilder {
         package_file=$(mktemp /tmp/fleetlight-linux-packages.XXXXXX)
         metadata_log=$(mktemp /tmp/fleetlight-linux-metadata.XXXXXX)
         package_audit_log=$(mktemp /tmp/fleetlight-linux-audit.XXXXXX)
-        cleanup_linux_check() { rm -f "$package_file" "$package_file.clean" "$package_file.user" "$package_file.system" "$metadata_log" "$package_audit_log" "$package_file.aur" "$package_file.mise" "$package_file.migrations"; [ -z "${pacman_check_db:-}" ] || rm -rf "$pacman_check_db"; }
+        cleanup_linux_check() { rm -f "$package_file" "$package_file.clean" "$package_file.plan" "$package_file.installable" "$package_file.filtered" "$package_file.user" "$package_file.system" "$metadata_log" "$package_audit_log" "$package_file.aur" "$package_file.mise" "$package_file.migrations"; [ -z "${pacman_check_db:-}" ] || rm -rf "$pacman_check_db"; }
         trap cleanup_linux_check EXIT
         package_manager=
         package_count=0
@@ -5283,6 +5640,14 @@ public enum LinuxUpdateCheckCommandBuilder {
             exit 5
           fi
           tail -n +2 "$package_file.clean" >"$package_file"
+          # Count only packages apt would install right now. Ubuntu phased updates are
+          # listed by `apt list --upgradable` but deferred by `apt-get upgrade`, so counting
+          # them disagreed with the machines' own Fleetlight checks (2026-10-09).
+          if apt-get -s full-upgrade >"$package_file.plan" 2>/dev/null; then
+            awk '/^Inst /{print $2}' "$package_file.plan" | sort -u >"$package_file.installable"
+            awk -F/ 'NR==FNR {want[$1]=1; next} ($1 in want)' "$package_file.installable" "$package_file" >"$package_file.filtered"
+            mv "$package_file.filtered" "$package_file"
+          fi
           package_count=$(grep -c . "$package_file" 2>/dev/null || true)
           security_count=$(grep -c -- '-security' "$package_file" 2>/dev/null || true)
           head -n 12 "$package_file" | while IFS= read -r line; do
@@ -5405,7 +5770,7 @@ public enum LinuxUpdateCheckCommandBuilder {
           flatpak_count=$((flatpak_user_count + flatpak_system_count))
         fi
         printf 'FLATPAK_COUNT:%s\n' "$flatpak_count"
-        if [ -f /var/run/reboot-required ]; then printf 'REBOOT:required\n'; else printf 'REBOOT:not-required\n'; fi
+        \(linuxRestartCheck("REBOOT:"))
         printf 'STATUS:ok\n'
         """
     }
@@ -5470,7 +5835,7 @@ public enum LinuxUpdateCheckParser {
             flatpakUpdateCount: flatpakCount,
             availablePackages: packages,
             rebootRequired: rebootRequired,
-            restartCheckedAt: checkedAt,
+            restartCheckedAt: lines.contains("REBOOT:unknown") ? nil : checkedAt,
             checkedAt: checkedAt,
             detail: detail
         )
@@ -5549,7 +5914,7 @@ public enum LinuxUpdateCommandBuilder {
         fi
 
         update_log=$(mktemp /tmp/fleetlight-linux-update.XXXXXX)
-        cleanup_linux_update() { rm -f "$update_log"; [ -z "${omarchy_adapter:-}" ] || rm -rf "$omarchy_adapter"; }
+        cleanup_linux_update() { rm -f "$update_log"; }
         trap cleanup_linux_update EXIT
         status=0
         emit_update_error() {
@@ -5638,7 +6003,7 @@ public enum LinuxUpdateCommandBuilder {
           [ "$flatpak_system_ok" -eq 1 ] || status=1
         fi
 
-        if [ -f /var/run/reboot-required ]; then printf 'REBOOT:required\n'; else printf 'REBOOT:not-required\n'; fi
+        \(linuxRestartCheck("REBOOT:"))
         if [ "$status" -eq 0 ]; then printf 'UPDATE:ok\n'; exit 0; fi
         tail -n 20 "$update_log" 2>/dev/null || true
         printf 'UPDATE:failed\n'
@@ -5659,7 +6024,7 @@ public enum LinuxUpdateParser {
             return LinuxUpdateOutcome(status: .offline, rebootRequired: rebootRequired, detail: "Machine went offline")
         }
         if lines.contains("UPDATE:privilege-required") {
-            return LinuxUpdateOutcome(status: .failed, rebootRequired: rebootRequired, detail: lines.contains("ERROR:Omarchy sudo validation requires local authentication") ? "Omarchy requires sudo validation authorization (FIDO/password)" : "Passwordless sudo is required")
+            return LinuxUpdateOutcome(status: .failed, rebootRequired: rebootRequired, detail: "Passwordless sudo is required")
         }
         if result.exitCode == 0, lines.contains("UPDATE:ok") {
             return LinuxUpdateOutcome(status: .succeeded, rebootRequired: rebootRequired, detail: rebootRequired ? "Update completed · restart required" : "Update completed")
@@ -5694,6 +6059,9 @@ public enum LinuxUpdateParser {
                 return "Package \(package) could not be configured (dpkg)"
             }
             return "Package configuration failed (dpkg)"
+        }
+        if lowercased.contains("error_kind:omarchy-missing") {
+            return "Omarchy is installed but its native updater is missing"
         }
         if lowercased.contains("error_kind:package-manager-busy") {
             return "Package manager is busy · try again when the other update finishes"
@@ -5799,11 +6167,7 @@ public enum LinuxRestartRequirementCommandBuilder {
           printf 'RESTART_REQUIREMENT:not-linux\n'
           exit 3
         fi
-        if [ -f /var/run/reboot-required ]; then
-          printf 'RESTART_REQUIREMENT:required\n'
-        else
-          printf 'RESTART_REQUIREMENT:not-required\n'
-        fi
+        \(linuxRestartCheck("RESTART_REQUIREMENT:"))
         """
     }
 }
@@ -6681,7 +7045,7 @@ public enum CodexDesktopAppUpdateCommandBuilder {
               exit 3
             }
             pacman_check_log="$pacman_work/check.log"
-            pacman_update_log="$pacman_work/update.log"
+            update_log="$pacman_work/update.log"
             cleanup_pacman_update() { rm -rf "$pacman_work"; }
             trap cleanup_pacman_update EXIT HUP INT TERM
             CHECKUPDATES_DB="$pacman_work/db" checkupdates --nocolor >"$pacman_check_log" 2>&1
@@ -6715,8 +7079,10 @@ public enum CodexDesktopAppUpdateCommandBuilder {
             main_pattern='^/usr/lib/chatgpt/ChatGPT([[:space:]]|$)'
             was_running=0
             if pgrep -f "$main_pattern" >/dev/null 2>&1; then was_running=1; fi
-            if ! sudo -n pacman -Syu --noconfirm >"$pacman_update_log" 2>&1; then
-              tail -n 12 "$pacman_update_log" 2>/dev/null || true
+            run_privileged() { sudo -n "$@"; }
+            status=0
+            \(OmarchyCommands.install)
+            if [ "$status" -ne 0 ]; then
               printf 'UPDATE:install-failed\nVERIFY:failed\n'
               exit 3
             fi
@@ -7080,7 +7446,9 @@ public enum CodexDesktopAppUpdateParser {
             let prefix = platform == .linux ? "Updated ChatGPT desktop app to" : "Updated Codex app to"
             var detail = versionDetail(prefix: prefix, version: activeVersion, build: activeBuild)
             if provider == .linuxPacman, lines.contains("SYSTEM_UPGRADE:1") {
-                detail += " · full pacman system upgrade completed"
+                detail += lines.contains("SYSTEM_UPDATER:omarchy")
+                    ? " · Omarchy system update completed"
+                    : " · full pacman system upgrade completed"
             }
             if lines.contains("RELAUNCH:failed") {
                 return outcome(
@@ -7132,9 +7500,18 @@ public enum CodexDesktopAppUpdateParser {
             return outcome(.failed, activeVersion, activeBuild, "The ChatGPT package candidate could not be compared safely", platform, provider, availableVersion)
         }
         if lines.contains("UPDATE:install-failed") {
-            let detail = provider == .linuxPacman
-                ? "The pacman system upgrade failed; ChatGPT could not be verified as updated"
-                : "The ChatGPT package update failed; the installed version was preserved"
+            let detail: String
+            if lines.contains("ERROR_KIND:omarchy-missing") {
+                detail = "Omarchy is installed but its native updater is missing"
+            } else if lines.contains("ERROR_KIND:package-manager-busy") {
+                detail = "Another Omarchy update is running. Check again when it finishes."
+            } else if lines.contains("SYSTEM_UPDATER:omarchy") {
+                detail = "The Omarchy update failed before Fleetlight could verify ChatGPT"
+            } else if provider == .linuxPacman {
+                detail = "The pacman system upgrade failed before Fleetlight could verify ChatGPT"
+            } else {
+                detail = "The ChatGPT package update failed; the installed version was preserved"
+            }
             return outcome(.failed, activeVersion, activeBuild, detail, platform, provider, availableVersion)
         }
         if lines.contains("UPDATE:feed-failed") {
@@ -7215,7 +7592,6 @@ public enum CodexDesktopAppUpdateParser {
             || message.contains("network is unreachable")
     }
 }
-
 
 public enum FleetReportBuilder {
     public static func build(

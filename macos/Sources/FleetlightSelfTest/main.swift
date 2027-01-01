@@ -2,6 +2,19 @@ import Darwin
 import Foundation
 import FleetlightCore
 
+// Scripts/test_omarchy_checks.py exercises the actual generated commands with local stubs.
+if CommandLine.arguments.dropFirst().elementsEqual(["--print-update-commands"]) {
+    let commands = [
+        "check": LinuxUpdateCheckCommandBuilder.build(),
+        "system": LinuxUpdateCommandBuilder.build(),
+        "desktop": CodexDesktopAppUpdateCommandBuilder.build(),
+        "restart": LinuxRestartRequirementCommandBuilder.build(),
+        "probe": RemoteCommandBuilder.build(services: [.tailscale]),
+    ]
+    FileHandle.standardOutput.write(try JSONEncoder().encode(commands))
+    exit(0)
+}
+
 private final class Harness {
     private(set) var count = 0
 
@@ -70,9 +83,9 @@ struct LegacyObserverStatusSnapshot: Decodable {
 }
 
 private let test = Harness()
-test.require(FleetlightVersion.displayLabel(version: "1.32", build: "36") == "v1.32 (36)", "app version labels should show both release and build")
-test.require(FleetlightVersion.displayLabel(version: "1.32", build: nil) == "v1.32", "app version labels should support a missing build")
-test.require(FleetlightVersion.displayLabel(version: nil, build: "36") == "Build 36", "app version labels should support a build-only bundle")
+test.require(FleetlightVersion.displayLabel(version: "4.16", build: "54") == "v4.16 (54)", "app version labels should show both release and build")
+test.require(FleetlightVersion.displayLabel(version: "4.16", build: nil) == "v4.16", "app version labels should support a missing build")
+test.require(FleetlightVersion.displayLabel(version: nil, build: "54") == "Build 54", "app version labels should support a build-only bundle")
 test.require(FleetlightVersion.displayLabel(version: "  ", build: nil) == "Development", "app version labels should identify unbundled development runs")
 test.require(
     SettingsWindowPresentationPolicy.steps(hasReusableWindow: false) == [
@@ -147,7 +160,7 @@ test.require(
     LaunchAtLoginAgentPolicy.specification(bundleIdentifier: "app.fleetlight.test", applicationPath: "/tmp/Fleetlight") == nil,
     "the startup agent should reject an unbundled executable"
 )
-test.require(FleetObserver.displayName(localizedName: " studio ", hostname: "provider.example.net") == "studio", "observer identity should prefer the localized Mac name")
+test.require(FleetObserver.displayName(localizedName: " laptop-mac ", hostname: "provider.example.net") == "laptop-mac", "observer identity should prefer the localized Mac name")
 test.require(FleetObserver.displayName(localizedName: nil, hostname: "workstation.example.net") == "workstation", "observer identity should shorten DNS hostnames")
 test.require(FleetObserver.displayName(localizedName: " ", hostname: nil) == "This Mac", "observer identity should provide a safe fallback")
 let route = SSHRoute(alias: "example-via-relay", displayName: "Via Relay")
@@ -156,6 +169,7 @@ let verified = CommandResult(
     stdout: """
     FLEETLIGHT_OK
     OS=Linux
+    OS_RELEASE=Linux Mint 22.3
     BOOT=2026-07-11 08:12:03
     CODEX=codex-cli 0.137.0
     CODEX=codex-cli 0.144.2
@@ -186,6 +200,109 @@ verifiedSnapshot.pingJitterMilliseconds = 6
 verifiedSnapshot.packetLossPercent = 0
 test.require(verifiedSnapshot.state == .online, "verified probe should be online")
 test.require(verifiedSnapshot.operatingSystem == "Linux", "OS should be parsed")
+test.require(verifiedSnapshot.systemDisplayName == "Linux Mint 22.3", "machine pages should display the distribution release while keeping the kernel family for routing")
+test.require(HostSnapshot(operatingSystem: "Darwin").systemDisplayName == "macOS", "older Mac readings should use the macOS product name")
+
+do {
+    let label = "macOS 27.3.1-26C91"
+    let scan = """
+        * Label: macOS 27.3.1-26C91
+            Title: macOS 27.3.1, Version: 27.3.1, Size: 3023594KiB, Recommended: YES, Action: restart,
+        """
+    let boot = UUID()
+    let stage = MacUpdateStage(boot: boot, source: "27.3", label: label, phase: .prepared, timestamp: 5000)
+    test.require(MacUpdateStage.candidate(in: scan, from: "27.3") == label &&
+                 MacUpdateStage.candidate(in: scan.replacingOccurrences(of: "* Label", with: "- Label"), from: "27.3") == nil &&
+                 MacUpdateStage.candidate(in: scan.replacingOccurrences(of: "YES", with: "NO"), from: "27.3") == nil &&
+                 MacUpdateStage.candidate(in: scan, from: "26.3") == nil &&
+                 MacUpdateStage.candidate(in: scan, from: "27.3.1") == nil &&
+                 MacUpdateStage.candidate(in: scan, from: "27.4") == nil &&
+                 !MacUpdateStage.eligible("macOS 27.4-26D201a", from: "27.3") &&
+                 !MacUpdateStage.eligible(label + "\n--restart", from: "27.3"),
+                 "automatically select only the recommended, newer, same-major release with a production build")
+    test.require(stage.matches(boot: boot, source: "27.3", now: 5400) &&
+                 !stage.matches(boot: UUID(), source: "27.3", now: 5400) &&
+                 !stage.matches(boot: boot, source: "27.3.1", now: 5400) &&
+                 !stage.matches(boot: boot, source: "27.3", now: 700000) &&
+                 !stage.matches(boot: boot, source: "27.3", now: 4000),
+                 "receipts must belong to the same boot and release and must expire")
+    func output(_ text: String, code: Int32 = 0, timedOut: Bool = false) -> CommandResult {
+        CommandResult(exitCode: code, stdout: text, stderr: "", elapsedMilliseconds: 1, timedOut: timedOut)
+    }
+    let progress = "Downloading: 99.50%\rDownloading: 100.00%\r"
+    test.require(MacUpdateStage.downloaded(output(progress + "Downloaded: macOS 27.3.1"), label: label) &&
+                 MacUpdateStage.downloaded(output("Downloaded macOS 27.3.1"), label: label) &&
+                 !MacUpdateStage.downloaded(output("Downloaded: macOS 27.4"), label: label) &&
+                 !MacUpdateStage.downloaded(output(progress), label: label) &&
+                 !MacUpdateStage.downloaded(output("Downloaded: macOS 27.3.1", code: 1), label: label),
+                 "a successful process exit or a progress line cannot prove the download")
+    func prepared(_ changes: [String: Any] = [:]) -> MacUpdateStage.PreparedUpdate? {
+        var record: [String: Any] = [
+            "BootedOSVersion": "26C62",
+            "update-asset-attributes": ["OSVersion": "27.3.1", "Build": "26C91"],
+            "is-minor-os-update": true,
+            "system-volume-verify-done": true,
+            "verified-snapshot": "com.apple.os.update-ABC123",
+            "finalized-bootpolicy-changes": false
+        ]
+        record.merge(changes) { _, new in new }
+        let data = try! PropertyListSerialization.data(fromPropertyList: record, format: .binary, options: 0)
+        return MacUpdateStage.PreparedUpdate(record: data, runningBuild: "26C62")
+    }
+    let verified = prepared()
+    test.require(MacUpdateStage.downloaded(output(progress), label: label, prepared: verified) &&
+                 MacUpdateStage.afterInstall(output("Downloaded: macOS 27.3.1\nFailed to authenticate", code: 1)) == .prepared,
+                 "a verified snapshot confirms the progress-only Mac download and still requires Apple approval")
+    test.require(!MacUpdateStage.downloaded(output(progress), label: "macOS 27.3.1-26C92", prepared: verified) &&
+                 !MacUpdateStage.downloaded(output(progress), label: "macOS 27.3.2-26C91", prepared: verified),
+                 "the prepared version and build must both match the requested update")
+    test.require(prepared(["BootedOSVersion": "26C60"]) == nil &&
+                 prepared(["is-minor-os-update": false]) == nil &&
+                 prepared(["system-volume-verify-done": false]) == nil &&
+                 prepared(["verified-snapshot": ""]) == nil &&
+                 prepared(["verified-snapshot": "com.apple.os.update-"]) == nil &&
+                 prepared(["update-asset-attributes": ["OSVersion": "27.3.1"]]) == nil &&
+                 MacUpdateStage.PreparedUpdate(record: Data(), runningBuild: "26C62") == nil,
+                 "reject stale, incomplete, unverified or malformed update records")
+    let truncated = CommandResult(exitCode: 0, stdout: progress, stderr: "", elapsedMilliseconds: 1,
+                                  timedOut: false, outputTruncated: true)
+    test.require([output(progress, code: 1), output(progress, timedOut: true), truncated,
+                  output("No such update\nNo updates are available."), output("Download failed"),
+                  output("Error: Cancelled"), output("Downloaded: macOS 27.4"),
+                  output("Downloaded: macOS 27.4\nDownloaded: macOS 27.3.1")].allSatisfy {
+                     !MacUpdateStage.downloaded($0, label: label, prepared: verified)
+                 }, "an existing snapshot must not override a failed, incomplete or conflicting download result")
+    test.require(MacUpdateStage.afterInstall(output("Please restart your computer to complete the update.")) == .restart &&
+                 MacUpdateStage.afterInstall(output("Please restart your computer", code: 1)) != .restart &&
+                 MacUpdateStage.afterInstall(output("Please restart your computer", timedOut: true)) != .restart &&
+                 MacUpdateStage.afterInstall(output("Failed to authenticate", code: 1)) == .prepared &&
+                 MacUpdateStage.afterInstall(output("Please use --restart to install this update.")) == .prepared &&
+                 MacUpdateStage.afterInstall(output(scan)) != .restart &&
+                 MacUpdateStage.afterInstall(output("No such update")) == .failed,
+                 "only a successful explicit restart request enables a direct restart")
+    let receipt = try! JSONDecoder().decode(MacUpdateStage.self, from: JSONEncoder().encode(stage))
+    let update = receipt.systemUpdate(checkedAt: Date())
+    test.require(receipt == stage && update.restartRequired == false && update.newRelease == "macOS 27.3.1" &&
+                 update.automatic == false, "a downloaded update still needs Apple approval")
+}
+
+func appleUpdateResult(_ stdout: String = "", stderr: String = "", code: Int32 = 0, timedOut: Bool = false) -> MacSoftwareUpdateStatus {
+    MacSoftwareUpdateStatus(result: CommandResult(exitCode: code, stdout: stdout, stderr: stderr, elapsedMilliseconds: 100, timedOut: timedOut))
+}
+test.require(appleUpdateResult("Software Update Tool", stderr: "No new software available.") == .current,
+             "Software Update can report that the Mac is current on stderr")
+test.require(appleUpdateResult("""
+    Software Update found the following new or updated software:
+    * Label: macOS 27.2-26B100
+        Title: macOS 27.2, Version: 27.2, Recommended: YES, Action: restart,
+    - Label: Command Line Tools for Xcode
+    """) == .available(["macOS 27.2-26B100", "Command Line Tools for Xcode"]),
+             "the install action should include recommended and optional Apple updates")
+for unavailable in [appleUpdateResult("Finding available software"), appleUpdateResult(stderr: "No new software available.", code: 1),
+                    appleUpdateResult("* Label: partial", timedOut: true)] {
+    let failed: Bool = if case .failed = unavailable { true } else { false }
+    test.require(failed, "an incomplete or failed scan must not enable Install or claim the Mac is current")
+}
 test.require(verifiedSnapshot.codexVersion == "0.144.2", "newest Codex CLI version should win when duplicate installs exist")
 test.require(verifiedSnapshot.codexDesktopAppVersion == "26.707.62119", "Codex desktop app version should be parsed separately from the CLI")
 test.require(verifiedSnapshot.codexDesktopAppBuild == "5211", "Codex desktop app build should be retained")
@@ -243,10 +360,10 @@ let host = FleetHost(
 let report = FleetReportBuilder.build(
     hosts: [host],
     snapshots: [host.id: verifiedSnapshot],
-    observerName: "studio",
-    appVersion: "v1.17 (21)"
+    observerName: "laptop-mac",
+    appVersion: "v4.1 (39)"
 )
-test.require(report.contains("Observer: studio · Fleetlight v1.17 (21)"), "reports should identify their observer and Fleetlight build")
+test.require(report.contains("Observer: laptop-mac · Fleetlight v4.1 (39)"), "reports should identify their observer and Fleetlight build")
 test.require(report.contains("Example [example]: Online"), "report should identify the host")
 test.require(report.contains("Codex 0.144.2"), "report should include the current Codex CLI version")
 test.require(report.contains("Codex app 26.707.62119 (build 5211)"), "report should include the Codex desktop app version")
@@ -640,7 +757,7 @@ test.require(
     "Linux filters should match summary states while allowing restart to overlap package currency"
 )
 
-let command = RemoteCommandBuilder.build(services: [.tailscale, .plex, .samba])
+let command = RemoteCommandBuilder.build(services: [.tailscale, .plex, .qbitVPN])
 test.require(command.hasPrefix("printf 'FLEETLIGHT_OK"), "remote command should emit the verification marker before metrics")
 test.require(command.contains("CODEX=%s"), "remote command should emit Codex CLI status")
 test.require(command.contains("CODEX_APP_VERSION=%s"), "remote command should emit the signed Codex desktop app version on macOS")
@@ -659,10 +776,163 @@ test.require(command.contains("!seen[$0]++"), "remote command should avoid probi
 test.require(command.contains("SERVICE=tailscale"), "remote command should include Tailscale")
 test.require(command.contains("BackendState") && command.contains("KeyExpiry"), "Tailscale checks should inspect backend login state and key expiry")
 test.require(command.contains("SERVICE=plex"), "remote command should include Plex")
-test.require(command.contains("SERVICE=samba"), "remote command should include Samba")
+test.require(command.contains("SERVICE=qbit-vpn"), "remote command should include qBittorrent VPN")
+test.require(
+    command.contains("qbit-tailscale-netns.service")
+        && command.contains("tailscaled-qbit.service")
+        && command.contains("qbittorrent-tailscale.service"),
+    "qBittorrent VPN checks should verify the current protected service stack"
+)
+test.require(
+    command.contains("qbit-tailscale-watchdog.timer")
+        && command.contains("qbit-tailscale-watchdog.service")
+        && command.contains("http://127.0.0.1:8080/"),
+    "qBittorrent VPN checks should verify the route watchdog and Web UI"
+)
+test.require(command.contains("qbitvpn-netns.service"), "qBittorrent VPN checks should retain the legacy namespace fallback")
 test.require(!command.contains("SERVICE=docker"), "remote command should exclude unconfigured services")
 test.require(command.range(of: "SERVICE=tailscale")!.lowerBound < command.range(of: "os=$(uname -s)")!.lowerBound, "service checks should launch before slower platform facts")
 test.require(command.hasSuffix("wait"), "remote command should wait for all concurrent fact and service checks")
+test.requireValidShell(command, "remote health command should remain valid POSIX shell")
+test.require(
+    command.contains("CLAUDE=") && command.contains("FAILED_UNITS=") && command.contains("BATTERY_STATE=") && command.contains("TOP=") && command.contains("vm.swapusage"),
+    "remote health command should collect Claude CLI versions, failed units, battery, busiest process and swap"
+)
+
+// Agent quota parsing (shared with fleetlight-linux's agents.py)
+let codexLimits: [String: Any] = [
+    "planType": "pro",
+    "primary": ["usedPercent": 12.4, "windowDurationMins": 300, "resetsAt": 1_760_000_000],
+    "secondary": ["usedPercent": 61, "windowDurationMins": 10080, "resetsAt": 1_760_300_000],
+]
+let codexWindows = AgentQuotaParser.codexWindows(rateLimits: codexLimits)
+let codexAllowance = CodexAllowance(result: [
+    "rateLimitResetCredits": ["availableCount": 3, "credits": [["id": "one-of-three"]]] as [String: Any],
+    "rateLimits": ["credits": ["unlimited": false, "hasCredits": true, "balance": "12345.6789000"] as [String: Any]]
+])
+test.require(codexAllowance?.resets == 3 && codexAllowance?.credits?.formatted(locale: Locale(identifier: "en_US")) == "12,345.68",
+             "Codex uses the complete reset count and formats its fractional credit balance")
+let zeroAllowance = CodexAllowance(result: try JSONSerialization.jsonObject(with: Data(
+    #"{"rateLimitResetCredits":{"availableCount":0,"credits":null},"rateLimits":{"credits":{"balance":0,"hasCredits":false}}}"#.utf8
+)) as! [String: Any])
+test.require(zeroAllowance?.resets == 0 && zeroAllowance?.credits == .balance(0), "Reported zeros are real balances")
+let unlimitedAllowance = CodexAllowance(result: ["rateLimits": ["credits": ["unlimited": true, "balance": "0"] as [String: Any]]])
+test.require(unlimitedAllowance?.resets == nil && unlimitedAllowance?.credits == .unlimited, "Unlimited credits override the balance")
+test.require(CodexAllowance(result: ["rateLimitResetCredits": ["availableCount": 1]])?.resets == 1
+             && CodexAllowance(result: ["rateLimits": codexLimits]) == nil,
+             "Reset counts and windows are independent and older clients omit balances")
+let invalidAllowance = CodexAllowance(result: ["rateLimitResetCredits": ["availableCount": false],
+                                             "rateLimits": ["credits": ["balance": "nan"]]])
+test.require(invalidAllowance == nil && CodexAllowance(result: ["rateLimitResetCredits": ["availableCount": -2],
+                                                               "rateLimits": ["credits": ["balance": true]]]) == nil,
+             "Malformed balances must not be presented as numbers")
+test.require(CodexAllowance.Credits.balance(0.002).formatted(locale: Locale(identifier: "en_US")) == "<0.01",
+             "A small positive credit balance must not be shown as zero")
+let expiryNow = AgentQuotaParser.date(fromISO: "2026-12-01T12:00:00Z")!
+let athensZone = TimeZone(identifier: "Europe/Athens")!
+let resetDeadline = AgentQuotaParser.date(fromISO: "2026-12-20T09:30:00Z")!
+let resetSeconds = Int(resetDeadline.timeIntervalSince1970)
+let nextYearSeconds = Int(AgentQuotaParser.date(fromISO: "2027-01-03T11:00:00Z")!.timeIntervalSince1970)
+func sampleResets(_ count: Int, _ details: [[String: Any]]) -> CodexAllowance? {
+    CodexAllowance(result: ["rateLimitResetCredits": ["availableCount": count, "credits": details] as [String: Any]])
+}
+let expiringReset: [String: Any] = ["status": "available", "expiresAt": resetSeconds]
+let singleGrant = sampleResets(1, [expiringReset, ["status": "redeemed", "expiresAt": resetSeconds - 60]])
+test.require(singleGrant?.resetExpiry(at: expiryNow, timeZone: athensZone)?.label == "Expires 20 Dec 11:30",
+             "Only an available banked reset supplies a deadline, displayed in local time")
+test.require(singleGrant?.resetsLeft(at: resetDeadline) == 0 && singleGrant?.resetExpiry(at: resetDeadline) == nil,
+             "A reset stops being available at its deadline, even between quota polls")
+let mixedGrants = sampleResets(5, [["status": "available", "expiresAt": nextYearSeconds], expiringReset, expiringReset,
+                                  ["status": "available", "expiresAt": NSNull()]])
+let mixedExpiry = mixedGrants?.resetExpiry(at: expiryNow, timeZone: athensZone)
+test.require(mixedExpiry?.label == "2 expire 20 Dec 11:30" && mixedExpiry?.help.contains("3 January 2027") == true
+             && mixedExpiry?.help.contains("No expiry for 1") == true && mixedExpiry?.help.split(separator: "\n").count == 3,
+             "List only confirmed reset details in the tooltip when the provider caps the list")
+test.require(mixedGrants?.resetsLeft(at: resetDeadline) == 3
+             && mixedGrants?.resetExpiry(at: resetDeadline, timeZone: athensZone)?.label == "1 expires 3 Jan 2027 13:00",
+             "Roll forward to the next date without losing omitted or non-expiring resets")
+test.require(sampleResets(1, [["status": "available", "expiresAt": NSNull()]])?.resetExpiry(at: expiryNow)?.label == "No expiry"
+             && codexAllowance?.resetExpiry(at: expiryNow) == nil,
+             "Only explicit null on a reset confirms it does not expire")
+let malformedGrants = sampleResets(4, [["status": "available", "expiresAt": true], ["status": "available", "expiresAt": -1],
+                                       ["status": "available", "expiresAt": 1_800_000_000_000], ["status": "available"]])
+test.require(malformedGrants?.resetsLeft(at: expiryNow) == 4 && malformedGrants?.resetExpiry(at: expiryNow) == nil,
+             "Invalid and missing timestamps cannot age out an available reset")
+test.require(zeroAllowance?.resetExpiry(at: expiryNow) == nil && zeroAllowance?.creditExpiry(at: expiryNow) == nil
+             && unlimitedAllowance?.creditExpiry(at: expiryNow) == nil, "Zero and unlimited balances need no expiry labels")
+let separateDates = CodexAllowance(result: [
+    "rateLimitResetCredits": ["availableCount": 1, "credits": [expiringReset]] as [String: Any],
+    "rateLimits": ["primary": ["resetsAt": resetSeconds + 60], "credits": ["balance": "42"]]
+])
+test.require(separateDates?.credits == .balance(42) && separateDates?.creditExpiry(at: expiryNow) == nil
+             && separateDates?.resetExpiry(at: expiryNow, timeZone: athensZone)?.label == "Expires 20 Dec 11:30",
+             "Keep the credit balance and banked reset date visible without a credit expiry line")
+let datedCredits = CodexAllowance(result: ["rateLimits": ["credits": ["balance": 42, "expiresAt": nextYearSeconds]]])
+test.require(datedCredits?.creditExpiry(at: expiryNow, timeZone: athensZone)?.label == "Expires 3 Jan 2027 13:00",
+             "An explicit balance deadline is independent of banked resets")
+test.require(
+    codexWindows.map(\.label) == ["5h", "weekly"] && codexWindows.map(\.remainingPercent) == [88, 39]
+        && codexWindows[1].resetAt == Date(timeIntervalSince1970: 1_760_300_000),
+    "Codex rate limits should become 5h and weekly windows with remaining percentages"
+)
+test.require(AgentQuotaParser.windowLabel(minutes: 1440) == "daily" && AgentQuotaParser.windowLabel(minutes: 120) == "2h" && AgentQuotaParser.windowLabel(minutes: nil) == "window", "window labels")
+test.require(
+    AgentQuotaParser.codexProductName(subscription: ["entitlement": ["subscription_plan": "chatgptprolite"]]) == "Pro $100"
+        && AgentQuotaParser.codexRenewal(subscription: ["entitlement": ["cancels_at": "2026-11-13T00:00:00Z"]])?.ends == true
+        && AgentQuotaParser.codexRenewal(subscription: ["entitlement": ["renews_at": "2026-11-13T00:00:00Z"]])?.ends == false,
+    "Codex subscription payloads should name the product and the renewal"
+)
+let claudeUsage: [String: Any] = [
+    "five_hour": ["utilization": 20, "resets_at": "2026-10-15T03:00:00Z"],
+    "seven_day": ["utilization": 55.5, "resets_at": "2026-10-20T14:42:00Z"],
+    "limits": [["kind": "weekly_scoped", "percent": 10, "resets_at": "2026-10-20T14:42:00Z", "scope": ["model": ["display_name": "Fable"]]]],
+]
+let claudeWindows = AgentQuotaParser.claudeWindows(usage: claudeUsage)
+test.require(
+    claudeWindows.map(\.label) == ["5h", "weekly", "weekly Fable"] && claudeWindows.map(\.remainingPercent) == [80, 44, 90],
+    "Claude usage should become shared windows plus model-scoped weekly windows"
+)
+test.require(
+    AgentQuotaParser.claudePlanName(subscription: "max", tier: "default_claude_max_20x") == "Max 20x $200"
+        && AgentQuotaParser.claudePlanName(subscription: "claude_pro", tier: nil) == "Pro $20"
+        && AgentQuotaParser.claudePlanName(subscription: nil, tier: nil) == nil,
+    "Claude plan names"
+)
+let claudeCredentialJSON = Data(#"{"claudeAiOauth":{"accessToken":"sk-ant-oat01-test","expiresAt":1760000000000,"subscriptionType":"max","rateLimitTier":"default_claude_max_5x"}}"#.utf8)
+let claudeCredentials = ClaudeCredentials.parse(claudeCredentialJSON)
+test.require(
+    claudeCredentials?.accessToken == "sk-ant-oat01-test" && claudeCredentials?.rateLimitTier == "default_claude_max_5x"
+        && claudeCredentials?.isExpired(now: Date(timeIntervalSince1970: 1_760_000_001)) == true
+        && claudeCredentials?.isExpired(now: Date(timeIntervalSince1970: 1_759_000_000)) == false
+        && ClaudeCredentials.parse(Data("{}".utf8)) == nil,
+    "Claude Code keychain credentials should parse and report expiry"
+)
+test.require(CodexAuth.parse(Data(#"{"tokens":{"access_token":"t","account_id":"a"}}"#.utf8))?.accountID == "a" && CodexAuth.parse(Data("{}".utf8)) == nil, "Codex auth.json parsing")
+let renewal = AgentQuotaParser.claudeRenewal(
+    profile: ["organization": ["subscription_status": "active", "subscription_created_at": "2026-01-31T10:00:00Z"]],
+    now: Date(timeIntervalSince1970: 1_791_536_000) // 2026-10-09
+)
+test.require(renewal?.estimated == true && renewal.map { Calendar(identifier: .gregorian).component(.month, from: $0.at) } == 10, "Claude renewal is the subscription start day in the coming month")
+let quotaDescription = AgentQuotaParser.describe(
+    AgentQuotaWindow(label: "5h", remainingPercent: 88, resetAt: Date(timeIntervalSince1970: 1_760_007_200)),
+    now: Date(timeIntervalSince1970: 1_760_000_000)
+)
+test.require(quotaDescription.hasPrefix("88% 5h · 2h · "), "window descriptions carry the countdown: \(quotaDescription)")
+let quotaFeed = MobileFeedDocument(
+    observer: MobileFeedObserver(id: "test", name: "Test", appVersion: "4.55.3"),
+    summary: MobileFeedSummary(total: 0, online: 0, offline: 0, accessIssues: 0, slowConnections: 0, alerts: 0, updatesAvailable: 0, restartRequired: 0),
+    hosts: [],
+    agentQuotas: [AgentQuota(id: "codex", name: "Codex", isAvailable: true, plan: "Pro $100", remainingPercent: 88, detail: "88% 5h", windows: codexWindows, codexAllowance: codexAllowance)]
+)
+if let encodedQuotaFeed = try? MobileFeedCodec.encode(quotaFeed), let decodedQuotaFeed = try? MobileFeedCodec.decode(encodedQuotaFeed) {
+    test.require(decodedQuotaFeed.agentQuotas?.first?.plan == "Pro $100" && decodedQuotaFeed.agentQuotas?.first?.windows.count == 2, "agent quotas round-trip through the mobile feed")
+    test.require(decodedQuotaFeed.agentQuotas?.first?.codexAllowance == nil && !String(decoding: encodedQuotaFeed, as: UTF8.self).contains("12345.6789"),
+                 "Codex balances stay on the Mac")
+} else {
+    test.require(false, "mobile feed with agent quotas should encode and decode")
+}
+let claudeVersion = ProbeParser.preferredClaudeVersion(["unavailable", "2.1.300 (Claude Code)"])
+test.require(claudeVersion == "2.1.300" && ProbeParser.preferredClaudeVersion(["not-installed"]) == nil, "Claude CLI version lines should reduce to the version number")
 let tailscaleCommand = TailscaleServiceProbe.shellCommand()
 test.requireValidShell(tailscaleCommand, "Tailscale health checks should remain valid POSIX shell")
 @MainActor
@@ -693,6 +963,46 @@ let tailscaleSoon = tailscaleProbeOutput(json: "{\"BackendState\":\"Running\",\"
 test.require(tailscaleSoon.contains("SERVICE=tailscale|degraded|Login expires within 7 days"), "an imminent Tailscale key expiry should warn before connectivity is lost")
 let tailscaleHealthy = tailscaleProbeOutput(json: #"{"BackendState":"Running","Self":{"KeyExpiry":"2099-01-01T00:00:00Z"}}"#)
 test.require(tailscaleHealthy.contains("SERVICE=tailscale|healthy|Connected"), "a running Tailscale backend with a valid key should remain healthy")
+let udacityProbeCommand = RemoteCommandBuilder.build(services: [.udacity])
+test.require(udacityProbeCommand.contains("/fleetlight-status"), "Udacity monitoring should use the bounded cached health endpoint")
+test.require(!udacityProbeCommand.contains("8765/status"), "routine fleet refreshes should not rebuild the full Udacity dashboard snapshot")
+let udacityCommand = UdacityServiceProbe.shellCommand()
+test.requireValidShell(udacityCommand, "Udacity health checks should remain valid POSIX shell")
+@MainActor
+func udacityProbeOutput(json: String, exitCode: Int = 0) -> String {
+    test.shellOutput(
+        """
+        curl() {
+          cat <<'FLEETLIGHT_UDACITY_JSON'
+        \(json)
+        FLEETLIGHT_UDACITY_JSON
+          return \(exitCode)
+        }
+        \(udacityCommand)
+        """,
+        "Udacity health probe should execute"
+    )
+}
+let udacityQueueOff = udacityProbeOutput(json: #"{"ok":false,"on":false,"stale":false,"checkedAt":"2026-10-27T07:02:39.817Z","cacheAgeMilliseconds":7900}"#)
+test.require(udacityQueueOff.contains("SERVICE=udacity|healthy|Queue off"), "a queue that is switched off is the normal idle state, not a fleet alert")
+let udacityQueueOn = udacityProbeOutput(json: #"{"ok":true,"on":true,"stale":false}"#)
+test.require(udacityQueueOn.contains("SERVICE=udacity|healthy|Queue on"), "a healthy running queue should stay healthy")
+let udacityQueueOnUnhealthy = udacityProbeOutput(json: #"{"ok":false,"on":true,"stale":false}"#)
+test.require(udacityQueueOnUnhealthy.contains("SERVICE=udacity|degraded|Queue on, needs attention"), "an unhealthy running queue should still require attention")
+let udacityStale = udacityProbeOutput(json: #"{"ok":false,"on":false,"stale":true}"#)
+test.require(udacityStale.contains("SERVICE=udacity|degraded|Status cache stale"), "a stale status cache should require attention even when the queue is off")
+let udacityDown = udacityProbeOutput(json: "", exitCode: 7)
+test.require(udacityDown.contains("SERVICE=udacity|stopped|Status endpoint unavailable"), "an unreachable status endpoint should report the service stopped")
+let udacityAir = udacityProbeOutput(json: #"{"ok":true,"on":true,"reviewServer":"airspiros","stale":false}"#)
+test.require(udacityAir == "SERVICE=udacity|healthy|Queue on · AirSpiros\n", "a forwarded queue should name the Air as the reviewer")
+let udacityMini = udacityProbeOutput(json: #"{"on":false,"ok":false,"reviewServer": "macmini"}"#)
+test.require(udacityMini == "SERVICE=udacity|healthy|Queue off · Mac mini\n", "an idle queue should identify the selected reviewer")
+let udacityDegradedAir = udacityProbeOutput(json: #"{"on":true,"ok":false,"reviewServer":"airspiros"}"#)
+test.require(udacityDegradedAir == "SERVICE=udacity|degraded|Queue on, needs attention · AirSpiros\n", "reviewer details must preserve queue warnings")
+let udacityStaleMini = udacityProbeOutput(json: #"{"on":false,"stale":true,"reviewServer":"macmini"}"#)
+test.require(udacityStaleMini == "SERVICE=udacity|degraded|Status cache stale · Mac mini\n", "stale health still takes precedence over idle")
+let udacityUnknown = udacityProbeOutput(json: #"{"ok":true,"on":true,"reviewServer":"airspiros|other"}"#)
+test.require(udacityUnknown == udacityQueueOn && udacityQueueOn == "SERVICE=udacity|healthy|Queue on\n", "unknown or omitted reviewers should preserve the legacy detail")
 
 let sshArguments = SSHCommandArguments.build(
     routeAlias: "example-route",
@@ -731,6 +1041,16 @@ let unpooledSSH = SSHCommandArguments.build(
 )
 test.require(unpooledSSH.joined(separator: " ").contains("ControlMaster=no"), "unpooled operations should override user SSH multiplexing settings")
 test.require(!unpooledSSH.joined(separator: " ").contains("ControlMaster=auto"), "unpooled operations should never join Fleetlight's connection pool")
+do {
+    let muxFailure = "mux_client_request_session: send fds failed"
+    func retryProbe(_ stderr: String, stdout: String = "", timedOut: Bool = false) -> Bool {
+        SSHMultiplexing.shouldRetryProbeUnpooled(CommandResult(exitCode: 255, stdout: stdout, stderr: stderr,
+                                                              elapsedMilliseconds: 12, timedOut: timedOut))
+    }
+    test.require(retryProbe(muxFailure), "retry the read-only probe directly when the local SSH socket cannot pass descriptors")
+    test.require(!retryProbe("Permission denied (publickey)") && !retryProbe(muxFailure, stdout: "FLEETLIGHT_OK\n")
+                 && !retryProbe(muxFailure, timedOut: true), "do not retry authentication failures, started commands or timeouts")
+}
 
 let noCodexResult = CommandResult(
     exitCode: 0,
@@ -743,6 +1063,17 @@ test.require(ProbeParser.snapshot(from: noCodexResult).codexVersion == "Not inst
 
 let latestCodexJSON = #"{"version":"0.144.3"}"#
 test.require(CodexReleaseChecker.latestVersion(fromRegistryJSON: latestCodexJSON) == "0.144.3", "npm latest metadata should expose the published Codex version")
+let freshReleaseRequest = ReleaseFeedRequestBuilder.make(
+    url: URL(string: "https://example.invalid/releases")!,
+    accept: "application/json"
+)
+test.require(
+    freshReleaseRequest.cachePolicy == .reloadIgnoringLocalCacheData
+        && freshReleaseRequest.value(forHTTPHeaderField: "Accept") == "application/json"
+        && freshReleaseRequest.value(forHTTPHeaderField: "Cache-Control") == "no-cache"
+        && freshReleaseRequest.value(forHTTPHeaderField: "Pragma") == "no-cache",
+    "explicit release checks should bypass URLSession caches and request upstream revalidation"
+)
 test.require(CodexReleaseChecker.latestVersion(fromRegistryJSON: #"{"version":"v0.145.0"}"#) == "0.145.0", "published Codex versions should normalize an optional v prefix")
 test.require(CodexReleaseChecker.latestVersion(fromRegistryJSON: #"{"version":"invalid"}"#) == nil, "invalid registry versions should be rejected")
 test.require(CodexReleaseChecker.isUpdateAvailable(installedVersion: "0.144.2", latestVersion: "0.144.3"), "older Codex installations should show an available update")
@@ -750,6 +1081,14 @@ test.require(!CodexReleaseChecker.isUpdateAvailable(installedVersion: "0.144.3",
 test.require(!CodexReleaseChecker.isUpdateAvailable(installedVersion: "0.145.0-alpha.1", latestVersion: "0.144.3"), "newer prerelease installations should not be offered a downgrade")
 test.require(CodexReleaseChecker.isUpdateAvailable(installedVersion: "0.145.0-alpha.1", latestVersion: "0.145.0"), "a stable release should supersede the matching prerelease")
 test.require(!CodexReleaseChecker.isUpdateAvailable(installedVersion: "Not installed", latestVersion: "0.144.3"), "non-version installation states should not produce false update badges")
+test.require(CodexUpdateResultReconciler.recordedVersion(inDetail: "Codex 0.156.1 is current") == "0.156.1", "a saved Codex result should expose the version it recorded")
+test.require(CodexUpdateResultReconciler.recordedVersion(inDetail: "Codex update completed") == nil, "a saved result without a version cannot be compared")
+test.require(CodexUpdateResultReconciler.isSuperseded(detail: "Codex 0.156.1 is current", installedVersion: "0.164.0"), "a newer installed Codex should supersede the saved result")
+test.require(!CodexUpdateResultReconciler.isSuperseded(detail: "Codex 0.164.0 is current", installedVersion: "0.164.0"), "a saved result matching the installed Codex is still accurate")
+test.require(!CodexUpdateResultReconciler.isSuperseded(detail: "Codex 0.164.0 is current", installedVersion: "0.156.1"), "an older installed Codex does not supersede the saved result")
+test.require(!CodexUpdateResultReconciler.isSuperseded(detail: "Codex 0.156.1 is current", installedVersion: "Not installed"), "non-version installation states should not retire saved results")
+let supersededDetail = CodexUpdateResultReconciler.supersededDetail(installedVersion: "0.164.0")
+test.require(supersededDetail.hasPrefix("Codex 0.164.0 is current") && CodexUpdateResultReconciler.isSupersededDetail(supersededDetail), "a superseded result should read as the live version and be recognisable as retired")
 test.require(CodexReleaseChecker.isComparableVersion("codex-cli 0.144.3"), "reported Codex CLI versions should be recognized as comparable")
 test.require(!CodexReleaseChecker.isComparableVersion("Unavailable"), "non-version Codex states should not be treated as comparable")
 test.require(
@@ -1007,13 +1346,28 @@ test.require(linuxCheckCommand.contains("flatpak remote-ls --updates"), "Linux c
 test.require(linuxCheckCommand.contains("STATUS:package-check-failed"), "apt availability queries should fail closed instead of reporting a false current state")
 test.require(linuxCheckCommand.contains("STATUS:snap-check-failed"), "Snap availability queries should fail closed instead of reporting zero updates")
 test.require(linuxCheckCommand.contains("STATUS:flatpak-user-check-failed") && linuxCheckCommand.contains("STATUS:flatpak-system-check-failed"), "Flatpak availability queries should fail closed for both installations")
+test.require(linuxCheckCommand.contains("CHECKUPDATES_DB=") && linuxCheckCommand.contains("checkupdates --nocolor"), "pacman checks should use isolated refreshed metadata")
+test.require(!linuxCheckCommand.contains("checkupdates >\"$package_file\" 2>/dev/null || true"), "failed pacman checks must not become current")
+test.require(linuxCheckCommand.contains("yay -Qua") && linuxCheckCommand.contains("mise outdated --json") && linuxCheckCommand.contains("omarchy-migrate --pending"), "Omarchy checks must include native update categories")
 let recoveredLinuxCheckCommand = LinuxUpdateCheckCommandBuilder.build(refreshMetadata: false)
 test.require(recoveredLinuxCheckCommand.contains("refresh_metadata=0"), "recovered machines should use a lightweight cached-metadata recheck")
 test.require(recoveredLinuxCheckCommand.contains("if [ \"$refresh_metadata\" -eq 0 ]"), "lightweight recovery checks should not require package-manager privileges")
 let normalizedRecoveredLinuxCheckCommand = recoveredLinuxCheckCommand.split(whereSeparator: \Character.isWhitespace).joined(separator: " ")
 test.require(normalizedRecoveredLinuxCheckCommand.contains("if [ \"$refresh_metadata\" -eq 1 ]; then if ! run_privileged dpkg --audit"), "dpkg audits should run only during privileged full package checks")
+test.require(
+    LinuxUpdateCheckRetryPolicy.shouldRetry(state: .offline)
+        && LinuxUpdateCheckRetryPolicy.shouldRetry(state: .failed)
+        && !LinuxUpdateCheckRetryPolicy.shouldRetry(state: .current)
+        && !LinuxUpdateCheckRetryPolicy.shouldRetry(state: .updateAvailable)
+        && !LinuxUpdateCheckRetryPolicy.shouldRetry(state: .unsupported)
+        && !LinuxUpdateCheckRetryPolicy.shouldRetry(state: .checking)
+        && !LinuxUpdateCheckRetryPolicy.shouldRetry(state: .notChecked),
+    "full Linux checks should retry exactly transient offline or failed outcomes, never verified results"
+)
 
 let linuxUpdateCommand = LinuxUpdateCommandBuilder.build()
+test.require(linuxUpdateCommand.contains("omarchy-update -y") && linuxUpdateCommand.contains("sudo -n true") && !linuxUpdateCommand.contains("sudo -n -v"), "Omarchy should check command authorization without requiring a separate sudo validation grant")
+test.require(linuxUpdateCommand.contains("exec /usr/bin/sudo -n") && linuxUpdateCommand.contains("if [ \"$1\" = confirm ]; then"), "remote native updates must fail prompts closed and decline automatic restarts")
 test.require(linuxUpdateCommand.hasPrefix("printf 'FLEETLIGHT_LINUX_UPDATE"), "Linux updates should emit a verification marker")
 test.require(linuxUpdateCommand.contains("full-upgrade"), "apt updates should preserve the trusted fleet full-upgrade behavior")
 test.require(linuxUpdateCommand.contains("APT::Update::Error-Mode=any"), "Linux updates should not continue from partially refreshed APT indexes")
@@ -1092,15 +1446,6 @@ let offlineLinuxCheck = CommandResult(
 )
 let offlineLinuxSnapshot = LinuxUpdateCheckParser.snapshot(from: offlineLinuxCheck)
 test.require(offlineLinuxSnapshot.state == .offline, "SSH failures should remain distinct from Linux package failures")
-test.require(
-    LinuxUpdateCheckRetryPolicy.maximumRetryCount == 1
-        && LinuxUpdateCheckRetryPolicy.shouldRetry(state: .offline, completedRetryCount: 0)
-        && LinuxUpdateCheckRetryPolicy.shouldRetry(state: .failed, completedRetryCount: 0)
-        && !LinuxUpdateCheckRetryPolicy.shouldRetry(state: .offline, completedRetryCount: 1)
-        && !LinuxUpdateCheckRetryPolicy.shouldRetry(state: .current, completedRetryCount: 0)
-        && !LinuxUpdateCheckRetryPolicy.shouldRetry(state: .updateAvailable, completedRetryCount: 0),
-    "full Linux package checks should retry only one transient failed or offline result"
-)
 
 let privilegeLinuxCheck = CommandResult(
     exitCode: 4,
@@ -1387,7 +1732,7 @@ test.require(restartVerificationSummary == LinuxRestartVerificationSummary(recen
 let observerGeneratedAt = Date(timeIntervalSince1970: 1_720_001_100)
 let observerStatus = ObserverStatusSnapshot(
     generatedAt: observerGeneratedAt,
-    appVersion: "v1.32 (36)",
+    appVersion: "v4.16 (54)",
     linuxHostCount: 4,
     restartRequiredCount: 1,
     recentVerificationCount: 4,
@@ -1415,7 +1760,7 @@ test.require(ObserverStatusParser.outcome(from: observerOfflineResult).state == 
 let observerDiagnostic = ObserverStatusDiagnosticBuilder.build(
     from: ObserverStatusFetchOutcome(state: .available, snapshot: observerStatus, detail: "Available")
 )
-test.require(observerDiagnostic.statusTitle == "Reporting" && observerDiagnostic.appVersion == "v1.32 (36)", "observer details should expose the reporting Fleetlight version")
+test.require(observerDiagnostic.statusTitle == "Reporting" && observerDiagnostic.appVersion == "v4.16 (54)", "observer details should expose the reporting Fleetlight version")
 test.require(observerDiagnostic.restartDescription == "1 restart required", "observer details should use a readable singular restart count")
 test.require(observerDiagnostic.verificationDescription == "4 Linux · 4 recent · 0 stale · 0 unverified", "observer details should summarize verification coverage")
 let waitingObserverDiagnostic = ObserverStatusDiagnosticBuilder.build(from: nil)
@@ -1514,7 +1859,7 @@ test.require(
 )
 let mismatchedVersionObserver = ObserverStatusSnapshot(
     generatedAt: matchingObserver.generatedAt,
-    appVersion: "v1.31 (35)",
+    appVersion: "v4.15 (53)",
     linuxHostCount: matchingObserver.linuxHostCount,
     restartRequiredCount: matchingObserver.restartRequiredCount,
     recentVerificationCount: matchingObserver.recentVerificationCount,
@@ -1533,80 +1878,6 @@ test.require(
     ) == 45,
     "observer disagreements should use the recovery cache interval so rolling upgrades clear promptly"
 )
-let splitStaleObserver = ObserverStatusSnapshot(
-    generatedAt: observerGeneratedAt.addingTimeInterval(20),
-    appVersion: observerStatus.appVersion,
-    linuxHostCount: 6,
-    restartRequiredCount: 0,
-    recentVerificationCount: 5,
-    staleVerificationCount: 1,
-    unverifiedCount: 0
-)
-let splitUnverifiedObserver = ObserverStatusSnapshot(
-    generatedAt: observerGeneratedAt.addingTimeInterval(25),
-    appVersion: observerStatus.appVersion,
-    linuxHostCount: 6,
-    restartRequiredCount: 0,
-    recentVerificationCount: 5,
-    staleVerificationCount: 0,
-    unverifiedCount: 1
-)
-let splitCoverageOutcomes = [
-    "first": ObserverStatusFetchOutcome(state: .available, snapshot: splitStaleObserver, detail: "Available"),
-    "second": ObserverStatusFetchOutcome(state: .available, snapshot: splitUnverifiedObserver, detail: "Available"),
-]
-test.require(
-    ObserverStatusRefreshPolicy.remoteCacheInterval(
-        expectedCount: 2,
-        outcomes: splitCoverageOutcomes,
-        now: observerGeneratedAt.addingTimeInterval(30),
-        freshnessInterval: 300
-    ) == 240,
-    "observers should use the healthy cache interval when only stale versus unverified classification differs"
-)
-let splitCoverageConsistency = ObserverConsistencyAnalyzer.summarize(
-    expectedObserverIDs: ["first", "second"],
-    outcomes: splitCoverageOutcomes,
-    now: observerGeneratedAt.addingTimeInterval(30),
-    freshnessInterval: 300
-)
-test.require(
-    splitCoverageConsistency.state == .consistent
-        && splitCoverageConsistency.detail.contains("5 of 6 restart checks recent")
-        && splitCoverageConsistency.detail.contains("0 restart required"),
-    "equivalent recent coverage should agree while truthfully describing the non-recent check"
-)
-let lowerRecentCoverageObserver = ObserverStatusSnapshot(
-    generatedAt: observerGeneratedAt.addingTimeInterval(25),
-    appVersion: observerStatus.appVersion,
-    linuxHostCount: 6,
-    restartRequiredCount: 0,
-    recentVerificationCount: 4,
-    staleVerificationCount: 1,
-    unverifiedCount: 1
-)
-let recentCoverageDisagreementOutcomes = [
-    "first": splitCoverageOutcomes["first"]!,
-    "second": ObserverStatusFetchOutcome(state: .available, snapshot: lowerRecentCoverageObserver, detail: "Available"),
-]
-test.require(
-    ObserverStatusRefreshPolicy.remoteCacheInterval(
-        expectedCount: 2,
-        outcomes: recentCoverageDisagreementOutcomes,
-        now: observerGeneratedAt.addingTimeInterval(30),
-        freshnessInterval: 300
-    ) == 45,
-    "a genuine recent-verification coverage difference should use the recovery cache interval"
-)
-test.require(
-    ObserverConsistencyAnalyzer.summarize(
-        expectedObserverIDs: ["first", "second"],
-        outcomes: recentCoverageDisagreementOutcomes,
-        now: observerGeneratedAt.addingTimeInterval(30),
-        freshnessInterval: 300
-    ).state == .disagreement,
-    "a genuine recent-verification coverage difference should remain a disagreement"
-)
 let observerConsistency = ObserverConsistencyAnalyzer.summarize(
     expectedObserverIDs: ["first", "second"],
     outcomes: observerOutcomes,
@@ -1614,6 +1885,79 @@ let observerConsistency = ObserverConsistencyAnalyzer.summarize(
     freshnessInterval: 300
 )
 test.require(observerConsistency.state == .consistent && observerConsistency.detail.contains("2 observers agree"), "fresh matching observers should report agreement")
+let staleCoverageObserver = ObserverStatusSnapshot(
+    generatedAt: observerGeneratedAt.addingTimeInterval(10),
+    appVersion: observerStatus.appVersion,
+    linuxHostCount: 6,
+    restartRequiredCount: 0,
+    recentVerificationCount: 5,
+    staleVerificationCount: 1,
+    unverifiedCount: 0
+)
+let unverifiedCoverageObserver = ObserverStatusSnapshot(
+    generatedAt: observerGeneratedAt.addingTimeInterval(15),
+    appVersion: observerStatus.appVersion,
+    linuxHostCount: 6,
+    restartRequiredCount: 0,
+    recentVerificationCount: 5,
+    staleVerificationCount: 0,
+    unverifiedCount: 1
+)
+let equivalentNonRecentCoverageOutcomes = [
+    "first": ObserverStatusFetchOutcome(state: .available, snapshot: staleCoverageObserver, detail: "Available"),
+    "second": ObserverStatusFetchOutcome(state: .available, snapshot: unverifiedCoverageObserver, detail: "Available"),
+]
+let equivalentNonRecentCoverage = ObserverConsistencyAnalyzer.summarize(
+    expectedObserverIDs: ["first", "second"],
+    outcomes: equivalentNonRecentCoverageOutcomes,
+    now: observerGeneratedAt.addingTimeInterval(30),
+    freshnessInterval: 300
+)
+test.require(
+    equivalentNonRecentCoverage.state == .consistent
+        && equivalentNonRecentCoverage.detail == "2 observers agree · 5 of 6 restart checks recent · 0 restart required",
+    "observers should agree when stale versus unverified labels describe the same recent and non-recent coverage"
+)
+test.require(
+    ObserverStatusRefreshPolicy.remoteCacheInterval(
+        expectedCount: 2,
+        outcomes: equivalentNonRecentCoverageOutcomes,
+        now: observerGeneratedAt.addingTimeInterval(30),
+        freshnessInterval: 300
+    ) == 240,
+    "equivalent stale and unverified coverage should use the healthy observer cache interval"
+)
+let lowerRecentCoverageObserver = ObserverStatusSnapshot(
+    generatedAt: observerGeneratedAt.addingTimeInterval(20),
+    appVersion: observerStatus.appVersion,
+    linuxHostCount: 6,
+    restartRequiredCount: 0,
+    recentVerificationCount: 4,
+    staleVerificationCount: 1,
+    unverifiedCount: 1
+)
+let differentRecentCoverageOutcomes = [
+    "first": equivalentNonRecentCoverageOutcomes["first"]!,
+    "second": ObserverStatusFetchOutcome(state: .available, snapshot: lowerRecentCoverageObserver, detail: "Available"),
+]
+test.require(
+    ObserverConsistencyAnalyzer.summarize(
+        expectedObserverIDs: ["first", "second"],
+        outcomes: differentRecentCoverageOutcomes,
+        now: observerGeneratedAt.addingTimeInterval(30),
+        freshnessInterval: 300
+    ).state == .disagreement,
+    "observers with different recent restart-check coverage should still disagree"
+)
+test.require(
+    ObserverStatusRefreshPolicy.remoteCacheInterval(
+        expectedCount: 2,
+        outcomes: differentRecentCoverageOutcomes,
+        now: observerGeneratedAt.addingTimeInterval(30),
+        freshnessInterval: 300
+    ) == 45,
+    "different recent restart-check coverage should keep the recovery cache interval"
+)
 let maintenanceConsistency = ObserverConsistencyAnalyzer.summarize(
     expectedObserverIDs: ["first", "second"],
     outcomes: [
@@ -2092,36 +2436,73 @@ test.require(
     "post-install verification failures should explain that rollback succeeded"
 )
 
-let defaultHost = FleetHost.defaults.first!
-test.require(FleetHost.defaults.count == 1, "the public default fleet should contain only this Mac")
-test.require(defaultHost.id == "local" && defaultHost.isLocal, "the public default should not contain a private SSH target")
-test.require(defaultHost.services.isEmpty, "the public default should not reveal configured services")
-test.require(defaultHost.supportsCodexDesktopApp, "the safe local default should expose Codex desktop app updates")
+let macmini = FleetHost.canonicalDefaults.first(where: { $0.id == "mac-mini" })!
+test.require(macmini.routes.count == 5, "Mac mini should have direct plus four recovery routes")
+test.require(macmini.services == [.udacity], "Mac mini should monitor the live Udacity endpoint")
+test.require(macmini.supportsCodexDesktopApp, "Mac mini should expose Codex desktop app updates")
+let mediaHost = FleetHost.defaults.first(where: { $0.id == "media-server" })!
+test.require(mediaHost.routes.map(\.alias) == ["media-server-direct", "media-server-via-desk-pc"], "Media Server should try direct Tailscale before the Desk PC recovery route")
+let officeHost = FleetHost.defaults.first(where: { $0.id == "office-pc" })!
+test.require(officeHost.routes.map(\.alias) == ["office-pc-direct", "office-pc-via-file-server", "office-pc-via-desk-pc"], "Office PC should retain independent direct, physical-LAN, and Desk PC routes")
+let deskHost = FleetHost.defaults.first(where: { $0.id == "desk-pc" })!
+test.require(deskHost.routes.map(\.alias) == ["desk-pc-direct", "desk-pc-lan-current"], "Desk PC should expose its direct and LAN routes separately")
+let spareHost = FleetHost.defaults.first(where: { $0.id == "spare-pc" })!
+test.require(spareHost.routes.map(\.alias) == ["spare-pc-direct", "spare-pc-lan-current", "spare-pc-via-desk-pc"], "Spare PC should prefer direct Tailscale while retaining LAN recovery")
+let fileServerHost = FleetHost.defaults.first(where: { $0.id == "file-server" })!
+test.require(fileServerHost.routes.map(\.alias) == ["file-server-direct", "file-server-via-office-pc", "file-server-via-desk-pc"], "File Server should retain Office PC and Desk PC recovery routes")
+test.require(FleetHost.defaults.allSatisfy { $0.id != "retired-server" }, "removed machines must not return in the compiled fleet")
+test.require(FleetHost.defaults.first(where: { $0.id == "laptop-mac" })!.supportsCodexDesktopApp, "This Mac should expose Codex desktop app updates")
+test.require(FleetHost.defaults.filter { $0.codexDesktopAppPlatform == .linux }.count == 5, "all five configured Linux desktop installations should expose ChatGPT app updates")
+test.require(FleetHost.defaults.filter(\.supportsLinuxUpdates).count == 5, "all five managed Linux machines should expose system updates")
+test.require(!macmini.supportsLinuxUpdates, "macOS machines should not appear in Linux system updates")
+test.require(Set(FleetHost.canonicalDefaults.filter(\.isFleetlightObserver).map(\.id)) == ["laptop-mac", "mac-mini"], "only the two Fleetlight Macs should participate in observer agreement")
+test.require(FleetConfiguration.default.validationErrors.isEmpty, "the private canonical fleet configuration should validate")
+let fleetConfigurationRoundTrip = try! JSONDecoder().decode(
+    FleetConfiguration.self,
+    from: JSONEncoder().encode(FleetConfiguration.default)
+)
+test.require(fleetConfigurationRoundTrip == FleetConfiguration.default, "fleet configuration should round-trip without resolving This Mac")
+let duplicateFleetConfiguration = FleetConfiguration(hosts: [
+    FleetHost.canonicalDefaults[0],
+    FleetHost.canonicalDefaults[0],
+])
+test.require(duplicateFleetConfiguration.validationErrors.contains(where: { $0.contains("IDs must be unique") }), "duplicate machine IDs should be rejected")
+let unsafeRouteConfiguration = FleetConfiguration(hosts: [
+    FleetHost(
+        id: "observer",
+        displayName: "Observer",
+        systemImage: "macmini",
+        isFleetlightObserver: true,
+        supportsCodexDesktopApp: true,
+        routes: [SSHRoute(alias: "-oProxyCommand=bad", displayName: "Unsafe")]
+    ),
+])
+test.require(unsafeRouteConfiguration.validationErrors.contains(where: { $0.contains("route alias") }), "option-like SSH destinations should be rejected")
 
 let portableHosts = [
     FleetHost(
-        id: "workstation",
+        id: "primary-mac",
         displayName: "This Mac",
         systemImage: "laptopcomputer",
         isLocal: true,
         routes: [SSHRoute(alias: "local", displayName: "Local process")]
     ),
     FleetHost(
-        id: "studio",
-        displayName: "Studio",
-        systemImage: "desktopcomputer",
-        routes: [SSHRoute(alias: "studio", displayName: "Direct")]
+        id: "studio-mac",
+        displayName: "Studio Mac",
+        systemImage: "macmini",
+        routes: [SSHRoute(alias: "studio-mac", displayName: "Direct")]
     ),
 ]
-let studioResolvedHosts = FleetHost.resolvingLocalHost(in: portableHosts, hostname: "STUDIO.example.net")
-let resolvedStudio = studioResolvedHosts.first(where: { $0.id == "studio" })!
-let resolvedWorkstation = studioResolvedHosts.first(where: { $0.id == "workstation" })!
-test.require(studioResolvedHosts.filter(\.isLocal).map(\.id) == ["studio"], "the running Mac should become the only local host")
+let studioResolvedHosts = FleetHost.resolvingLocalHost(in: portableHosts, hostname: "STUDIO-MAC.example.net")
+let resolvedStudio = studioResolvedHosts.first(where: { $0.id == "studio-mac" })!
+let resolvedPrimary = studioResolvedHosts.first(where: { $0.id == "primary-mac" })!
+test.require(studioResolvedHosts.filter(\.isLocal).map(\.id) == ["studio-mac"], "the running Mac should become the only local host")
 test.require(resolvedStudio.displayName == "This Mac" && resolvedStudio.routes.first?.alias == "local", "the running Mac should use the local process route")
-test.require(resolvedWorkstation.displayName == "Workstation" && resolvedWorkstation.routes.first?.alias == "workstation", "the previous local Mac should become a named SSH host")
-test.require(FleetHost.resolvingLocalHost(in: portableHosts, hostname: "unknown") == portableHosts, "an unknown hostname should preserve the configured local host")
+test.require(resolvedPrimary.displayName == "Primary Mac" && resolvedPrimary.routes.first?.alias == "primary-mac", "the previous local Mac should become a named SSH host")
+test.require(FleetHost.resolvingLocalHost(in: portableHosts, hostname: "unknown-mac") == portableHosts, "an unknown hostname should preserve the configured local host")
 test.require(
-    FleetHost.resolvingLocalHost(in: portableHosts, hostnames: ["customer.example.net", "studio"]).first(where: { $0.id == "studio" })!.isLocal,
+    FleetHost.resolvingLocalHost(in: portableHosts, hostnames: ["customer.example.net", "studio-mac"]).first(where: { $0.id == "studio-mac" })!.isLocal,
     "the localized Mac name should win when DNS reports an unrelated provider hostname"
 )
 
@@ -2255,7 +2636,11 @@ test.require(sustainedLossDownsample.contains(where: { $0.pingMilliseconds == 12
 test.require(sustainedLossDownsample.contains(where: { $0.timestamp == sustainedLossHistory[1_000].timestamp }), "long packet-loss runs should retain their start boundary")
 test.require(sustainedLossDownsample.contains(where: { $0.timestamp == sustainedLossHistory[8_999].timestamp }), "long packet-loss runs should retain their end boundary")
 let remoteProbeCommand = RemoteCommandBuilder.build(services: [])
-test.require(remoteProbeCommand.contains("RESTART_REQUIRED=required"), "the primary probe should check Linux restart state")
+test.require(remoteProbeCommand.contains("RESTART_REQUIRED="), "the primary probe should check Linux restart state")
+for script in [remoteProbeCommand, linuxRestartRequirementCommand, LinuxUpdateCheckCommandBuilder.build(), LinuxUpdateCommandBuilder.build()] {
+    test.require(script.contains("pacman -Qqo") && script.contains("system-restart.json") && script.contains("/var/run/reboot-required"),
+                 "probes, update checks, installs and restart preflight should use the same Linux restart signals")
+}
 test.require(!remoteProbeCommand.contains("sudo"), "restart-state probes should not require elevated privileges")
 
 let fastHost = FleetHost(id: "fast", displayName: "Fast", systemImage: "desktopcomputer")
@@ -2690,80 +3075,9 @@ test.require(roundTrippedMetric.pingJitterMilliseconds == metricFromSnapshot.pin
 test.require(roundTrippedMetric.packetLossPercent == metricFromSnapshot.packetLossPercent, "metric packet loss should round-trip through JSONL encoding")
 test.require(roundTrippedMetric.detail == metricFromSnapshot.detail, "metric sample detail should round-trip through JSONL encoding")
 
-let thisMac = FleetHost.defaults.first(where: { $0.id == "local" })!
+let thisMac = FleetHost.resolvingLocalHost(in: FleetHost.canonicalDefaults, hostname: "laptop-mac").first(where: { $0.id == "laptop-mac" })!
 test.require(thisMac.isLocal, "This Mac should use a local probe")
 test.require(thisMac.routes.first?.alias == "local", "This Mac should not SSH into itself")
-test.require(FleetConfiguration.default.validationErrors.isEmpty, "the default public fleet configuration should validate")
-
-let configuredServer = FleetHost(
-    id: "example-server",
-    displayName: "Example Server",
-    systemImage: "server.rack",
-    wakeMACAddress: "00:11:22:33:44:55",
-    supportsLinuxUpdates: true,
-    services: [.tailscale, .docker],
-    routes: [SSHRoute(alias: "example-server", displayName: "Direct")]
-)
-let publicConfiguration = FleetConfiguration(hosts: [thisMac, configuredServer])
-test.require(publicConfiguration.validationErrors.isEmpty, "a generic public fleet configuration should validate")
-test.require(configuredServer.canWake, "a configured MAC address should enable Wake-on-LAN")
-test.require(!configuredServer.supportsCodexDesktopApp, "remote hosts should opt in to Codex desktop app updates")
-test.require(configuredServer.supportsLinuxUpdates, "configured Linux hosts should opt in to system updates")
-let configurationRoundTrip = try decoder.decode(FleetConfiguration.self, from: encoder.encode(publicConfiguration))
-test.require(configurationRoundTrip == publicConfiguration, "fleet configuration should round-trip through JSON")
-let configurationJSON = String(decoding: try encoder.encode(publicConfiguration), as: UTF8.self)
-test.require(configurationJSON.contains(#""fleetlightObserver":true"#), "public configuration should use the documented observer key")
-let configuredLinuxDesktop = FleetHost(
-    id: "linux-desktop",
-    displayName: "Linux Desktop",
-    systemImage: "desktopcomputer",
-    supportsCodexDesktopApp: true,
-    supportsLinuxUpdates: true
-)
-let configuredLinuxDesktopRoundTrip = try decoder.decode(FleetHost.self, from: encoder.encode(configuredLinuxDesktop))
-test.require(
-    configuredLinuxDesktopRoundTrip.codexDesktopAppPlatform == .linux
-        && configuredLinuxDesktopRoundTrip.codexDesktopAppUpdateProvider == .linuxAPT,
-    "public configuration should preserve an explicit Linux desktop app provider"
-)
-let legacyDesktopLinuxHost = try decoder.decode(
-    FleetHost.self,
-    from: Data(#"{"id":"legacy-desktop","displayName":"Legacy Desktop","codexDesktopApp":true,"linuxUpdates":true}"#.utf8)
-)
-test.require(
-    legacyDesktopLinuxHost.codexDesktopAppPlatform == .linux,
-    "existing public configurations should infer Linux desktop support without a new required key"
-)
-let legacyLinuxHost = try decoder.decode(
-    FleetHost.self,
-    from: Data(#"{"id":"legacy","displayName":"Legacy","systemImage":"server.rack"}"#.utf8)
-)
-test.require(!legacyLinuxHost.supportsLinuxUpdates, "older fleet configurations should remain compatible without the Linux update flag")
-let duplicateConfiguration = FleetConfiguration(hosts: [thisMac, thisMac])
-test.require(duplicateConfiguration.validationErrors.contains("Machine IDs must be unique"), "duplicate machine IDs should be rejected")
-let unsafeSSHConfiguration = FleetConfiguration(hosts: [
-    thisMac,
-    FleetHost(
-        id: "unsafe-route",
-        displayName: "Unsafe Route",
-        systemImage: "server.rack",
-        routes: [SSHRoute(alias: "-oProxyCommand=bad", displayName: "Unsafe")]
-    ),
-])
-test.require(unsafeSSHConfiguration.validationErrors.contains(where: { $0.contains("invalid SSH route alias") }), "option-like SSH destinations should be rejected")
-let excessiveRoutesHost = FleetHost(
-    id: "too-many-routes",
-    displayName: "Too Many Routes",
-    systemImage: "server.rack",
-    routes: (0...FleetConfiguration.maximumRoutesPerHost).map {
-        SSHRoute(alias: "route-\($0)", displayName: "Route \($0)")
-    }
-)
-let excessiveRoutesConfiguration = FleetConfiguration(hosts: [thisMac, excessiveRoutesHost])
-test.require(
-    excessiveRoutesConfiguration.validationErrors.contains(where: { $0.contains("at most \(FleetConfiguration.maximumRoutesPerHost) SSH routes") }),
-    "public configurations should reject route fan-out above the safe limit"
-)
 
 test.require(HealthScorer.score(snapshot: verifiedSnapshot, availability: 100) == 80, "service alerts and fallback routes should reduce health score")
 let unreachableHealth = HealthScorer.score(snapshot: timeoutSnapshot, availability: 99)
@@ -2843,7 +3157,7 @@ test.require(PingParser.averageMilliseconds(from: "round-trip min/avg/max/stddev
 test.require(PingParser.averageMilliseconds(from: "round-trip min/avg/max/stddev = -1/-2/-3/-4 ms") == nil, "negative ping statistics must be discarded")
 test.require(PingParser.measurement(from: "3 packets transmitted, 0 received, nan% packet loss") == nil, "NaN packet loss must be discarded")
 
-let sshConfig = "user operator\nhostname 192.0.2.10\nport 22\n"
+let sshConfig = "user example\nhostname 192.0.2.10\nport 22\n"
 test.require(SSHConfigParser.hostname(from: sshConfig) == "192.0.2.10", "SSH config hostname should resolve the ping target")
 
 let healthyNetwork = HostSnapshot(
@@ -2912,7 +3226,7 @@ let stoppedDocker = ServiceSnapshot(kind: .docker, state: .stopped, detail: "Sto
 let serviceHealthyHost = FleetHost(id: "service-healthy", displayName: "Healthy Host", systemImage: "server.rack", services: [.tailscale, .docker])
 let serviceOfflineHost = FleetHost(id: "service-offline", displayName: "Offline Host", systemImage: "server.rack", services: [.plex])
 let serviceAccessHost = FleetHost(id: "service-access", displayName: "Access Host", systemImage: "server.rack", services: [.samba])
-let serviceMissingHost = FleetHost(id: "service-missing", displayName: "Missing Host", systemImage: "server.rack", services: [.tailscale])
+let serviceMissingHost = FleetHost(id: "service-missing", displayName: "Missing Host", systemImage: "server.rack", services: [.qbitVPN])
 let serviceCheckTime = Date(timeIntervalSince1970: 1_720_000_000)
 let serviceDashboardSnapshots = [
     serviceHealthyHost.id: HostSnapshot(state: .online, checkedAt: serviceCheckTime, services: [
@@ -2942,9 +3256,9 @@ let serviceReport = FleetServiceReportBuilder.build(
     entries: serviceDashboardEntries,
     generatedAt: serviceCheckTime,
     observerName: "Test Observer",
-    appVersion: "v1.32 (36)"
+    appVersion: "v4.16 (54)"
 )
-test.require(serviceReport.contains("Observer: Test Observer · Fleetlight v1.32 (36)"), "service reports should identify their observer and Fleetlight build")
+test.require(serviceReport.contains("Observer: Test Observer · Fleetlight v4.16 (54)"), "service reports should identify their observer and Fleetlight build")
 test.require(serviceReport.contains("Configured 5 · Healthy 1 · Attention 1 · Unavailable 3"), "service reports should include unambiguous status totals")
 test.require(serviceReport.contains("Docker — 0/1 healthy"), "service reports should group checks by service")
 test.require(serviceReport.contains("Healthy Host [service-healthy]: Stopped · Stopped · checked"), "service reports should include machine state, details, and check freshness")
@@ -2966,6 +3280,17 @@ test.require(attentionSummary.monitoringAccessIssueCount == 1, "attention summar
 test.require(attentionSummary.performanceWarningCount == 2, "attention summary should count slow connected machines")
 test.require(attentionSummary.serviceOrResourceAlertCount == 2, "attention summary should separate service and resource alerts")
 test.require(attentionSummary.uniqueAttentionCount == 5, "overlapping warning categories should not double-count machines")
+do {
+    let pending = HostSnapshot(state: .online, linuxRestartRequired: true)
+    let summary = FleetAttentionAnalyzer.summarize(hosts: [attentionService], snapshots: [attentionService.id: pending], thresholds: .default)
+    test.require(pending.needsAttention && summary.uniqueAttentionCount == 1 && summary.restartCount == 1
+                 && summary.compactDescription == "1 restart required" && summary.serviceOrResourceAlertCount == 0,
+                 "restart-only machines should be visible without inventing a service outage")
+    test.require(FleetAttentionAnalyzer.matches(snapshot: pending, thresholds: .default, filter: .attention)
+                 && !FleetAttentionAnalyzer.matches(snapshot: pending, thresholds: .default, filter: .alerts)
+                 && !HostSnapshot(state: .unreachable, linuxRestartRequired: true).restartPending,
+                 "the issues filter includes live restart warnings and ignores stale offline flags")
+}
 test.require(attentionSummary.compactDescription == "1 offline · 1 access issue · 2 slow · 2 alerts", "menu status should retain every simultaneous attention category")
 test.require(FleetAttentionSummary(onlineCount: 1, unreachableCount: 0, monitoringAccessIssueCount: 0, performanceWarningCount: 0, serviceOrResourceAlertCount: 0, uniqueAttentionCount: 0).compactDescription == nil, "healthy fleets should not add menu status text")
 test.require(FleetAttentionAnalyzer.matches(snapshot: attentionSnapshots[attentionOffline.id]!, thresholds: .default, filter: .offline), "offline filter should include unreachable machines")
@@ -3170,20 +3495,6 @@ guard case let .complete(controlPOST) = MobileControlHTTPRequestParser.parse(con
 }
 test.require(String(decoding: controlPOST.body, as: UTF8.self) == controlBody, "mobile control parser should preserve an exact JSON body")
 
-let checkRequestID = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
-let checkRequest = MobileControlCheckRequest(requestId: checkRequestID)
-let checkRequestData = try JSONEncoder().encode(checkRequest)
-let checkBody = String(decoding: checkRequestData, as: UTF8.self)
-let checkPOSTText = "POST /control/v1/checks HTTP/1.1\r\nHost: controller\r\nContent-Type: application/json\r\nIdempotency-Key: \(checkRequestID.uuidString)\r\nContent-Length: \(checkBody.utf8.count)\r\n\r\n\(checkBody)"
-guard case let .complete(checkPOST) = MobileControlHTTPRequestParser.parse(Data(checkPOSTText.utf8)) else {
-    fatalError("complete mobile update-check POST should parse")
-}
-test.require(
-    checkPOST.path == "/control/v1/checks"
-        && checkPOST.header("idempotency-key") == checkRequestID.uuidString,
-    "mobile live checks should preserve the authenticated idempotency key"
-)
-
 let duplicateHeaderRequest = Data("GET /control/v1/status HTTP/1.1\r\nHost: one\r\nHost: two\r\n\r\n".utf8)
 test.require(MobileControlHTTPRequestParser.parse(duplicateHeaderRequest) == .failure(.malformedRequest), "mobile control parser should reject duplicate headers")
 let chunkedRequest = Data("POST /control/v1/jobs HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n".utf8)
@@ -3211,192 +3522,6 @@ controlDecoder.dateDecodingStrategy = .iso8601
 let controlJobData = try controlEncoder.encode(controlJob)
 let decodedControlJob = try controlDecoder.decode(MobileControlJob.self, from: controlJobData)
 test.require(decodedControlJob == controlJob, "mobile control job schema should round-trip with request ID and host progress")
-
-let controlCheck = MobileControlCheck(
-    id: UUID(uuidString: "00000000-0000-0000-0000-000000000020")!,
-    requestId: checkRequestID,
-    state: .running,
-    phase: "checking-linux-packages",
-    detail: "Checking Linux package sources",
-    startedAt: mobileFeedCheckedAt
-)
-let controlCheckData = try controlEncoder.encode(controlCheck)
-let controlCheckJSON = String(decoding: controlCheckData, as: UTF8.self)
-let decodedControlCheck = try controlDecoder.decode(MobileControlCheck.self, from: controlCheckData)
-test.require(
-    decodedControlCheck == controlCheck
-        && decodedControlCheck.schemaVersion == 1
-        && decodedControlCheck.completed == 0
-        && decodedControlCheck.total == 3
-        && decodedControlCheck.progress?.map(\.id) == ["fleet", "linux", "publishing"]
-        && controlCheckJSON.contains(#""requestId""#)
-        && controlCheckJSON.contains(#""startedAt""#)
-        && controlCheckJSON.contains(#""finishedAt""#) == false,
-    "mobile live checks should round-trip their stable asynchronous wire fields"
-)
-let progressItemData = try JSONEncoder().encode(MobileControlCheckProgressPlan.initial()[0])
-let progressItemObject = try JSONSerialization.jsonObject(with: progressItemData) as? [String: Any]
-test.require(
-    Set(progressItemObject?.keys.map { $0 } ?? []) == Set(["id", "name", "category", "state", "detail"]),
-    "mobile check progress items should expose exactly the five additive wire fields"
-)
-test.require(
-    MobileControlCheckProgressPlan.stepIDs == ["fleet", "linux", "publishing"]
-        && MobileControlCheckProgressPlan.initial().map(\.id) == MobileControlCheckProgressPlan.stepIDs
-        && MobileControlCheckProgressPlan.initial().map(\.name) == ["Installed versions", "Linux packages", "Publish results"]
-        && MobileControlCheckProgressPlan.initial().map(\.category) == ["fleet", "linux", "publishing"]
-        && MobileControlCheckProgressPlan.initial().allSatisfy { $0.state == "queued" },
-    "mobile checks should use three stable ordered progress stages"
-)
-let unsafeProgress = [
-    MobileControlCheckProgressItem(
-        id: "fleet",
-        name: "Private machine",
-        category: "secret",
-        state: "unknown",
-        detail: "Contact admin@example.net at https://private.invalid/\nnow"
-    ),
-    MobileControlCheckProgressItem(id: "extra", name: "Extra", category: "extra", state: "running", detail: "Extra"),
-]
-let normalizedProgress = MobileControlCheckProgressPlan.normalized(unsafeProgress)
-test.require(
-    normalizedProgress.count == 3
-        && normalizedProgress[0].name == "Installed versions"
-        && normalizedProgress[0].category == "fleet"
-        && normalizedProgress[0].state == "queued"
-        && !normalizedProgress[0].detail.contains("admin@example.net")
-        && !normalizedProgress[0].detail.contains("https://")
-        && !normalizedProgress[0].detail.contains("\n")
-        && !normalizedProgress.contains(where: { $0.id == "extra" }),
-    "mobile check progress should be canonical, bounded, and privacy-sanitized"
-)
-let completedFleetProgress = MobileControlCheckProgressPlan.updating(
-    MobileControlCheckProgressPlan.initial(),
-    id: "fleet",
-    state: .succeeded,
-    detail: "Installed versions checked"
-)
-let failedIncompleteProgress = MobileControlCheckProgressPlan.failingIncomplete(
-    completedFleetProgress,
-    detail: "Controller stopped at admin@example.net\nbefore completion"
-)
-test.require(
-    failedIncompleteProgress.map(\.state) == ["succeeded", "failed", "failed"]
-        && MobileControlCheckProgressPlan.completedCount(failedIncompleteProgress) == 3
-        && failedIncompleteProgress[1].detail == "Controller stopped at [account] before completion",
-    "terminal recovery should preserve completed work and fail every unfinished canonical stage"
-)
-let legacyControlCheckData = Data(#"{"schemaVersion":1,"id":"00000000-0000-0000-0000-000000000022","requestId":"00000000-0000-0000-0000-000000000002","state":"succeeded","phase":"complete","detail":"Checked"}"#.utf8)
-let legacyControlCheck = try controlDecoder.decode(MobileControlCheck.self, from: legacyControlCheckData)
-test.require(
-    legacyControlCheck.completed == nil && legacyControlCheck.total == nil && legacyControlCheck.progress == nil,
-    "mobile check journals written before additive progress fields should still decode"
-)
-let futureControlCheckData = Data(#"{"schemaVersion":2,"id":"00000000-0000-0000-0000-000000000022","requestId":"00000000-0000-0000-0000-000000000002","state":"succeeded","phase":"complete","detail":"Checked"}"#.utf8)
-test.require(
-    (try? controlDecoder.decode(MobileControlCheck.self, from: futureControlCheckData)) == nil,
-    "mobile checks should reject unsupported record schemas instead of changing their wire meaning"
-)
-let oversizedControlCheckData = Data(#"{"schemaVersion":1,"id":"00000000-0000-0000-0000-000000000023","requestId":"00000000-0000-0000-0000-000000000002","state":"running","phase":"fleet","detail":"Checking","completed":99,"total":99,"progress":[{"id":"fleet","name":"Wrong","category":"wrong","state":"running","detail":"Checking"},{"id":"extra","name":"Extra","category":"extra","state":"running","detail":"Extra"}]}"#.utf8)
-let boundedControlCheck = try controlDecoder.decode(MobileControlCheck.self, from: oversizedControlCheckData)
-test.require(
-    boundedControlCheck.completed == 3
-        && boundedControlCheck.total == 3
-        && boundedControlCheck.progress?.count == 3
-        && boundedControlCheck.progress?.map(\.id) == ["fleet", "linux", "publishing"],
-    "decoded mobile check progress should be bounded to the canonical three stages"
-)
-let canonicalTotalCheck = MobileControlCheck(
-    requestId: checkRequestID,
-    completed: 99,
-    total: 1,
-    progress: unsafeProgress
-)
-test.require(
-    canonicalTotalCheck.completed == 3
-        && canonicalTotalCheck.total == 3
-        && canonicalTotalCheck.progress?.first?.state == "queued",
-    "any present mobile check total should canonicalize to the shared three-stage contract"
-)
-test.require(
-    MobileControlCheckOutcome.state(successfulComponents: 4, failedComponents: 0) == .succeeded
-        && MobileControlCheckOutcome.state(successfulComponents: 3, failedComponents: 1) == .partial
-        && MobileControlCheckOutcome.state(successfulComponents: 0, failedComponents: 2) == .failed
-        && MobileControlCheckOutcome.state(successfulComponents: 0, failedComponents: 0) == .failed,
-    "mobile live checks should distinguish complete, partial, and failed source results"
-)
-let publishedFailure = MobileControlCheckCompletionPlanner.plan(
-    successfulSources: 0,
-    failedSources: 4,
-    feedPublished: true
-)
-let unpublishedPartial = MobileControlCheckCompletionPlanner.plan(
-    successfulSources: 4,
-    failedSources: 0,
-    feedPublished: false
-)
-let publishedPartial = MobileControlCheckCompletionPlanner.plan(
-    successfulSources: 3,
-    failedSources: 1,
-    feedPublished: true
-)
-test.require(
-    publishedFailure.state == .failed
-        && publishedFailure.detail.contains("Failure results published")
-        && unpublishedPartial.state == .partial
-        && unpublishedPartial.detail.contains("couldn't be published")
-        && !unpublishedPartial.detail.contains("Fresh results published")
-        && publishedPartial.state == .partial
-        && publishedPartial.detail == "Fresh results published · some checks couldn't complete",
-    "mobile check completion should keep source success separate from truthful feed publication"
-)
-let refreshOwnerID = UUID(uuidString: "00000000-0000-0000-0000-000000000021")!
-test.require(
-    MobileControlRefreshOwnership.permits(activeCheckId: nil, requestedCheckId: nil)
-        && MobileControlRefreshOwnership.permits(activeCheckId: refreshOwnerID, requestedCheckId: refreshOwnerID)
-        && !MobileControlRefreshOwnership.permits(activeCheckId: refreshOwnerID, requestedCheckId: nil)
-        && !MobileControlRefreshOwnership.permits(activeCheckId: nil, requestedCheckId: refreshOwnerID),
-    "fleet refreshes should run only without an active check or for the owning live check"
-)
-let releaseURL = URL(string: "https://example.invalid/latest")!
-let freshReleaseRequest = MobileControlReleaseRequestPolicy.request(
-    url: releaseURL,
-    accept: "application/json",
-    bypassCaches: true
-)
-let routineReleaseRequest = MobileControlReleaseRequestPolicy.request(
-    url: releaseURL,
-    accept: "application/json",
-    bypassCaches: false
-)
-test.require(
-    freshReleaseRequest.cachePolicy == .reloadIgnoringLocalAndRemoteCacheData
-        && freshReleaseRequest.value(forHTTPHeaderField: "Cache-Control") == "no-cache"
-        && freshReleaseRequest.value(forHTTPHeaderField: "Pragma") == "no-cache"
-        && freshReleaseRequest.value(forHTTPHeaderField: "Accept") == "application/json"
-        && routineReleaseRequest.cachePolicy == .useProtocolCachePolicy
-        && routineReleaseRequest.value(forHTTPHeaderField: "Cache-Control") == nil,
-    "explicit release checks should bypass URL caches while routine polling retains protocol caching"
-)
-let completedChecks = (0..<102).map { index in
-    MobileControlCheck(
-        requestId: UUID(),
-        state: .succeeded,
-        phase: "complete",
-        detail: "Checked",
-        startedAt: Date(timeIntervalSince1970: TimeInterval(index)),
-        finishedAt: Date(timeIntervalSince1970: TimeInterval(index))
-    )
-}
-let activeCheck = MobileControlCheck(requestId: UUID(), state: .running, phase: "publishing")
-let retainedChecks = MobileControlCheckRetention.retained(completedChecks + [activeCheck])
-test.require(
-    retainedChecks.count == 101
-        && retainedChecks.contains(where: { $0.id == activeCheck.id })
-        && retainedChecks.contains(where: { $0.id == completedChecks.last?.id })
-        && !retainedChecks.contains(where: { $0.id == completedChecks.first?.id }),
-    "mobile check journals should retain every active check and only the latest 100 read-only results"
-)
 
 let restartJobRequest = MobileControlJobRequest(
     requestId: UUID(uuidString: "00000000-0000-0000-0000-000000000012")!,
@@ -3579,61 +3704,17 @@ let restartCapability = MobileControlHostCapability(
     codexCliUpdateAvailable: false,
     codexMacAppUpdateAvailable: false,
     linuxUpdateAvailable: false,
-    restartRequired: true,
-    linuxCheckedAt: mobileFeedCheckedAt,
-    codexDesktopAppState: "current",
-    codexDesktopAppCheckedAt: mobileDesktopAppCheckedAt
+    restartRequired: true
 )
 let restartCapabilityData = try controlEncoder.encode(restartCapability)
 let decodedRestartCapability = try controlDecoder.decode(MobileControlHostCapability.self, from: restartCapabilityData)
 test.require(
     decodedRestartCapability == restartCapability
         && decodedRestartCapability.restartRequired
-        && decodedRestartCapability.linuxCheckedAt == mobileFeedCheckedAt
-        && decodedRestartCapability.codexDesktopAppCheckedAt == mobileDesktopAppCheckedAt
-        && decodedRestartCapability.codexDesktopAppState == "current"
         && decodedRestartCapability.actions.contains(.refreshHosts)
         && decodedRestartCapability.actions.contains(.restartLinux),
     "mobile capabilities should expose supported actions and restart-required state independently"
 )
-
-let controlStatus = MobileControlStatus(
-    generatedAt: mobileFeedCheckedAt,
-    controllerId: "example-controller",
-    controllerName: "Example Controller",
-    appVersion: "v1.0 (1)",
-    commandAuthorityEnabled: true,
-    jobJournalAvailable: true,
-    pairedDeviceCount: 1,
-    busy: true,
-    activeJobId: nil,
-    checkingUpdates: true,
-    activeCheckId: controlCheck.id,
-    latestCodexCliVersion: "0.145.0",
-    codexCliCheckedAt: mobileFeedCheckedAt,
-    codexCliCheckFailed: false,
-    latestCodexMacAppVersion: "26.708.10000",
-    latestCodexMacAppBuild: "5220",
-    codexMacAppCheckedAt: mobileFeedCheckedAt,
-    codexMacAppCheckFailed: false,
-    capabilities: [restartCapability],
-    recentJobs: []
-)
-let controlStatusJSON = String(decoding: try controlEncoder.encode(controlStatus), as: UTF8.self)
-test.require(
-    controlStatusJSON.contains(#""checkingUpdates":true"#)
-        && controlStatusJSON.contains(#""activeCheckId""#)
-        && controlStatusJSON.contains(#""latestCodexCliVersion":"0.145.0""#)
-        && controlStatusJSON.contains(#""codexCliCheckedAt""#)
-        && controlStatusJSON.contains(#""latestCodexMacAppVersion":"26.708.10000""#)
-        && controlStatusJSON.contains(#""codexMacAppCheckedAt""#)
-        && controlStatusJSON.contains(#""linuxCheckedAt""#)
-        && controlStatusJSON.contains(#""codexDesktopAppCheckedAt""#),
-    "mobile status should expose live-check activity, latest releases, and per-Linux-host freshness"
-)
-let legacyControlCapabilityData = Data(#"{"hostId":"legacy","hostName":"Legacy","state":"online","actions":[],"codexCliUpdateAvailable":false,"codexMacAppUpdateAvailable":false,"linuxUpdateAvailable":false,"restartRequired":false}"#.utf8)
-let legacyControlCapability = try controlDecoder.decode(MobileControlHostCapability.self, from: legacyControlCapabilityData)
-test.require(legacyControlCapability.codexDesktopAppCheckedAt == nil && legacyControlCapability.codexDesktopAppState == nil, "older mobile control capabilities should decode without desktop release metadata")
 
 let liveRestartProgress = MobileControlProgressMapper.map(
     hostId: "example-host",
@@ -3677,10 +3758,386 @@ test.require(
         && !MobileControlInterruption.detail(for: .codexCLI).contains("outcome unknown"),
     "interrupted restart jobs should preserve an explicit indeterminate result without replaying the reboot"
 )
+
+let checkRequestID = UUID(uuidString: "00000000-0000-0000-0000-000000000020")!
+let checkRequest = MobileControlCheckRequest(requestId: checkRequestID)
+let checkRequestData = try controlEncoder.encode(checkRequest)
+let decodedCheckRequest = try controlDecoder.decode(MobileControlCheckRequest.self, from: checkRequestData)
+test.require(
+    decodedCheckRequest == checkRequest
+        && String(decoding: checkRequestData, as: UTF8.self).contains(#""requestId""#),
+    "mobile update-check requests should round-trip a UUID requestId"
+)
+
+let runningCheck = MobileControlCheck(
+    id: UUID(uuidString: "00000000-0000-0000-0000-000000000021")!,
+    requestId: checkRequestID,
+    state: .running,
+    phase: "linux",
+    detail: "Checking admin@example.net at 192.0.2.10",
+    startedAt: mobileFeedCheckedAt
+)
+let runningCheckData = try controlEncoder.encode(runningCheck)
+let runningCheckJSON = String(decoding: runningCheckData, as: UTF8.self)
+let decodedRunningCheck = try controlDecoder.decode(MobileControlCheck.self, from: runningCheckData)
+test.require(
+    decodedRunningCheck == runningCheck
+        && runningCheck.schemaVersion == 1
+        && runningCheck.detail == "Checking [account] at [address]"
+        && runningCheckJSON.contains(#""phase":"linux""#)
+        && runningCheckJSON.contains(#""state":"running""#),
+    "mobile update-check state should round-trip progress metadata and redact private transport details"
+)
+
+let initialCheckProgress = MobileControlCheckProgressPlan.initialItems()
+test.require(
+    MobileControlCheckProgressPlan.total == 3
+        && MobileControlCheckProgressPlan.stepIDs == ["fleet", "linux", "publishing"]
+        && initialCheckProgress.map(\.id) == MobileControlCheckProgressPlan.stepIDs
+        && initialCheckProgress.map(\.name) == ["Installed versions", "Linux packages", "Publish results"]
+        && initialCheckProgress.map(\.category) == ["fleet", "linux", "publishing"]
+        && initialCheckProgress.allSatisfy { $0.state == "queued" },
+    "mobile update checks should expose exactly three stable determinate progress steps"
+)
+let completedFleetProgress = MobileControlCheckProgressPlan.updating(
+    initialCheckProgress,
+    stepID: "fleet",
+    state: "succeeded",
+    detail: "Checked admin@example.net at 192.0.2.10 " + String(repeating: "x", count: 300)
+)
+test.require(
+    MobileControlCheckProgressPlan.completedCount(completedFleetProgress) == 1
+        && completedFleetProgress.count == 3
+        && completedFleetProgress[0].detail.contains("[account]")
+        && completedFleetProgress[0].detail.contains("[address]")
+        && completedFleetProgress[0].detail.count <= 240,
+    "mobile update-check progress should stay bounded and privacy-sanitized"
+)
+let failedIncompleteProgress = MobileControlCheckProgressPlan.failingIncomplete(
+    completedFleetProgress,
+    detail: "Controller stopped at admin@example.net\nbefore completion"
+)
+test.require(
+    failedIncompleteProgress.map(\.state) == ["succeeded", "failed", "failed"]
+        && MobileControlCheckProgressPlan.completedCount(failedIncompleteProgress) == 3
+        && failedIncompleteProgress[1].detail == "Controller stopped at [account] before completion",
+    "terminal recovery should preserve completed work and fail every unfinished canonical stage"
+)
+let determinateCheck = MobileControlCheck(
+    id: runningCheck.id,
+    requestId: checkRequestID,
+    state: .running,
+    phase: "linux",
+    detail: "Checking Linux packages",
+    startedAt: mobileFeedCheckedAt,
+    completed: 1,
+    total: 3,
+    progress: completedFleetProgress
+)
+let determinateCheckData = try controlEncoder.encode(determinateCheck)
+let determinateCheckJSON = String(decoding: determinateCheckData, as: UTF8.self)
+let decodedDeterminateCheck = try controlDecoder.decode(MobileControlCheck.self, from: determinateCheckData)
+test.require(
+    decodedDeterminateCheck == determinateCheck
+        && decodedDeterminateCheck.completed == 1
+        && decodedDeterminateCheck.total == 3
+        && decodedDeterminateCheck.progress?.count == 3
+        && determinateCheckJSON.contains(#""id":"fleet""#)
+        && determinateCheckJSON.contains(#""name":"Installed versions""#)
+        && determinateCheckJSON.contains(#""category":"fleet""#)
+        && determinateCheckJSON.contains(#""state":"succeeded""#)
+        && determinateCheckJSON.contains(#""detail":"Checked [account] at [address] "#),
+    "new mobile update-check wire records should round-trip exact bounded progress fields"
+)
+let canonicalizedCheck = MobileControlCheck(
+    requestId: checkRequestID,
+    completed: 99,
+    total: 1,
+    progress: [
+        MobileControlCheckProgressItem(id: "extra", name: "Extra", category: "extra", state: "running", detail: "Extra"),
+        MobileControlCheckProgressItem(id: "fleet", name: "Wrong", category: "wrong", state: "future", detail: "Contact admin@example.net\nnow"),
+    ]
+)
+test.require(
+    canonicalizedCheck.completed == 3
+        && canonicalizedCheck.total == 3
+        && canonicalizedCheck.progress?.map(\.id) == ["fleet", "linux", "publishing"]
+        && canonicalizedCheck.progress?.first?.name == "Installed versions"
+        && canonicalizedCheck.progress?.first?.category == "fleet"
+        && canonicalizedCheck.progress?.first?.state == "queued"
+        && canonicalizedCheck.progress?.first?.detail == "Contact [account] now",
+    "mobile check canonicalization should force the shared three-stage wire contract"
+)
+let legacyCheckJSON = #"{"schemaVersion":1,"id":"00000000-0000-0000-0000-000000000021","requestId":"00000000-0000-0000-0000-000000000020","state":"running","phase":"fleet","detail":"Legacy check"}"#
+let decodedLegacyCheck = try controlDecoder.decode(MobileControlCheck.self, from: Data(legacyCheckJSON.utf8))
+test.require(
+    decodedLegacyCheck.completed == nil
+        && decodedLegacyCheck.total == nil
+        && decodedLegacyCheck.progress == nil
+        && decodedLegacyCheck.phase == "fleet",
+    "mobile update-check decoding should preserve journals written before determinate progress existed"
+)
+let futureCheckJSON = legacyCheckJSON.replacingOccurrences(of: #""schemaVersion":1"#, with: #""schemaVersion":2"#)
+test.require(
+    (try? controlDecoder.decode(MobileControlCheck.self, from: Data(futureCheckJSON.utf8))) == nil,
+    "mobile update checks should reject unsupported record schemas instead of changing their wire meaning"
+)
+
+let finishedCheck = MobileControlCheck(
+    id: runningCheck.id,
+    requestId: checkRequestID,
+    state: .partial,
+    phase: "complete",
+    detail: "One source unavailable",
+    startedAt: mobileFeedCheckedAt,
+    finishedAt: mobileFeedCheckedAt.addingTimeInterval(10)
+)
+let finishedCheckData = try controlEncoder.encode(finishedCheck)
+let decodedFinishedCheck = try controlDecoder.decode(MobileControlCheck.self, from: finishedCheckData)
+test.require(
+    decodedFinishedCheck == finishedCheck
+        && decodedFinishedCheck.state.isTerminal
+        && decodedFinishedCheck.finishedAt != nil,
+    "mobile update checks should publish terminal partial state and completion time"
+)
+test.require(
+    [
+        MobileControlJobState.queued,
+        .running,
+        .succeeded,
+        .partial,
+        .failed,
+    ].map(\.rawValue) == ["queued", "running", "succeeded", "partial", "failed"]
+        && MobileControlCheckInterruption.detail.contains("controller restarted"),
+    "mobile update checks should keep stable lifecycle states and an explicit process-recovery result"
+)
+let activeRetainedCheck = MobileControlCheck(requestId: UUID(), state: .running, phase: "fleet")
+let terminalRetentionChecks = (0..<102).map { index in
+    MobileControlCheck(
+        requestId: UUID(),
+        state: .succeeded,
+        phase: "complete",
+        detail: "Completed \(index)",
+        finishedAt: mobileFeedCheckedAt.addingTimeInterval(Double(-index))
+    )
+}
+let retainedChecks = MobileControlCheckRetention.retained(
+    [activeRetainedCheck] + terminalRetentionChecks
+)
+test.require(
+    retainedChecks.count == MobileControlCheckRetention.terminalLimit + 1
+        && retainedChecks.first == activeRetainedCheck
+        && retainedChecks.filter { $0.state.isTerminal }.count == MobileControlCheckRetention.terminalLimit
+        && !retainedChecks.contains(terminalRetentionChecks.last!),
+    "mobile update-check history should preserve active work and cap completed entries"
+)
+
+test.require(
+    MobileControlCheckPolicy.idempotencyKeyMatches(
+        requestId: checkRequestID,
+        header: checkRequestID.uuidString.lowercased()
+    )
+        && !MobileControlCheckPolicy.idempotencyKeyMatches(requestId: checkRequestID, header: nil)
+        && !MobileControlCheckPolicy.idempotencyKeyMatches(requestId: checkRequestID, header: UUID().uuidString),
+    "mobile update checks should require an Idempotency-Key matching requestId"
+)
+test.require(
+    MobileControlCheckPolicy.acceptance(hasExistingRequest: true, controllerBusy: true) == .replay
+        && MobileControlCheckPolicy.acceptance(hasExistingRequest: false, controllerBusy: true) == .busy
+        && MobileControlCheckPolicy.acceptance(hasExistingRequest: false, controllerBusy: false) == .accept,
+    "duplicate update checks should replay idempotently while new requests respect controller busy state"
+)
+test.require(
+    MobileControlCheckPolicy.terminalState(successfulSources: 4, failedSources: 0) == .succeeded
+        && MobileControlCheckPolicy.terminalState(successfulSources: 3, failedSources: 1) == .partial
+        && MobileControlCheckPolicy.terminalState(successfulSources: 0, failedSources: 4) == .failed,
+    "mobile update checks should distinguish succeeded, partial, and failed source outcomes"
+)
+let fullyPublishedCompletion = MobileControlCheckCompletion(
+    successfulSources: 4,
+    failedSources: 0,
+    feedPublished: true
+)
+let unpublishedCompletion = MobileControlCheckCompletion(
+    successfulSources: 4,
+    failedSources: 0,
+    feedPublished: false
+)
+let noUsableSourceCompletion = MobileControlCheckCompletion(
+    successfulSources: 0,
+    failedSources: 4,
+    feedPublished: true
+)
+let mixedUnpublishedCompletion = MobileControlCheckCompletion(
+    successfulSources: 3,
+    failedSources: 2,
+    feedPublished: false
+)
+test.require(
+    fullyPublishedCompletion.state == .succeeded
+        && fullyPublishedCompletion.detail == "Update check complete"
+        && unpublishedCompletion.state == .partial
+        && unpublishedCompletion.detail.contains("couldn't be published")
+        && noUsableSourceCompletion.state == .failed
+        && !noUsableSourceCompletion.detail.contains("published with")
+        && mixedUnpublishedCompletion.state == .partial
+        && mixedUnpublishedCompletion.detail.contains("Some checks couldn't complete")
+        && mixedUnpublishedCompletion.detail.contains("couldn't be published"),
+    "mobile update-check completion should separate source success from refreshed feed publication"
+)
+let liveCheckStartedAt = Date(timeIntervalSince1970: 1_725_000_000)
+let staleCheckTime = liveCheckStartedAt.addingTimeInterval(-0.001)
+let freshCheckTime = liveCheckStartedAt.addingTimeInterval(0.001)
+test.require(
+    MobileControlCheckFreshness.hostSucceeded(
+        state: .online,
+        checkedAt: liveCheckStartedAt,
+        checkStartedAt: liveCheckStartedAt
+    )
+        && !MobileControlCheckFreshness.hostSucceeded(
+            state: .online,
+            checkedAt: staleCheckTime,
+            checkStartedAt: liveCheckStartedAt
+        )
+        && !MobileControlCheckFreshness.hostSucceeded(
+            state: .unreachable,
+            checkedAt: freshCheckTime,
+            checkStartedAt: liveCheckStartedAt
+        ),
+    "mobile live checks should accept only online host snapshots captured at or after check start"
+)
+test.require(
+    MobileControlCheckFreshness.releaseSucceeded(
+        failed: false,
+        checkedAt: freshCheckTime,
+        checkStartedAt: liveCheckStartedAt
+    )
+        && !MobileControlCheckFreshness.releaseSucceeded(
+            failed: false,
+            checkedAt: staleCheckTime,
+            checkStartedAt: liveCheckStartedAt
+        )
+        && !MobileControlCheckFreshness.releaseSucceeded(
+            failed: true,
+            checkedAt: freshCheckTime,
+            checkStartedAt: liveCheckStartedAt
+        ),
+    "mobile live checks should reject stale or failed CLI and Mac app release results"
+)
+test.require(
+    MobileControlCheckFreshness.linuxSucceeded(
+        state: .current,
+        checkedAt: liveCheckStartedAt,
+        checkStartedAt: liveCheckStartedAt
+    )
+        && MobileControlCheckFreshness.linuxSucceeded(
+            state: .updateAvailable,
+            checkedAt: freshCheckTime,
+            checkStartedAt: liveCheckStartedAt
+        )
+        && !MobileControlCheckFreshness.linuxSucceeded(
+            state: .current,
+            checkedAt: staleCheckTime,
+            checkStartedAt: liveCheckStartedAt
+        )
+        && !MobileControlCheckFreshness.linuxSucceeded(
+            state: .failed,
+            checkedAt: freshCheckTime,
+            checkStartedAt: liveCheckStartedAt
+        ),
+    "mobile live checks should accept only fresh conclusive Linux package results"
+)
+
+test.require(
+    MobileControlCheckRoute.checkID(fromCanonicalPath: "/control/v1/checks/\(runningCheck.id.uuidString)") == runningCheck.id
+        && MobileControlCheckRoute.checkID(fromCanonicalPath: "/control/v1/checks/not-a-uuid") == nil
+        && MobileControlCheckRoute.checkID(fromCanonicalPath: "/control/v1/checks/\(runningCheck.id.uuidString)/extra") == nil,
+    "mobile control should recognize only exact UUID update-check resource routes"
+)
+test.require(
+    MobileControlCheckRoute.requiresAuthentication(path: "/control/v1/checks")
+        && MobileControlCheckRoute.requiresAuthentication(path: "/fleetlight/control/v1/checks/\(runningCheck.id.uuidString)")
+        && !MobileControlCheckRoute.requiresAuthentication(path: "/control/v1/pair")
+        && !MobileControlCheckRoute.requiresAuthentication(path: "/control/v1/checks-other"),
+    "mobile update-check collection and resource routes should be classified as authenticated control routes"
+)
+
+let checkBody = String(decoding: checkRequestData, as: UTF8.self)
+let checkHTTPText = "POST /fleetlight/control/v1/checks HTTP/1.1\r\nHost: controller\r\nAuthorization: Bearer example\r\nTailscale-User-Login: example@example.net\r\nIdempotency-Key: \(checkRequestID.uuidString)\r\nContent-Type: application/json\r\nContent-Length: \(checkBody.utf8.count)\r\n\r\n\(checkBody)"
+guard case let .complete(checkHTTPRequest) = MobileControlHTTPRequestParser.parse(Data(checkHTTPText.utf8)) else {
+    fatalError("complete authenticated update-check POST should parse")
+}
+test.require(
+    checkHTTPRequest.path == MobileControlCheckRoute.prefixedCollectionPath
+        && checkHTTPRequest.header("authorization") == "Bearer example"
+        && checkHTTPRequest.header("idempotency-key") == checkRequestID.uuidString,
+    "mobile update-check POST routes should preserve authentication and idempotency headers"
+)
+
+let checkMetadataTime = mobileFeedCheckedAt.addingTimeInterval(20)
+let checkCapability = MobileControlHostCapability(
+    hostId: "example-host",
+    hostName: "Example Host",
+    state: "online",
+    actions: [.codexCLI, .linuxOS],
+    codexCliUpdateAvailable: false,
+    codexMacAppUpdateAvailable: false,
+    linuxUpdateAvailable: true,
+    restartRequired: false,
+    linuxCheckedAt: checkMetadataTime,
+    codexDesktopAppState: "current",
+    codexDesktopAppCheckedAt: mobileDesktopAppCheckedAt
+)
+let checkStatus = MobileControlStatus(
+    generatedAt: checkMetadataTime,
+    controllerId: "example-controller",
+    controllerName: "Example Controller",
+    appVersion: "1.0 (1)",
+    commandAuthorityEnabled: true,
+    jobJournalAvailable: true,
+    pairedDeviceCount: 1,
+    busy: true,
+    activeJobId: nil,
+    checkingUpdates: true,
+    activeCheckId: runningCheck.id,
+    latestCodexCliVersion: "1.2.3",
+    codexCliCheckedAt: checkMetadataTime,
+    codexCliCheckFailed: false,
+    latestCodexMacAppVersion: "26.1",
+    latestCodexMacAppBuild: "1234",
+    codexMacAppCheckedAt: checkMetadataTime,
+    codexMacAppCheckFailed: false,
+    capabilities: [checkCapability],
+    recentJobs: []
+)
+let checkStatusData = try controlEncoder.encode(checkStatus)
+let checkStatusJSON = String(decoding: checkStatusData, as: UTF8.self)
+let decodedCheckStatus = try controlDecoder.decode(MobileControlStatus.self, from: checkStatusData)
+test.require(
+    decodedCheckStatus == checkStatus
+        && decodedCheckStatus.capabilities.first?.linuxCheckedAt == checkMetadataTime
+        && decodedCheckStatus.capabilities.first?.codexDesktopAppCheckedAt == mobileDesktopAppCheckedAt
+        && decodedCheckStatus.capabilities.first?.codexDesktopAppState == "current"
+        && checkStatusJSON.contains(#""checkingUpdates":true"#)
+        && checkStatusJSON.contains(#""activeCheckId""#)
+        && checkStatusJSON.contains(#""latestCodexCliVersion":"1.2.3""#)
+        && checkStatusJSON.contains(#""codexCliCheckedAt""#)
+        && checkStatusJSON.contains(#""codexCliCheckFailed":false"#)
+        && checkStatusJSON.contains(#""latestCodexMacAppVersion":"26.1""#)
+        && checkStatusJSON.contains(#""latestCodexMacAppBuild":"1234""#)
+        && checkStatusJSON.contains(#""codexMacAppCheckedAt""#)
+        && checkStatusJSON.contains(#""codexMacAppCheckFailed":false"#)
+        && checkStatusJSON.contains(#""linuxCheckedAt""#)
+        && checkStatusJSON.contains(#""codexDesktopAppCheckedAt""#),
+    "mobile control status should publish release freshness, active-check, and per-host Linux check metadata"
+)
+let legacyControlCapabilityData = Data(#"{"hostId":"legacy","hostName":"Legacy","state":"online","actions":[],"codexCliUpdateAvailable":false,"codexMacAppUpdateAvailable":false,"linuxUpdateAvailable":false,"restartRequired":false}"#.utf8)
+let legacyControlCapability = try controlDecoder.decode(MobileControlHostCapability.self, from: legacyControlCapabilityData)
+test.require(legacyControlCapability.codexDesktopAppCheckedAt == nil && legacyControlCapability.codexDesktopAppState == nil, "older mobile control capabilities should decode without desktop release metadata")
+
 let controlErrorData = try controlEncoder.encode(MobileControlAPIErrorBody(code: "controller-busy", message: "Another operation is running"))
 let decodedControlError = try controlDecoder.decode(MobileControlAPIErrorBody.self, from: controlErrorData)
 test.require(decodedControlError.error.code == "controller-busy" && decodedControlError.error.message == "Another operation is running", "mobile control errors should use the documented nested error schema")
-
 
 test.require(
     CodexDesktopAppLinuxPacmanInstallationPolicy.applicationVersion(fromPackageVersion: "26.901.20858-1") == "26.901.20858"
@@ -3753,5 +4210,1177 @@ test.require(
         && updatedPacmanDesktopOutcome.detail.contains("full pacman system upgrade completed"),
     "successful pacman desktop updates should retain their provider and explain the system upgrade"
 )
+
+for script in [linuxUpdateCommand, codexDesktopAppCommand] {
+    test.require(script.contains(OmarchyCommands.install), "Both Linux upgrade paths must dispatch through the shared Omarchy installer")
+    test.require(script.contains("LC_ALL=C.UTF-8") && script.contains("OMARCHY_UPDATE_UNATTENDED=1"), "Remote updates must preserve the lock status JSON and decline unattended reboots")
+    test.require(!script.contains("OMARCHY_ALLOW_DIRECT_PACMAN"), "Fleetlight must never bypass the Omarchy transaction guard")
+}
+
+let nativeDesktopUpdate = updatedPacmanDesktopApp.stdout.replacingOccurrences(
+    of: "SYSTEM_UPGRADE:1", with: "SYSTEM_UPGRADE:1\nSYSTEM_UPDATER:omarchy"
+)
+let nativeOutcome = CodexDesktopAppUpdateParser.outcome(from: CommandResult(
+    exitCode: 0, stdout: nativeDesktopUpdate, stderr: "", elapsedMilliseconds: 10, timedOut: false
+))
+test.require(nativeOutcome.status == .updated && nativeOutcome.provider == .linuxPacman && nativeOutcome.detail.contains("Omarchy system update completed"), "Omarchy succeeds only after verifying the ChatGPT package")
+for (marker, expected) in [
+    ("ERROR_KIND:omarchy-missing", "native updater is missing"),
+    ("SYSTEM_UPDATER:omarchy\nERROR_KIND:package-manager-busy", "Another Omarchy update"),
+    ("SYSTEM_UPDATER:omarchy", "Omarchy update failed")
+] {
+    let failed = CodexDesktopAppUpdateParser.outcome(from: CommandResult(
+        exitCode: 3, stdout: "FLEETLIGHT_CODEX_APP_UPDATE\nPLATFORM:linux\nPROVIDER:linux-pacman\n\(marker)\nUPDATE:install-failed\nVERIFY:failed\n",
+        stderr: "", elapsedMilliseconds: 10, timedOut: false
+    ))
+    test.require(failed.status == .failed && failed.detail.contains(expected), "Omarchy failures must identify the native updater and reason")
+}
+
+// MARK: - Grok quota
+
+let grokAuthData = Data(#"""
+{"https://other.example::1": {"key": "other-key", "user_id": "other-user"},
+ "https://auth.x.ai::abc": {"key": "grok-key", "user_id": "grok-user", "expires_at": "2026-11-18T16:19:13.720288Z"}}
+"""#.utf8)
+let grokAuth = GrokAuth.parse(grokAuthData)
+test.require(
+    grokAuth?.key == "grok-key" && grokAuth?.userID == "grok-user"
+        && (grokAuth?.expiresAt).map { abs($0.timeIntervalSince1970 - 1_795_018_753) < 1 } == true,
+    "the x.ai sign-in is preferred and its microsecond expiry is read"
+)
+test.require(
+    grokAuth?.isExpired(now: Date(timeIntervalSince1970: 1_795_018_000)) == false
+        && grokAuth?.isExpired(now: Date(timeIntervalSince1970: 1_795_018_700)) == true
+        && GrokAuth(key: "k", userID: "u", expiresAt: nil).isExpired() == false,
+    "a Grok key counts as expired a minute early, and one without an expiry never does"
+)
+test.require(
+    GrokAuth.parse(Data(#"{"https://auth.x.ai::abc": {"key": "", "user_id": "u"}}"#.utf8)) == nil
+        && GrokAuth.parse(Data("not json".utf8)) == nil
+        && GrokAuth.parse(Data("{}".utf8)) == nil,
+    "an incomplete or unreadable Grok sign-in is not used"
+)
+let grokBilling: [String: Any] = ["config": [
+    "currentPeriod": ["type": "USAGE_PERIOD_TYPE_WEEKLY", "start": "2026-11-17T11:42:06.970+00:00", "end": "2026-11-24T11:42:06.970+00:00"],
+    "creditUsagePercent": 8.0,
+    "productUsage": [["product": "GrokChat", "usagePercent": 1.0], ["product": "GrokBot", "usagePercent": 7.0], ["product": "GrokImagine"]],
+    "isUnifiedBillingUser": true,
+]]
+let grokWindows = AgentQuotaParser.grokWindows(billing: grokBilling)
+test.require(
+    grokWindows.count == 1 && grokWindows[0].label == "weekly" && grokWindows[0].remainingPercent == 92
+        && grokWindows[0].resetAt.map { abs($0.timeIntervalSince1970 - 1_795_520_526) < 1 } == true,
+    "Grok's shared weekly pool becomes one window that resets at the period end"
+)
+test.require(
+    AgentQuotaParser.grokProductBreakdown(billing: grokBilling) == "Bot 7% · Chat 1%"
+        && AgentQuotaParser.grokProductBreakdown(billing: ["config": [:] as [String: Any]]) == nil,
+    "the Grok breakdown lists used products largest first"
+)
+test.require(
+    AgentQuotaParser.grokWindows(billing: ["config": ["currentPeriod": ["type": "USAGE_PERIOD_TYPE_MONTHLY", "end": "2026-12-01T00:00:00Z"]]])
+        .map { "\($0.label) \($0.remainingPercent)" } == ["monthly 100"],
+    "an untouched Grok pool arrives without a percentage and is full"
+)
+test.require(
+    AgentQuotaParser.grokWindows(billing: ["config": [
+        "monthlyLimit": ["val": 2_000.0], "used": ["val": 500.0], "billingPeriodEnd": "2026-12-01T00:00:00Z",
+    ]]).map { "\($0.label) \($0.remainingPercent)" } == ["monthly 75"]
+        && AgentQuotaParser.grokWindows(billing: [:]).isEmpty
+        && AgentQuotaParser.grokWindows(billing: ["config": [:] as [String: Any]]).isEmpty,
+    "the older Grok budget in cents still yields a window, and an empty reply yields none"
+)
+test.require(
+    AgentQuotaParser.grokPlanName(settings: ["subscription_tier_display": "SuperGrok", "subscription_tier": "x"]) == "SuperGrok"
+        && AgentQuotaParser.grokPlanName(settings: ["subscription_tier": "heavy"]) == "heavy"
+        && AgentQuotaParser.grokPlanName(settings: ["subscription_tier_display": " "]) == nil,
+    "the Grok plan prefers the display name"
+)
+
+// MARK: - 5.0 insights: uptime, forecast, muting, fleet commands, fuzzy matching
+
+let insightNow = Date(timeIntervalSince1970: 1_800_000_000)
+func insightSample(
+    minutesAgo: Double,
+    state: HostState = .online,
+    disk: Int? = nil,
+    detail: String? = nil
+) -> MetricSample {
+    MetricSample(
+        timestamp: insightNow.addingTimeInterval(-minutesAgo * 60),
+        hostID: "insight-host",
+        state: state,
+        diskPercent: disk,
+        detail: detail
+    )
+}
+
+let steadyUptime = UptimeAnalyzer.report(
+    samples: stride(from: 59.0, through: 0, by: -1).map { insightSample(minutesAgo: $0) },
+    windowHours: 1,
+    bucketCount: 6,
+    now: insightNow,
+    maximumGap: 180
+)
+test.require(
+    steadyUptime.availabilityPercent == 100
+        && steadyUptime.outages.isEmpty
+        && steadyUptime.blipCount == 0
+        && steadyUptime.buckets.count == 6
+        && steadyUptime.buckets.allSatisfy { $0.state == .up },
+    "an hour of successful checks should be fully available with no outages"
+)
+test.require(
+    abs(steadyUptime.coveredHours - 59.0 / 60.0) < 0.001,
+    "uptime coverage should sum the gaps between consecutive checks"
+)
+
+// 60 checks: minutes 30...21 ago are down (10 checks), minute 10 ago is a one-check blip.
+let outageSamples: [MetricSample] = stride(from: 59.0, through: 0, by: -1).map { minute in
+    let down = (21...30).contains(Int(minute)) || Int(minute) == 10
+    return insightSample(minutesAgo: minute, state: down ? .unreachable : .online, detail: down ? "timed out" : nil)
+}
+let outageUptime = UptimeAnalyzer.report(
+    samples: outageSamples, windowHours: 1, bucketCount: 6, now: insightNow, maximumGap: 180
+)
+test.require(
+    outageUptime.outages.count == 1
+        && outageUptime.outages[0].failedCheckCount == 10
+        && outageUptime.outages[0].end != nil
+        && outageUptime.outages[0].detail == "timed out"
+        && outageUptime.blipCount == 1,
+    "ten failed checks in a row are one outage and a lone failure is a blip"
+)
+test.require(
+    abs(outageUptime.outages[0].duration(now: insightNow) - 600) < 1
+        && outageUptime.longestOutage == outageUptime.totalDowntime,
+    "an outage lasts from its first failed check to the first successful one"
+)
+test.require(
+    abs((outageUptime.availabilityPercent ?? 0) - (49.0 * 100 / 60)) < 0.001,
+    "availability is the share of successful checks"
+)
+test.require(
+    outageUptime.buckets.map(\.state) == [.up, .up, .up, .down, .up, .degraded],
+    "a bucket of only failed checks is down and one that mixes failed and successful checks is degraded"
+)
+
+let ongoingUptime = UptimeAnalyzer.report(
+    samples: [
+        insightSample(minutesAgo: 5),
+        insightSample(minutesAgo: 4, state: .unreachable),
+        insightSample(minutesAgo: 3, state: .unreachable),
+        insightSample(minutesAgo: 2, state: .unreachable),
+        insightSample(minutesAgo: 1, state: .unreachable),
+    ],
+    windowHours: 1, bucketCount: 4, now: insightNow, maximumGap: 180
+)
+test.require(
+    ongoingUptime.outages.count == 1
+        && ongoingUptime.outages[0].isOngoing
+        && abs(ongoingUptime.outages[0].duration(now: insightNow) - 240) < 1,
+    "an outage whose last check is recent is still ongoing and runs to now"
+)
+
+let pendingFailureUptime = UptimeAnalyzer.report(
+    samples: [
+        insightSample(minutesAgo: 2),
+        insightSample(minutesAgo: 1, state: .unreachable),
+    ],
+    windowHours: 1, bucketCount: 4, now: insightNow, maximumGap: 180
+)
+let abandonedFailureUptime = UptimeAnalyzer.report(
+    samples: [
+        insightSample(minutesAgo: 50, state: .unreachable),
+        insightSample(minutesAgo: 5),
+    ],
+    windowHours: 1, bucketCount: 4, now: insightNow, maximumGap: 180
+)
+test.require(
+    pendingFailureUptime.blipCount == 0
+        && pendingFailureUptime.outages.isEmpty
+        && abandonedFailureUptime.blipCount == 0
+        && abandonedFailureUptime.outages.isEmpty,
+    "one failed check is a blip only once the next check succeeds"
+)
+
+let interruptedUptime = UptimeAnalyzer.report(
+    samples: [
+        insightSample(minutesAgo: 50, state: .unreachable),
+        insightSample(minutesAgo: 49, state: .unreachable),
+        insightSample(minutesAgo: 5),
+    ],
+    windowHours: 1, bucketCount: 4, now: insightNow, maximumGap: 180
+)
+test.require(
+    interruptedUptime.outages.count == 1
+        && !interruptedUptime.outages[0].isOngoing
+        && abs(interruptedUptime.outages[0].duration(now: insightNow) - 60) < 1,
+    "a monitoring gap must not be counted as downtime"
+)
+test.require(
+    interruptedUptime.buckets.contains(where: { $0.state == .noData }),
+    "time without checks is shown as no data"
+)
+
+let emptyUptime = UptimeAnalyzer.report(
+    samples: [insightSample(minutesAgo: 10, state: .checking)],
+    windowHours: 1, bucketCount: 4, now: insightNow, maximumGap: 180
+)
+test.require(
+    !emptyUptime.hasData && emptyUptime.availabilityPercent == nil
+        && UptimeAnalyzer.availabilityLabel(emptyUptime.availabilityPercent) == "No data",
+    "in-progress checks are ignored and an empty window has no availability"
+)
+test.require(
+    UptimeAnalyzer.availabilityLabel(100) == "100%"
+        && UptimeAnalyzer.availabilityLabel(99.999) == "99.99%"
+        && UptimeAnalyzer.availabilityLabel(99.5) == "99.50%"
+        && UptimeAnalyzer.availabilityLabel(81.66) == "81.7%",
+    "availability labels never round a miss up to 100%"
+)
+test.require(
+    UptimeAnalyzer.durationLabel(42) == "42 sec"
+        && UptimeAnalyzer.durationLabel(600) == "10 min"
+        && UptimeAnalyzer.durationLabel(3_600) == "1 h"
+        && UptimeAnalyzer.durationLabel(5_400) == "1 h 30 min"
+        && UptimeAnalyzer.durationLabel(90_000) == "1 d 1 h",
+    "outage durations use the largest sensible units"
+)
+let uptimeReportText = UptimeReportBuilder.build(
+    rows: [(name: "Media Server", report: outageUptime), (name: "New box", report: emptyUptime)],
+    windowLabel: "last hour", observer: "laptop-mac", version: "v5.0.1 (99)", now: insightNow
+)
+test.require(
+    uptimeReportText.contains("Media Server: 81.7% · 60 checks · 1 outage · down 10 min · longest 10 min · 1 single-check blip")
+        && uptimeReportText.contains("New box: no checks recorded")
+        && uptimeReportText.contains("Observer: laptop-mac · v5.0.1 (99)"),
+    "the copied uptime report lists availability, outages and provenance"
+)
+
+func correlationOutage(_ startMinutesAgo: Double, _ endMinutesAgo: Double?) -> OutageInterval {
+    OutageInterval(
+        start: insightNow.addingTimeInterval(-startMinutesAgo * 60),
+        end: endMinutesAgo.map { insightNow.addingTimeInterval(-$0 * 60) },
+        failedCheckCount: 3
+    )
+}
+let sharedOutage = correlationOutage(30, 24)
+test.require(
+    OutageCorrelation.overlaps(sharedOutage, correlationOutage(26, 20), now: insightNow)
+        && OutageCorrelation.overlaps(sharedOutage, correlationOutage(40, nil), now: insightNow)
+        && !OutageCorrelation.overlaps(sharedOutage, correlationOutage(20, 10), now: insightNow)
+        && !OutageCorrelation.overlaps(sharedOutage, correlationOutage(50, 31), now: insightNow),
+    "outages overlap when their time ranges intersect, treating an ongoing one as running to now"
+)
+let overlappingMachines = OutageCorrelation.overlappingMachineCount(
+    sharedOutage,
+    others: [[correlationOutage(29, 25)], [correlationOutage(90, 80), correlationOutage(31, 23)], [], [correlationOutage(10, 5)]],
+    now: insightNow
+)
+test.require(
+    overlappingMachines == 2
+        && OutageCorrelation.isFleetWide(overlapping: 2, otherMachineCount: 4)
+        && !OutageCorrelation.isFleetWide(overlapping: 1, otherMachineCount: 4)
+        && !OutageCorrelation.isFleetWide(overlapping: 1, otherMachineCount: 1),
+    "an outage shared by half or more of the other machines is fleet-wide, and one peer is never enough"
+)
+
+// Disk rises one point every 12 hours over 3 days: 2%/day from 80% → 86%.
+let fillingDisk = stride(from: 72.0, through: 0, by: -1).map { hour in
+    insightSample(minutesAgo: hour * 60, disk: 80 + Int((72 - hour) / 12))
+}
+let fillingForecast = ResourceForecaster.diskForecast(samples: fillingDisk)
+test.require(
+    fillingForecast?.currentPercent == 86
+        && abs((fillingForecast?.growthPercentPerDay ?? 0) - 2) < 0.15
+        && fillingForecast?.trend == .filling,
+    "a steadily growing disk should fit close to its real growth rate"
+)
+test.require(
+    (fillingForecast?.daysUntilFull).map { $0 > 6 && $0 < 8 } == true
+        && fillingForecast?.isUrgent(withinDays: 14) == true
+        && fillingForecast?.isUrgent(withinDays: 3) == false
+        && fillingForecast?.summary.hasPrefix("Full in about 7 days") == true,
+    "the forecast should project the days left at the fitted rate"
+)
+let stableForecast = ResourceForecaster.diskForecast(
+    samples: stride(from: 72.0, through: 0, by: -1).map { insightSample(minutesAgo: $0 * 60, disk: 55) }
+)
+test.require(
+    stableForecast?.daysUntilFull == nil && stableForecast?.trend == .stable
+        && stableForecast?.summary.hasPrefix("Stable") == true
+        && stableForecast?.isUrgent() == false,
+    "a flat disk is stable and never urgent"
+)
+let shrinkingForecast = ResourceForecaster.diskForecast(
+    samples: stride(from: 72.0, through: 0, by: -1).map { insightSample(minutesAgo: $0 * 60, disk: 90 - Int((72 - $0) / 8)) }
+)
+test.require(
+    shrinkingForecast?.trend == .shrinking && shrinkingForecast?.daysUntilFull == nil,
+    "a disk that is being cleaned up reports shrinking usage"
+)
+test.require(
+    ResourceForecaster.diskForecast(samples: Array(fillingDisk.suffix(5))) == nil
+        && ResourceForecaster.diskForecast(
+            samples: stride(from: 30.0, through: 0, by: -1).map { insightSample(minutesAgo: $0, disk: 70) }
+        ) == nil,
+    "too few checks or too short a span gives no forecast instead of a guess"
+)
+test.require(
+    ResourceForecaster.diskForecast(
+        samples: stride(from: 72.0, through: 0, by: -1).map {
+            insightSample(minutesAgo: $0 * 60, state: .unreachable, disk: nil)
+        }
+    ) == nil,
+    "offline checks carry no disk reading and cannot produce a forecast"
+)
+
+var utcCalendar = Calendar(identifier: .gregorian)
+utcCalendar.timeZone = TimeZone(identifier: "UTC")!
+// 2027-01-15 08:00:00 UTC
+let snoozeNow = Date(timeIntervalSince1970: 1_800_000_000)
+test.require(
+    AlertSnoozeDuration.oneHour.expiry(from: snoozeNow, calendar: utcCalendar) == snoozeNow.addingTimeInterval(3_600)
+        && AlertSnoozeDuration.fourHours.expiry(from: snoozeNow, calendar: utcCalendar) == snoozeNow.addingTimeInterval(14_400)
+        && AlertSnoozeDuration.indefinitely.expiry(from: snoozeNow, calendar: utcCalendar) == nil,
+    "timed mutes expire after their duration and a manual mute never does"
+)
+let tomorrowExpiry = AlertSnoozeDuration.untilTomorrow.expiry(from: snoozeNow, calendar: utcCalendar)
+test.require(
+    tomorrowExpiry.map { utcCalendar.component(.hour, from: $0) == 8 && $0 > snoozeNow && $0.timeIntervalSince(snoozeNow) <= 32 * 3_600 } == true,
+    "muting until tomorrow ends at eight the next morning"
+)
+let timedSnooze = AlertSnooze(hostID: "media-server", until: snoozeNow.addingTimeInterval(3_600), createdAt: snoozeNow)
+let manualSnooze = AlertSnooze(hostID: "desk-pc", until: nil, createdAt: snoozeNow)
+test.require(
+    AlertSnoozePolicy.isActive(timedSnooze, now: snoozeNow)
+        && !AlertSnoozePolicy.isActive(timedSnooze, now: snoozeNow.addingTimeInterval(3_600))
+        && AlertSnoozePolicy.isActive(manualSnooze, now: snoozeNow.addingTimeInterval(1_000_000))
+        && !AlertSnoozePolicy.isActive(nil, now: snoozeNow),
+    "a mute is active until its expiry and a manual mute stays active"
+)
+let prunedSnoozes = AlertSnoozePolicy.pruned(
+    ["media-server": timedSnooze, "desk-pc": manualSnooze, "gone": manualSnooze],
+    knownHostIDs: ["media-server", "desk-pc"],
+    now: snoozeNow.addingTimeInterval(7_200)
+)
+test.require(
+    prunedSnoozes.keys.sorted() == ["desk-pc"],
+    "expired mutes and mutes for removed machines are dropped"
+)
+test.require(
+    AlertSnoozePolicy.label(for: timedSnooze, now: snoozeNow.addingTimeInterval(1_800), calendar: utcCalendar) == "Muted for 30 min"
+        && AlertSnoozePolicy.label(for: manualSnooze, now: snoozeNow, calendar: utcCalendar) == "Alerts muted"
+        && AlertSnoozePolicy.label(
+            for: AlertSnooze(hostID: "x", until: snoozeNow.addingTimeInterval(4 * 3_600), createdAt: snoozeNow),
+            now: snoozeNow, calendar: utcCalendar
+        ) == "Muted for 4 h"
+        && AlertSnoozePolicy.label(
+            for: AlertSnooze(hostID: "x", until: tomorrowExpiry, createdAt: snoozeNow),
+            now: snoozeNow, calendar: utcCalendar
+        ).hasPrefix("Muted until "),
+    "mute labels describe the time left"
+)
+let snoozeRoundTrip = try? JSONDecoder().decode(
+    [String: AlertSnooze].self,
+    from: JSONEncoder().encode(["media-server": timedSnooze, "desk-pc": manualSnooze])
+)
+test.require(
+    snoozeRoundTrip == ["media-server": timedSnooze, "desk-pc": manualSnooze],
+    "mutes survive being saved and loaded"
+)
+var hiddenProblems: Set<String> = []
+test.require(
+    MutedAlertPolicy.disposition(event: "host-unreachable", isMuted: true, remembered: &hiddenProblems) == .suppress
+        && MutedAlertPolicy.disposition(event: "disk-warning", isMuted: true, remembered: &hiddenProblems) == .suppress
+        && MutedAlertPolicy.disposition(event: "service-ollama-attention", isMuted: true, remembered: &hiddenProblems) == .suppress
+        && hiddenProblems == [MutedAlertPolicy.hostKey, MutedAlertPolicy.diskKey, MutedAlertPolicy.serviceKey("ollama")],
+    "a mute remembers the problems it hides"
+)
+test.require(
+    MutedAlertPolicy.disposition(event: "service-ollama-recovered", isMuted: true, remembered: &hiddenProblems) == .suppress
+        && hiddenProblems == [MutedAlertPolicy.hostKey, MutedAlertPolicy.diskKey],
+    "a problem that clears during the mute is forgotten"
+)
+test.require(
+    MutedAlertPolicy.disposition(event: "host-recovered", isMuted: false, remembered: &hiddenProblems) == .suppress
+        && hiddenProblems == [MutedAlertPolicy.diskKey]
+        && MutedAlertPolicy.disposition(event: "host-recovered", isMuted: false, remembered: &hiddenProblems) == .send,
+    "a recovery is announced only when its outage was"
+)
+test.require(
+    MutedAlertPolicy.disposition(event: "disk-warning", isMuted: false, remembered: &hiddenProblems) == .send
+        && hiddenProblems.isEmpty
+        && MutedAlertPolicy.disposition(event: "wake-verified", isMuted: false, remembered: &hiddenProblems) == .send
+        && MutedAlertPolicy.disposition(event: "wake-verified", isMuted: true, remembered: &hiddenProblems) == .suppress
+        && hiddenProblems.isEmpty
+        && MutedAlertPolicy.problem(forEvent: "service--attention") == nil,
+    "alerts outside a mute go out and unrelated events are never remembered"
+)
+
+test.require(
+    FleetCommandPolicy.normalized("  uptime \n") == "uptime"
+        && FleetCommandPolicy.normalized("   \n") == nil
+        && FleetCommandPolicy.normalized(String(repeating: "a", count: 4_001)) == nil
+        && FleetCommandPolicy.normalized("echo \u{0}") == nil,
+    "fleet commands are trimmed and empty, oversized or NUL-carrying input is rejected"
+)
+for command in [
+    "rm -rf ~/build", "sudo rm -fr /var/tmp/x", "rm -r old", "mkfs.ext4 /dev/sdb1", "dd if=/dev/zero of=/dev/sda",
+    "sudo reboot", "shutdown -h now", "systemctl stop docker", "systemctl poweroff", "pkill -f plex",
+    "sudo apt-get -y purge nginx", "pacman -Rns foo", "echo x > /dev/sda", ":(){ :|:& };:",
+    "chmod -R 777 /srv", "git reset --hard", "git push --force", "launchctl bootout gui/501/x", "truncate -s 0 log",
+] {
+    if case .destructive = FleetCommandPolicy.risk(of: command) {
+        test.require(true, "destructive")
+    } else {
+        test.require(false, "'\(command)' should be flagged as destructive")
+    }
+}
+for command in ["sudo systemctl status docker", "sudo -n true", "doas cat /etc/shadow"] {
+    if case .elevated = FleetCommandPolicy.risk(of: command) {
+        test.require(true, "elevated")
+    } else {
+        test.require(false, "'\(command)' should be flagged as elevated")
+    }
+}
+for command in [
+    "uptime", "df -h /", "who -b", "systemctl status docker", "docker ps", "ls -la ~/firmware",
+    "grep -r reboot-required /var/run 2>/dev/null | head", "git status", "echo killer-app", "journalctl -n 20 --no-pager",
+] {
+    test.require(
+        FleetCommandPolicy.risk(of: command) == .normal,
+        "'\(command)' is read-only and should not ask for confirmation"
+    )
+}
+for snippet in FleetCommandLibrary.builtIn {
+    test.requireValidShell(snippet.command, "built-in snippet '\(snippet.title)' must be valid POSIX shell")
+    test.require(
+        FleetCommandPolicy.risk(of: snippet.command) == .normal
+            && FleetCommandPolicy.normalized(snippet.command) == snippet.command,
+        "built-in snippet '\(snippet.title)' must be read-only and already normalised"
+    )
+}
+test.require(
+    Set(FleetCommandLibrary.builtIn.map(\.id)).count == FleetCommandLibrary.builtIn.count,
+    "built-in snippet identifiers must be unique"
+)
+func fleetResult(_ exitCode: Int32, timedOut: Bool = false) -> CommandResult {
+    CommandResult(exitCode: exitCode, stdout: "", stderr: "", elapsedMilliseconds: 10, timedOut: timedOut)
+}
+test.require(
+    FleetCommandPolicy.outcome(for: fleetResult(0), isLocal: false) == .succeeded
+        && FleetCommandPolicy.outcome(for: fleetResult(2), isLocal: false) == .failed(exitCode: 2)
+        && FleetCommandPolicy.outcome(for: fleetResult(255), isLocal: false) == .connectionFailed
+        && FleetCommandPolicy.outcome(for: fleetResult(255), isLocal: true) == .failed(exitCode: 255)
+        && FleetCommandPolicy.outcome(for: fleetResult(15, timedOut: true), isLocal: false) == .timedOut
+        && FleetCommandPolicy.outcome(for: fleetResult(15), isLocal: false, cancelled: true) == .cancelled,
+    "fleet command outcomes separate remote failures, SSH failures, timeouts and cancellation"
+)
+test.require(
+    FleetCommandOutcome.failed(exitCode: 3).label == "Exit 3"
+        && FleetCommandOutcome.succeeded.isSuccess && !FleetCommandOutcome.timedOut.isSuccess,
+    "fleet command outcomes have readable labels"
+)
+let combinedOutput = FleetCommandPolicy.combinedOutput(stdout: "one\r\ntwo\n\n", stderr: "  warn: x\n")
+test.require(
+    combinedOutput.text == "one\ntwo\n\nwarn: x" && !combinedOutput.truncated,
+    "stdout and stderr are joined and line endings normalised"
+)
+let cappedOutput = FleetCommandPolicy.combinedOutput(stdout: String(repeating: "é", count: 100), stderr: "", limitBytes: 51)
+test.require(
+    cappedOutput.truncated && cappedOutput.text.utf8.count == 50 && cappedOutput.text.count == 25,
+    "oversized output is cut on a character boundary inside the byte limit"
+)
+test.require(
+    FleetCommandPolicy.combinedOutput(stdout: "", stderr: "").text.isEmpty,
+    "a silent command has empty output"
+)
+test.require(
+    FleetCommandPolicy.history(adding: "b", to: ["a", "b", "c"]) == ["b", "a", "c"]
+        && FleetCommandPolicy.history(adding: "d", to: ["a", "b", "c"], limit: 3) == ["d", "a", "b"],
+    "command history is most-recent-first, de-duplicated and capped"
+)
+let fleetRunReport = FleetCommandPolicy.report(
+    command: "uptime",
+    results: [
+        (name: "Media Server", outcome: "Exit 0", milliseconds: 412, output: "up 3 days"),
+        (name: "Desk PC", outcome: "Timed out", milliseconds: nil, output: ""),
+    ],
+    observer: "laptop-mac", startedAt: insightNow
+)
+test.require(
+    fleetRunReport.contains("$ uptime")
+        && fleetRunReport.contains("── Media Server · Exit 0 · 412 ms\nup 3 days")
+        && fleetRunReport.contains("── Desk PC · Timed out\n(no output)"),
+    "the copied fleet run report shows each machine's outcome and output"
+)
+
+test.require(
+    FuzzyMatcher.score(query: "med", candidate: "Media Server") != nil
+        && FuzzyMatcher.score(query: "xyz", candidate: "Media Server") == nil
+        && FuzzyMatcher.score(query: "", candidate: "anything") == 0
+        && FuzzyMatcher.score(query: "longer than", candidate: "short") == nil,
+    "fuzzy matching is a case-insensitive subsequence test"
+)
+test.require(
+    (FuzzyMatcher.score(query: "mac", candidate: "Mac mini") ?? 0) > (FuzzyMatcher.score(query: "mac", candidate: "Go to Compare machines") ?? 0)
+        && (FuzzyMatcher.score(query: "fr", candidate: "Fleet Run") ?? 0) > (FuzzyMatcher.score(query: "fr", candidate: "Refresh All") ?? 0),
+    "prefix and word-start matches outrank scattered ones"
+)
+test.require(
+    FuzzyMatcher.ranked(["Refresh All Machines", "Mac mini", "Desk PC", "Go to Compare"], query: "mac") { $0 }
+        == ["Mac mini", "Refresh All Machines"]
+        && FuzzyMatcher.ranked(["b", "a"], query: "  ") { $0 } == ["b", "a"],
+    "ranking drops non-matches, keeps the best first, and leaves an empty query untouched"
+)
+
+
+// MARK: Google AI, borrowed readings and the Linux-style card layout (5.1)
+
+let googleUsage: [String: Any] = ["status": "SUCCESS", "command": ["name": "usage", "data": ["groups": [
+    ["name": "Claude and GPT models", "buckets": [
+        ["window": "weekly", "remaining_fraction": 1],
+        ["window": "5h", "remaining_fraction": 0.5, "reset_time": "2026-12-09T13:19:15Z"],
+    ]],
+    ["name": "Gemini Models", "buckets": [
+        ["window": "weekly", "remaining_fraction": 0.9994787573814392, "reset_time": "2026-12-13T11:10:07Z"],
+        ["window": "5h", "remaining_fraction": 1, "reset_time": "1970-01-01T00:00:00Z"],
+    ]],
+]]]]
+let googleWindows = AgentQuotaParser.googleWindows(usage: googleUsage)
+test.require(
+    googleWindows.map(\.label) == ["5h", "weekly", "5h Claude/GPT", "weekly Claude/GPT"]
+        && googleWindows.map(\.remainingPercent) == [100, 100, 50, 100]
+        && googleWindows[0].resetAt == nil && googleWindows[1].resetAt != nil && googleWindows[3].resetAt == nil,
+    "Google AI windows put the Gemini group first, 5h before weekly, and give an unstarted window no reset"
+)
+test.require(
+    AgentQuotaParser.googleWindows(usage: ["status": "SUCCESS"]).isEmpty
+        && AgentQuotaParser.googleGroupName("Claude and GPT models") == "Claude/GPT"
+        && AgentQuotaParser.googleGroupName(nil) == "other",
+    "Google AI group names shorten and an empty reply has no windows"
+)
+let googleRows = AgentQuotaParser.rows(googleWindows)
+test.require(
+    googleRows.count == 2 && googleRows[0].window.label == "5h"
+        && googleRows[0].extras == [AgentQuotaParser.Share(name: "Claude/GPT", remainingPercent: 50)],
+    "a group's or model's share folds into its window's row"
+)
+let claudeRows = AgentQuotaParser.rows([
+    AgentQuotaWindow(label: "5h", remainingPercent: 88, resetAt: nil),
+    AgentQuotaWindow(label: "weekly", remainingPercent: 73, resetAt: nil),
+    AgentQuotaWindow(label: "weekly Fable", remainingPercent: 55, resetAt: nil),
+    AgentQuotaWindow(label: "monthly Extra", remainingPercent: 10, resetAt: nil),
+])
+test.require(
+    claudeRows.map(\.window.label) == ["5h", "weekly", "monthly Extra"] && claudeRows[1].extras.map(\.name) == ["Fable"],
+    "a share without its window keeps a row of its own"
+)
+test.require(
+    AgentQuotaParser.planWordings("Google AI Pro") == ["Google AI Pro", "AI Pro", "Pro"]
+        && AgentQuotaParser.planWordings("Max 5x $100") == ["Max 5x $100", "Max 5x"]
+        && AgentQuotaParser.planWordings("X Subscription Premium") == ["X Subscription Premium", "Premium"]
+        && AgentQuotaParser.codexProductName(subscription: ["entitlement": ["subscription_plan": "chatgptpro"]]) == "Pro $200",
+    "plan names narrow like the Linux app's, and chatgptpro is Pro $200"
+)
+var athens = Calendar(identifier: .gregorian)
+athens.timeZone = TimeZone(identifier: "Europe/Athens")!
+let billingNow = athens.date(from: DateComponents(year: 2026, month: 12, day: 9, hour: 10))!
+let billed = AgentQuotaParser.configuredRenewal(billingDay: 21, now: billingNow, calendar: athens)
+let billedToday = AgentQuotaParser.configuredRenewal(billingDay: 9, now: billingNow, calendar: athens)
+let billedFebruary = AgentQuotaParser.configuredRenewal(
+    billingDay: 31, now: athens.date(from: DateComponents(year: 2027, month: 2, day: 1))!, calendar: athens)
+test.require(
+    billed.map { athens.dateComponents([.month, .day, .hour], from: $0.at) } == DateComponents(month: 12, day: 21, hour: 0)
+        && billedToday.map { athens.dateComponents([.year, .month, .day], from: $0.at) } == DateComponents(year: 2027, month: 1, day: 9)
+        && billedFebruary.map { athens.dateComponents([.month, .day], from: $0.at) } == DateComponents(month: 2, day: 28)
+        && AgentQuotaParser.configuredRenewal(billingDay: 0, now: billingNow) == nil
+        && billed?.estimated == false,
+    "a billing day renews at local midnight, rolls past today and clamps to short months"
+)
+
+let linuxFeed: [String: Any] = [
+    "generatedAt": "2026-12-09T08:17:51Z",
+    "observer": ["id": "linux-laptop", "name": "Linux Laptop"],
+    "agents": [
+        ["id": "codex", "name": "Codex", "state": "ok", "plan": "Pro $200", "remainingPercent": 37,
+         "renewalAt": "2026-12-25T20:38:01Z", "renewalEnds": false, "checkedAt": "2026-12-09T08:14:51Z",
+         "windows": [["label": "weekly", "remainingPercent": 37, "resetAt": "2026-12-10T07:29:41Z"]]],
+        ["id": "cursor", "name": "Grok", "state": "ok", "plan": "X Subscription Premium", "pool": "One weekly pool",
+         "remainingPercent": 83, "checkedAt": "2026-12-09T08:14:51Z",
+         "windows": [["label": "weekly", "remainingPercent": 83, "resetAt": "2026-12-15T11:42:06Z"]]],
+        ["id": "claude", "name": "Claude", "state": "unavailable", "detail": "Open Claude Code to refresh its sign-in", "windows": []],
+        ["id": "google", "name": "Google AI", "state": "ok", "plan": "Google AI Pro", "remainingPercent": 100,
+         "renewalAt": "2026-12-20T22:00:00Z", "checkedAt": "2026-12-09T08:11:51Z",
+         "windows": [["label": "5h", "remainingPercent": 100], ["label": "5h Claude/GPT", "remainingPercent": 100]]],
+    ],
+]
+let borrowedFeed = AgentQuotaParser.borrowedQuotas(feed: linuxFeed)
+test.require(
+    borrowedFeed.source == "Linux Laptop"
+        && borrowedFeed.quotas.map(\.id) == ["codex", "grok", "google"]
+        && borrowedFeed.quotas.allSatisfy { $0.sourceName == "Linux Laptop" && $0.isAvailable }
+        && borrowedFeed.quotas[1].name == "Grok" && borrowedFeed.quotas[1].pool == "One weekly pool"
+        && borrowedFeed.quotas[2].renewal?.at == AgentQuotaParser.date(fromISO: "2026-12-20T22:00:00Z"),
+    "the Linux feed's working cards are borrowed, Cursor's X Subscription card as Grok's"
+)
+let borrowedAt = AgentQuotaParser.date(fromISO: "2026-12-09T08:20:00Z")!
+let myCodex = AgentQuota(id: "codex", name: "Codex", isAvailable: true, plan: nil, remainingPercent: 40, detail: "40% weekly",
+                         windows: [AgentQuotaWindow(label: "weekly", remainingPercent: 40, resetAt: nil)], codexAllowance: codexAllowance)
+let myGrok = AgentQuota(id: "grok", name: "Grok", isAvailable: true, plan: "SuperGrok", remainingPercent: 80, detail: "80% weekly",
+                        windows: [AgentQuotaWindow(label: "weekly", remainingPercent: 80, resetAt: nil)])
+let myClaude = AgentQuota.unavailable(id: "claude", name: "Claude", detail: "Open Claude Code to refresh its sign-in")
+let myGoogle = AgentQuota(id: "google", name: "Google AI", isAvailable: true, remainingPercent: 90, detail: "90% 5h",
+                          windows: [AgentQuotaWindow(label: "5h", remainingPercent: 90, resetAt: nil)],
+                          renewal: AgentQuotaRenewal(at: borrowedAt, ends: false, estimated: true))
+let mergedQuotas = AgentQuotaParser.merge(local: [myClaude, myGoogle, myCodex, myGrok], borrowed: borrowedFeed.quotas, now: borrowedAt)
+test.require(
+    mergedQuotas.map(\.id) == ["codex", "grok", "claude", "google"]
+        && mergedQuotas[0].sourceName == nil && mergedQuotas[0].remainingPercent == 40 && mergedQuotas[0].plan == "Pro $200"
+        && mergedQuotas[0].codexAllowance == codexAllowance
+        && mergedQuotas[0].renewal?.at == AgentQuotaParser.date(fromISO: "2026-12-25T20:38:01Z")
+        && mergedQuotas[1].plan == "SuperGrok" && mergedQuotas[1].sourceName == nil
+        && mergedQuotas[2].isAvailable == false
+        && mergedQuotas[3].remainingPercent == 90 && mergedQuotas[3].renewal?.estimated == false,
+    "this Mac's readings win and borrow only a missing plan or a better billing date; a card nobody read stays as it is"
+)
+test.require(
+    AgentQuotaParser.merge(local: [myClaude], borrowed: [borrowedFeed.quotas[0]], hidden: ["codex"], now: borrowedAt).map(\.id) == ["claude"]
+        && AgentQuotaParser.merge(local: [], borrowed: borrowedFeed.quotas, now: borrowedAt.addingTimeInterval(13 * 3600)).isEmpty,
+    "hidden cards and borrowed readings older than twelve hours are left out"
+)
+let canceledClaude = AgentQuotaParser.borrowedQuotas(feed: [
+    "observer": ["name": "Linux observer"],
+    "agents": [["id": "claude", "state": "unavailable", "plan": "Free", "subscriptionStatus": "canceled",
+                "planCheckedAt": "2026-12-09T08:17:51Z", "detail": "Claude usage is rate limited", "windows": []]]
+]).quotas
+let oldPaidClaude = AgentQuota(id: "claude", name: "Claude", isAvailable: true, plan: "Max 5x $100",
+                              remainingPercent: 77, detail: "Old usage", renewal: billed, checkedAt: borrowedAt)
+test.require(canceledClaude.first?.isAvailable == false && canceledClaude.first?.allowsRenewal == false
+             && canceledClaude.first?.remainingPercent == nil && canceledClaude.first?.plan == "Free",
+             "a verified plan must travel through the feed even if Claude throttles usage")
+test.require(AgentQuotaParser.merge(local: [oldPaidClaude], borrowed: canceledClaude, now: borrowedAt) == canceledClaude,
+             "a verified cancellation must replace obsolete allowances and the old billing date")
+test.require(AgentQuotaParser.claudePlanName(subscription: "claude_free", tier: "default_claude_max_5x") == "Free",
+             "a historical allowance tier must not turn a free organization into a paid subscription")
+let oldStyleQuota = try JSONDecoder().decode(AgentQuota.self, from: Data(#"{"id":"codex","name":"Codex","isAvailable":true,"detail":"x","windows":[],"checkedAt":0}"#.utf8))
+test.require(oldStyleQuota.pool == nil && oldStyleQuota.sourceName == nil, "a quota saved before 5.1 still decodes")
+
+// A fake agy: answers usage, opens and closes one ACP session, and records the clean command it is given.
+let fakeAgyFolder = FileManager.default.temporaryDirectory.appendingPathComponent("fleetlight-fake-agy-" + UUID().uuidString)
+try FileManager.default.createDirectory(at: fakeAgyFolder, withIntermediateDirectories: true)
+let fakeAgy = fakeAgyFolder.appendingPathComponent("agy")
+let fakeLog = fakeAgyFolder.appendingPathComponent("calls.log")
+try """
+#!/bin/sh
+echo "$*" >> '\(fakeLog.path)'
+case "$*" in
+  *"usage --json"*) printf '%s\\n' '{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.25,"reset_time":"2030-01-01T00:00:00Z"}]}]}}}' ;;
+  *" acp"*)
+    while IFS= read -r line; do
+      case "$line" in
+        *'"initialize"'*) printf '%s\\n' '{"jsonrpc":"2.0","method":"session/update","id":2,"params":{}}' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}' ;;
+        *'"session/new"'*) printf '%s\\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"0b1c2d3e-4f50-4617-8899-aabbccddeeff","_meta":{"antigravity":{"tier":{"name":"Google AI Pro"}}}}}' ;;
+        *'"session/close"'*) printf '%s\\n' '{"jsonrpc":"2.0","id":3,"result":{}}' ;;
+      esac
+    done ;;
+esac
+""".write(to: fakeAgy, atomically: true, encoding: .utf8)
+try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeAgy.path)
+let fakeUsage = GoogleAIQuotaReader.usage(agy: fakeAgy.path)
+let fakeTier = GoogleAIQuotaReader.tier(agy: fakeAgy.path, timeout: 10)
+let fakeCalls = (try? String(contentsOf: fakeLog, encoding: .utf8)) ?? ""
+test.require(
+    fakeUsage.signedIn && fakeUsage.quota.remainingPercent == 25 && fakeUsage.quota.name == "Google AI",
+    "Google AI usage is read from agy usage --json"
+)
+test.require(
+    fakeTier == "Google AI Pro"
+        && fakeCalls.contains("--log-file /dev/null usage --json")
+        && fakeCalls.contains("--log-file /dev/null acp")
+        && fakeCalls.contains("--log-file /dev/null conversations clean --yes 0b1c2d3e-4f50-4617-8899-aabbccddeeff"),
+    "the tier comes from an ACP session that is then deleted by its exact id, a server request with a matching id notwithstanding"
+)
+test.require(
+    GoogleAIQuotaReader.isSessionID("0b1c2d3e-4f50-4617-8899-aabbccddeeff") && !GoogleAIQuotaReader.isSessionID("--yes")
+        && !GoogleAIQuotaReader.isSessionID("0b1c2d3e-4f50-4617-8899-aabbccddeeff --all"),
+    "only an exact session id is passed to agy's clean command"
+)
+let signedOutAgy = fakeAgyFolder.appendingPathComponent("agy-signed-out")
+try "#!/bin/sh\necho 'Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.' >&2\nexit 1\n"
+    .write(to: signedOutAgy, atomically: true, encoding: .utf8)
+try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: signedOutAgy.path)
+let signedOut = GoogleAIQuotaReader.usage(agy: signedOutAgy.path)
+test.require(
+    !signedOut.signedIn && signedOut.quota.detail == "Sign in to the Antigravity CLI (agy) to read Google AI quota",
+    "a signed-out agy says how to sign in"
+)
+try? FileManager.default.removeItem(at: fakeAgyFolder)
+
+
+// MARK: Scheduled jobs, crashes, Timeline and Software (5.2)
+
+var watchCalendar = Calendar(identifier: .gregorian)
+watchCalendar.timeZone = TimeZone(identifier: "UTC")!
+let watchNow = 1_796_810_000.0 // 2026-12-09 09:53:20 UTC
+let probeLine = "noise\nFLEETLIGHT_V1=" + String(decoding: try JSONSerialization.data(withJSONObject: [
+    "schema": 1, "nonce": "abc", "os": "Linux", "checked_at": watchNow, "uptime": 3600, "boot_id": "boot-2",
+    "codex": "0.175.0", "claude": "2.1.340", "agy": "1.5.27", "chatgpt": ["version": "26.1204.51411"],
+    "package_activity": ["at": watchNow - 600, "changes": ["linux 7.3.6-14 -> 7.3.6-15", "mesa 26.1 -> 26.2"], "count": 2],
+    "crashes": ["since": watchNow - 3600, "count": 1, "oom_kills": 0,
+                "items": [["at": watchNow - 120, "name": "qtest", "signal": 4, "command": "./qtest", "unit": "session-3.scope"]]],
+    "scheduled_jobs": [
+        ["id": "backup.service", "timer": "backup.timer", "scope": "user", "name": "Nightly backup", "own": true,
+         "schedule": ["calendar": ["*-*-* 03:30:00"], "every": NSNull(), "after_start": false], "scheduled": true,
+         "running": NSNull(), "state": "failed", "exit": 2, "ended": watchNow - 7000, "last": watchNow - 7100, "streak": 3,
+         "last_success": watchNow - 3 * 86_400, "reason": "Your data directory is invalid.", "next": watchNow + 60_000],
+        ["id": "com.spiros.sync", "scope": "launchd", "name": "com.spiros.sync", "own": true,
+         "schedule": ["calendar": [["Hour": 4, "Minute": 30, "Weekday": 0]], "every": NSNull(), "after_start": false],
+         "scheduled": true, "running": true, "state": "ok", "last": watchNow - 100],
+        ["id": "pinger.service", "scope": "system", "name": "Pinger", "own": true,
+         "schedule": ["calendar": [], "every": 120, "after_start": false], "scheduled": true, "running": NSNull(),
+         "state": "failed", "streak": 1, "ended": watchNow - 60],
+    ],
+]), as: UTF8.self) + "\n"
+test.require(FleetWatchReading.parse(output: probeLine, nonce: "other", hostID: "media-server") == nil, "a probe receipt with another nonce is refused")
+let watchReading = FleetWatchReading.parse(output: probeLine, nonce: "abc", hostID: "media-server")!
+let watchJobs = watchReading.jobs ?? []
+let providerJob = ScheduledJob.parse([
+    "id": "provider", "name": "Provider", "state": "failed", "own": true, "scheduled": true, "last": watchNow,
+    "backup": ["kind": "provider", "status": "overdue", "latest": watchNow - 90000,
+               "verified": watchNow - 85000, "checked": watchNow, "private": "excluded"] as [String: Any]
+])!
+let receiptRows = MobileFeedScheduledJob.rows([providerJob], quiet: [], now: watchNow)
+test.require(receiptRows.first?.backup?.label == "Overdue" && receiptRows.first?.alerting == true &&
+    receiptRows.first?.backup?.backupAt?.timeIntervalSince1970 == watchNow - 90000 &&
+    receiptRows.first?.backup?.verifiedAt?.timeIntervalSince1970 == watchNow - 85000 &&
+    receiptRows.first?.backup?.checkedAt?.timeIntervalSince1970 == watchNow,
+    "backup, successful verification and failed attempt remain distinct")
+let receiptSystemJob = ScheduledJob.parse([
+    "id": "nightly.service", "state": "ok", "own": false,
+    "backup": ["kind": "copy", "status": "stale", "latest": watchNow - 90000,
+               "verified": watchNow - 85000, "checked": watchNow - 85000] as [String: Any]
+])!
+test.require(JobWording.tone(receiptSystemJob, now: watchNow) == .none &&
+             MobileFeedScheduledJob.rows([receiptSystemJob], quiet: [], now: watchNow).count == 1,
+             "an opted-in system backup is visible and a stale check never gets a green dot")
+let receiptEncoder = JSONEncoder()
+receiptEncoder.dateEncodingStrategy = .iso8601
+let receiptJSON = String(decoding: try receiptEncoder.encode(receiptRows), as: UTF8.self)
+test.require(receiptJSON.contains("verifiedAt") && !receiptJSON.contains("excluded"), "only safe backup metadata reaches phones")
+test.require(ScheduledJob.parse(["id":"daily", "backup":["kind":"copy","status":"verified"]])?.backup?.label == "Unverified",
+             "an empty success cannot stand in for a verified backup")
+let mobileJobs = MobileFeedScheduledJob.rows(watchJobs, quiet: [], now: watchNow)
+test.require(legacyMobileHost.scheduledJobs == nil, "old observers can omit scheduled jobs")
+test.require(mobileJobs.count == 3 && mobileJobs[0].custom && mobileJobs[0].alerting
+    && mobileJobs[0].schedule == "Daily at 03:30" && mobileJobs[0].failuresInARow == 3
+    && mobileJobs[0].lastSuccessAt == Date(timeIntervalSince1970: watchNow - 3 * 86_400)
+    && mobileJobs[1].state == "running" && mobileJobs[1].lastResult == "ok",
+    "phone jobs keep last results, prioritize active failures and then running jobs")
+let mobileJobData = try encoder.encode(mobileJobs)
+let decodedJobs = try decoder.decode([MobileFeedScheduledJob].self, from: mobileJobData)
+test.require(decodedJobs == mobileJobs, "scheduled job dates survive a phone feed round trip")
+let missingDependency = ScheduledJob(id: "copy", name: "Copy", state: "failed", result: "dependency")
+test.require(MobileFeedScheduledJob.rows([missingDependency], quiet: [], now: watchNow).first?.reason?.contains("mount") == true,
+             "a failed dependency explains why a scheduled job never started")
+let privateJobRows = MobileFeedScheduledJob.rows([
+    ScheduledJob(id: "vendor", name: "Routine timer", state: "ok"),
+    ScheduledJob(id: "stopped", name: "Sync /home/example", isOwn: true, next: watchNow + 3600,
+                 scheduled: false, state: "failed", reason: "password=example"),
+    ScheduledJob(id: "check", name: "Disk check", state: "failed", reason: "Could not reach 192.0.2.1"),
+], quiet: ["check"], now: watchNow)
+test.require(privateJobRows.count == 2 && privateJobRows.allSatisfy { !$0.alerting }
+    && privateJobRows.contains { $0.quiet && !$0.custom && $0.reason == "Could not reach [address]" }
+    && privateJobRows.contains { $0.name == "Sync /home/[user]" && $0.nextRunAt == nil && $0.reason == nil },
+    "the phone skips routine system jobs, honors muted and stopped jobs and redacts details")
+test.require(
+    watchJobs.count == 3 && watchReading.versions["cli"] == "0.175.0" && watchReading.versions["desktop"] == "26.1204.51411"
+        && watchReading.bootedAt == watchNow - 3600 && watchJobs[1].runningNow && watchJobs[1].runningSince == nil
+        && watchJobs[0].exitCode == 2,
+    "the shared probe's receipt is read: jobs, versions, start time, crashes"
+)
+test.require(
+    JobWording.scheduleText(watchJobs[0]) == "Daily at 03:30"
+        && JobWording.scheduleText(watchJobs[1]) == "Sundays at 04:30"
+        && JobWording.scheduleText(watchJobs[2]) == "Every 2 min"
+        && JobWording.calendarText("Mon..Fri *-*-* 09:00:00") == "Monday to Friday at 09:00"
+        && JobWording.calendarText("*-*-01 04:00:00") == "Monthly on the 1st at 04:00"
+        && JobWording.calendarText("*-*-* *:00/15:00") == "Every 15 min"
+        && JobWording.everyText(3623) == "Every hour"
+        && JobWording.title(watchJobs[1]) == "sync",
+    "schedules read like the Linux app's"
+)
+test.require(
+    JobWording.outcomeText(watchJobs[0], now: watchNow, calendar: watchCalendar)
+        == "Failed today at 07:56 (exit status 2) · 3 runs in a row · last good run Sun at 09:53"
+        && JobWording.outcomeText(watchJobs[1], now: watchNow, calendar: watchCalendar) == "Running now"
+        && JobWording.alerting(watchJobs[0], now: watchNow)
+        && !JobWording.alerting(watchJobs[0], quiet: ["backup.service"], now: watchNow)
+        && !JobWording.alerting(watchJobs[2], now: watchNow)
+        && JobWording.unwarned(watchJobs[2], now: watchNow) == "Not warned about until it fails twice in a row"
+        && JobWording.reason(watchJobs[0]) == "Your data directory is invalid.",
+    "a failed job alerts unless silenced, and a frequent job only after two failures"
+)
+let watchTable = JobTable(hosts: [JobHost(id: "media-server", name: "Media Server", quiet: [], jobs: watchJobs, stale: false)], now: watchNow)
+test.require(
+    watchTable.failed == 1 && watchTable.quiet == 1 && watchTable.running == 1 && watchTable.own == 3
+        && watchTable.headline.text == "1 scheduled job is failing" && watchTable.summary(now: watchNow) == "1 failing"
+        && JobTable(hosts: [JobHost(id: "media-server", name: "Media Server", quiet: [], jobs: watchJobs, stale: true)], now: watchNow).failed == 0,
+    "the jobs table counts failures, and a computer out of reach raises none"
+)
+let crashGroups = CrashWording.groups(watchReading.crashes?.items ?? [])
+test.require(
+    crashGroups.count == 1 && CrashWording.cause(crashGroups[0]) == "invalid instruction · ./qtest · from a login session (terminal or SSH)"
+        && CrashWording.origin(unit: "app-Hyprland-kitty@abc.scope") == "the desktop (Hyprland-kitty)"
+        && CrashWording.recent(watchReading.crashes?.items ?? [], seenUntil: watchNow - 60, now: watchNow).isEmpty
+        && CrashWording.report(hostName: "Media Server", system: "Linux", group: crashGroups[0], calendar: watchCalendar)
+            .contains("It was running: ./qtest"),
+    "crashes say how they stopped, what was running and where it was started, and dismissed ones stop counting"
+)
+
+var watchJournal = TimelineJournal()
+var earlier = watchReading
+earlier.checkedAt = watchNow - 3 * 86_400
+earlier.uptime = 3600
+earlier.bootID = "boot-1"
+earlier.versions["cli"] = "0.174.0"
+earlier.jobs = []
+earlier.crashes = CrashSummary(since: nil, items: [], count: 0, oomKills: 0)
+earlier.packages = nil
+watchJournal.observe(earlier, now: watchNow, calendar: watchCalendar)
+test.require(watchJournal.entries.isEmpty, "a computer's first reading writes no changes")
+watchJournal.observe(watchReading, now: watchNow, calendar: watchCalendar)
+watchJournal.observe(watchReading, now: watchNow, calendar: watchCalendar)
+let journalKinds = watchJournal.entries.map(\.kind).sorted()
+test.require(
+    journalKinds == ["crash", "install", "install", "problem", "restart"]
+        && watchJournal.entries.contains { $0.title == "Codex CLI 0.174.0 → 0.175.0" }
+        && watchJournal.entries.contains { $0.title == "2 packages updated" && $0.detail == "linux 7.3.6-14 → 7.3.6-15, mesa 26.1 → 26.2" }
+        && watchJournal.entries.contains { $0.title == "Scheduled job failed: Nightly backup" }
+        && watchJournal.entries.contains { $0.kind == "restart" && $0.time == watchNow - 3600 },
+    "the Timeline writes down each restart, crash, install and failing job once"
+)
+var recovered = watchReading
+recovered.jobs = [watchJobs[1]]
+watchJournal.observe(recovered, now: watchNow, calendar: watchCalendar)
+test.require(watchJournal.entries.last?.title == "Cleared: Scheduled job failed: Nightly backup", "a job that stops failing is cleared")
+let foldedRows = TimelineWording.fold(watchJournal.entries + [
+    TimelineEntry(time: watchNow - 50, host: "desk-pc", kind: "install", title: "Codex CLI 0.174.0 → 0.175.0"),
+], names: ["media-server": "Media Server", "desk-pc": "Desk PC"], calendar: watchCalendar)
+test.require(
+    foldedRows.contains { $0.title == "Codex CLI 0.174.0 → 0.175.0" && $0.hosts.count == 2 && $0.where_ == "Media Server, Desk PC" },
+    "one release installed on several computers is one row naming them"
+)
+test.require(
+    TimelineWording.digest(watchJournal.entries, since: watchNow - 86_400, names: ["media-server": "Media Server"])
+        == ["1 new problem on Media Server", "1 crash on Media Server", "2 updates installed", "Media Server restarted"]
+        && TimelineWording.digest([], since: 0, names: [:]).isEmpty
+        && TimelineWording.dayLabel(JobWording.formatted(watchNow, "yyyy-MM-dd", watchCalendar), now: watchNow, calendar: watchCalendar) == "Today",
+    "while you were away says what happened in a few phrases, and nothing when nothing did"
+)
+
+let companion = CompanionSoftware.parse(feed: [
+    "generatedAt": "2026-12-09T08:17:51Z", "automaticUpdates": true,
+    "observer": ["id": "linux-laptop", "name": "Linux Laptop"],
+    "software": ["headline": "Everything published is installed", "tone": "ok",
+                 "counts": ["current": 76, "ready": 0, "stuck": 0, "waiting": 5],
+                 "waiting": [["name": "Tailscale", "latest": "1.106.4", "detail": "this computer's packages still offer 1.104.7",
+                              "hosts": ["Desk PC"], "installed": ["1.104.7"]]],
+                 "recent": [["at": "2026-12-09T02:07:07Z", "title": "Codex CLI 0.174.0 → 0.175.0", "hosts": ["Mac mini"]]]],
+    "hosts": [["id": "mac-mini", "name": "Mac mini", "status": "online", "applications": [
+        ["kind": "cli", "name": "Codex CLI", "installed": "0.175.0", "latest": "0.175.0", "tone": "current", "detail": "Up to date"],
+    ]]],
+])
+test.require(
+    companion?.source == "Linux Laptop" && companion?.automaticUpdates == true && companion?.waiting.first?.name == "Tailscale"
+        && companion?.hosts.first?.cells["cli"]?.tone == "current" && companion?.shownColumns.map(\.kind) == ["cli"]
+        && companion?.summary == "5 waiting" && companion?.recent.count == 1,
+    "the Software page is read from the Fleetlight that runs updates"
+)
+do {
+    // Fleetlight for Linux 0.17 gives every computer its release and system update, Macs included.
+    let feed = CompanionSoftware.parse(feed: [
+        "generatedAt": "2026-12-21T14:35:00Z",
+        "software": ["headline": "1 update on the way", "counts": ["ready": 1]],
+        "hosts": [
+            ["id": "mac-mini", "name": "Mac mini", "status": "online", "operatingSystem": "macOS 27.3",
+             "systemUpdate": ["release": "macOS 27.3", "state": "available", "automatic": true, "installer": "macOS", "count": 1,
+                              "newRelease": "macOS 27.3.1", "items": ["macOS Tahoe 27.3.1"], "restartRequired": true,
+                              "summary": "macOS 27.3.1 · macOS installs it", "checkedAt": "2026-12-21T14:33:50Z"]],
+            ["id": "desk-pc", "name": "Desk PC", "status": "online", "operatingSystem": "Omarchy 4.6.1",
+             "systemUpdate": ["release": "Omarchy 4.6.1", "state": "available", "count": 3, "automatic": false, "summary": "3 updates ready"]],
+            ["id": "file-server", "name": "File Server", "status": "online", "operatingSystem": "Linux Mint 22.3",
+             "systemUpdate": ["state": "sideways", "summary": "?"]],
+        ],
+    ])!
+    let staged = MacUpdateStage(boot: UUID(), source: "27.3", label: "macOS 27.3.1-26C91", phase: .restart)
+    let updated = feed.separatingMacUpdates(["mac-mini": staged])
+    test.require(updated.hosts[0].system?.state == "restart" && updated.hosts[0].system?.restartRequired == true &&
+                 updated.counts["ready"] == 0 && updated.hosts[1] == feed.hosts[1],
+                 "the Mac receipt replaces only that Mac’s older companion status")
+    let mac = feed.hosts[0].system
+    test.require(feed.hosts[0].release == "macOS 27.3" && mac?.tone == "ready" && mac?.cellText == "macOS 27.3.1"
+                 && mac?.items == ["macOS Tahoe 27.3.1"] && mac?.restartRequired == true && mac?.needsInstall == true
+                 && mac?.checkedAt == AgentQuotaParser.date(fromISO: "2026-12-21T14:33:50Z"),
+                 "a Mac's own Software Update reading arrives with the Linux feed")
+    test.require(feed.hosts[1].system?.tone == "stuck" && feed.hosts[1].system?.cellText == "3 updates"
+                 && feed.hosts[2].system == nil && feed.hosts[2].release == "Linux Mint 22.3",
+                 "an update nothing installs reads as stuck, and an unknown state is not shown")
+    test.require(SystemUpdateInfo.parse(["state": "current"])?.summary == "Up to date"
+                 && SystemUpdateInfo.parse(["state": "restart"])?.cellText == "Restart"
+                 && SystemUpdateInfo.parse(["state": "blocked"])?.tone == "stuck",
+                 "every system update state has words and a tone")
+    let own = SystemUpdateInfo.mac(release: "macOS 27.3", status: .available(["macOS Tahoe 27.3.1-26C70"]), checkedAt: nil)
+    test.require(own?.state == "available" && own?.automatic == nil && own?.tone == "stuck" && own?.count == 1
+                 && SystemUpdateInfo.mac(release: nil, status: .checking, checkedAt: nil) == nil
+                 && SystemUpdateInfo.mac(release: "macOS 27.3", status: .current, checkedAt: nil)?.cellText == "Current",
+                 "this Mac's own Software Update reading becomes a system update")
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .iso8601
+    let host = MobileFeedHost(id: "mac-mini", name: "Mac mini", platform: "Darwin", state: "online", status: "online", detail: "",
+                              operatingSystem: "macOS 27.3", systemUpdate: mac)
+    let encoded = (try? JSONSerialization.jsonObject(with: encoder.encode(host))) as? [String: Any]
+    let republished = SystemUpdateInfo.parse(encoded?["systemUpdate"])
+    test.require(encoded?["platform"] as? String == "Darwin" && encoded?["operatingSystem"] as? String == "macOS 27.3"
+                 && republished == mac, "the phone feed carries the release and the system update unchanged")
+}
+do {
+    // The updater republishes the same inventory while a different download is running.
+    func pendingSoftware(status: String = "attention", secondName: String = "Desk PC") -> CompanionSoftware {
+        let claude = ["kind": "claude", "name": "Claude CLI", "installed": "2.1.348", "latest": "2.1.351",
+                      "tone": "stuck", "method": "mise"]
+        let openCode = ["kind": "opencode", "name": "OpenCode", "installed": "2.5.1", "latest": "2.6.0", "tone": "ready"]
+        return CompanionSoftware.parse(feed: [
+            "generatedAt": "2026-12-17T09:17:20Z", "automaticUpdates": true,
+            "software": ["headline": "1 update is not happening", "tone": "attention",
+                         "counts": ["stuck": 1, "ready": 2, "current": 75],
+                         "stuck": [["name": "Claude CLI", "latest": "2.1.351", "hosts": ["Laptop"], "installed": ["2.1.348"]]],
+                         "ready": [["name": "OpenCode", "latest": "2.6.0", "hosts": ["Laptop", secondName],
+                                    "installed": ["2.5.1", "2.5.0"]]]],
+            "hosts": [
+                ["id": "linux-laptop", "name": "Laptop", "status": status, "checkedAt": "2026-12-17T09:16:24Z",
+                 "applications": [claude, openCode]],
+                ["id": "desk-pc", "name": secondName, "status": "online",
+                 "applications": [openCode.merging(["installed": "2.5.0"]) { _, new in new }]],
+            ],
+        ])!
+    }
+    let feed = pendingSoftware()
+    let now = feed.generatedAt! + 300
+    var reading = FleetWatchReading(hostID: "linux-laptop", checkedAt: feed.generatedAt! - 10, versions: ["claude": "2.1.351"])
+    let verified = feed.reconciling(with: [reading.hostID: reading], now: now)
+    let cell = verified.hosts.first?.cells["claude"]
+    test.require(cell?.tone == "current" && cell?.installed == "2.1.351" && cell?.method == "mise"
+                 && verified.stuck.isEmpty && verified.counts == ["stuck": 0, "ready": 2, "current": 76]
+                 && !verified.attention && verified.headline.isEmpty && verified.summary == "2 on the way"
+                 && verified.ready == feed.ready && verified.generatedAt == feed.generatedAt,
+                 "a newer host check clears the old warning, badge and headline without changing unrelated updates")
+    for rejected in [
+        FleetWatchReading(hostID: reading.hostID, checkedAt: feed.hosts[0].checkedAt!, versions: reading.versions),
+        FleetWatchReading(hostID: reading.hostID, checkedAt: now + 1, versions: reading.versions),
+        FleetWatchReading(hostID: "other", checkedAt: now, versions: reading.versions),
+        FleetWatchReading(hostID: reading.hostID, checkedAt: now, versions: ["claude": "2.1.350"]),
+        FleetWatchReading(hostID: reading.hostID, checkedAt: now, versions: ["cli": "2.1.351"]),
+    ] {
+        test.require(feed.reconciling(with: [reading.hostID: rejected], now: now) == feed,
+                     "unconfirmed versions and invalid observations cannot dismiss a software warning")
+    }
+    for ambiguous in [pendingSoftware(status: "offline"), pendingSoftware(secondName: "Laptop")] {
+        test.require(ambiguous.reconciling(with: [reading.hostID: reading], now: now) == ambiguous,
+                     "offline or ambiguous host groups are preserved")
+    }
+    reading.versions["opencode"] = "2.6.0"
+    let partial = feed.reconciling(with: [reading.hostID: reading], now: now)
+    test.require(partial.ready.first?.hosts == ["Desk PC"] && partial.ready.first?.installed == ["2.5.0"]
+                 && partial.summary == "1 on the way", "a shared update group retains only the outstanding computers and versions")
+    var dell = FleetWatchReading(hostID: "desk-pc", checkedAt: feed.generatedAt!, versions: ["opencode": "2.6.0"])
+    test.require(partial.reconciling(with: [dell.hostID: dell], now: now) == partial,
+                 "a missing host timestamp falls back to the feed time")
+    dell.checkedAt = now
+    let complete = partial.reconciling(with: [dell.hostID: dell, reading.hostID: reading], now: now)
+    test.require(complete.counts["current"] == 78 && complete.ready.isEmpty && complete.summary == "All up to date",
+                 "confirmed versions count once and the last pending group disappears")
+}
+let companionNow = AgentQuotaParser.date(fromISO: "2026-12-09T13:50:00Z")!
+let companionFeed: [String: Any] = [
+    "generatedAt": "2026-12-09T13:49:30Z",
+    "observer": ["id": "linux-laptop", "name": "Linux Laptop"],
+    "linuxUpdates": [
+        ["hostId": "backup-server", "state": "updateAvailable", "detail": "3 package updates", "packageManager": "apt",
+         "availableCount": 3, "snapCount": 0, "flatpakCount": 0, "restartRequired": false,
+         "packages": ["thunderbird", "thunderbird-locale-en", "thunderbird-locale-en-us"], "checkedAt": "2026-12-09T13:40:39Z"],
+        ["hostId": "desk-pc", "state": "current", "detail": "0 package updates", "packageManager": "omarchy",
+         "availableCount": 0, "restartRequired": true, "checkedAt": "2026-12-09T13:40:23Z"],
+        ["hostId": "office-pc", "state": "unknown", "detail": "Another package operation is running",
+         "packageManager": "apt", "availableCount": 0, "checkedAt": "2026-12-09T13:40:36Z"],
+        ["hostId": "media-server", "state": "current", "availableCount": 0, "checkedAt": "2026-12-09T10:00:00Z"],
+    ],
+    "hosts": [
+        ["id": "backup-server", "codexDesktopAppPlatform": "linux", "codexDesktopAppProvider": "linux-apt",
+         "codexDesktopAppState": "current", "codexDesktopAppVersion": "26.1204.51411",
+         "codexDesktopAppAvailableVersion": "26.1204.51411", "codexDesktopAppCheckedAt": "2026-12-09T13:40:28Z"],
+        ["id": "mac-mini", "codexDesktopAppPlatform": "macos", "codexDesktopAppProvider": "macos-appcast",
+         "codexDesktopAppState": "current", "codexDesktopAppCheckedAt": "2026-12-09T13:40:19Z"],
+    ],
+]
+let companionLinux = CompanionLinuxStatus.parse(feed: companionFeed)
+do {
+    let reading = companionLinux?.packageSnapshot(for: "desk-pc", previous: nil, now: companionNow)
+    test.require(reading?.state == .current && reading?.rebootRequired == true
+                 && reading?.restartCheckedAt == AgentQuotaParser.date(fromISO: "2026-12-09T13:40:23Z"),
+                 "current Omarchy packages can still need a restart")
+    let afterBoot = LinuxUpdateSnapshot(state: .current, rebootRequired: false, restartCheckedAt: companionNow)
+    let replay = companionLinux?.packageSnapshot(for: "desk-pc", previous: afterBoot, now: companionNow)
+    test.require(replay?.rebootRequired == false && replay?.restartCheckedAt == companionNow,
+                 "an older Linux check cannot restore a restart cleared on this Mac")
+    let aged = companionLinux?.packageSnapshot(for: "desk-pc", previous: nil, now: companionNow.addingTimeInterval(12 * 60))
+    test.require(aged?.state == .current && aged?.rebootRequired == false && aged?.restartCheckedAt == nil,
+                 "a stale restart reading cannot trigger a warning while the package list is still usable")
+}
+let macKnows = LinuxUpdateSnapshot(state: .current, distribution: "Linux Mint 22.3", kernelVersion: "6.8.0-155-generic",
+                                   packageManager: "apt", rebootRequired: true,
+                                   checkedAt: AgentQuotaParser.date(fromISO: "2026-12-09T13:11:07Z"), detail: "System packages are current")
+let backupPackages = companionLinux?.packageSnapshot(for: "backup-server", previous: macKnows, now: companionNow)
+test.require(
+    backupPackages?.state == .updateAvailable && backupPackages?.packageUpdateCount == 3
+        && backupPackages?.availablePackages.map(\.name) == ["thunderbird", "thunderbird-locale-en", "thunderbird-locale-en-us"]
+        && backupPackages?.detail == "3 updates available · Linux Laptop's Fleetlight installs them"
+        && backupPackages?.distribution == "Linux Mint 22.3" && backupPackages?.rebootRequired == true
+        && backupPackages?.checkedAt == AgentQuotaParser.date(fromISO: "2026-12-09T13:40:39Z"),
+    "a Linux computer's packages are read from the Fleetlight that checks and installs them, keeping what only the Mac reads"
+)
+test.require(
+    companionLinux?.packageSnapshot(for: "desk-pc", previous: nil, now: companionNow)?.detail
+        == "System packages are current · checked by Linux Laptop's Fleetlight"
+        && companionLinux?.packageSnapshot(for: "desk-pc", previous: nil, now: companionNow)?.packageManager == "pacman",
+    "a current reading names who checked it"
+)
+test.require(
+    companionLinux?.packageSnapshot(for: "office-pc", previous: nil, now: companionNow) == nil
+        && companionLinux?.packageSnapshot(for: "media-server", previous: nil, now: companionNow) == nil
+        && companionLinux?.packageSnapshot(for: "spare-pc", previous: nil, now: companionNow) == nil,
+    "a failed, stale or missing reading leaves the computer to the Mac's own check"
+)
+test.require(
+    companionLinux?.packageSnapshot(for: "desk-pc", previous: nil, now: companionNow.addingTimeInterval(25 * 60)) == nil
+        && companionLinux?.desktopOutcome(for: "backup-server", now: companionNow.addingTimeInterval(25 * 60)) == nil,
+    "a feed that stopped being published stands in for nothing"
+)
+let backupDesktop = companionLinux?.desktopOutcome(for: "backup-server", now: companionNow)
+test.require(
+    backupDesktop?.status == .current && backupDesktop?.provider == .linuxAPT && backupDesktop?.platform == .linux
+        && backupDesktop?.availableVersion == "26.1204.51411"
+        && companionLinux?.desktopOutcome(for: "mac-mini", now: companionNow) == nil,
+    "the ChatGPT repository check of a Linux computer is read from that Fleetlight too, a Mac's never"
+)
+test.require(CompanionLinuxStatus.parse(feed: ["generatedAt": "2026-12-09T13:49:30Z"]) == nil,
+             "a feed without Linux readings gives none")
+
+test.require(
+    SharedProbeSource.text.contains("def scheduled_jobs(") && SharedProbeSource.text.contains("FLEETLIGHT_V1=")
+        && SharedProbeSource.sha256.count == 64,
+    "the Linux app's probe is embedded whole"
+)
+
+
+// MARK: Alerts that wait (5.9)
+do {
+    let start = Date(timeIntervalSince1970: 1_798_000_000)
+    let stall = [AlertProblem(key: "service:docker", line: "Docker: Stopped")]
+    var hold = AlertHoldTracker(holdSeconds: 300)
+    let first = hold.observe(hostID: "pop", problems: stall, now: start)
+    test.require(first.settling.isEmpty && first.newlyConfirmed.isEmpty && first.confirmed.count == 1,
+                 "what the first check finds is not new: it alerts without a notification")
+    var later = AlertHoldTracker(holdSeconds: 300)
+    _ = later.observe(hostID: "pop", problems: [], now: start)
+    let seen = later.observe(hostID: "pop", problems: stall, now: start.addingTimeInterval(60))
+    test.require(seen.settling.map(\.key) == ["service:docker"] && seen.newlyConfirmed.isEmpty
+                 && later.settlingKeys(hostID: "pop") == ["service:docker"],
+                 "a new problem settles before it alerts")
+    let still = later.observe(hostID: "pop", problems: stall, now: start.addingTimeInterval(300))
+    test.require(still.newlyConfirmed.isEmpty && still.settling.count == 1, "four minutes is still inside a five-minute delay")
+    let alerting = later.observe(hostID: "pop", problems: stall, now: start.addingTimeInterval(360))
+    test.require(alerting.newlyConfirmed.map(\.key) == ["service:docker"] && alerting.settling.isEmpty,
+                 "the problem alerts once it has lasted the delay")
+    let recovered = later.observe(hostID: "pop", problems: [], now: start.addingTimeInterval(420))
+    test.require(recovered.clearedConfirmed.map(\.key) == ["service:docker"] && recovered.brief.isEmpty,
+                 "a problem that alerted recovers with a notification")
+
+    var blip = AlertHoldTracker(holdSeconds: 300)
+    _ = blip.observe(hostID: "air", problems: [], now: start)
+    let away = blip.observe(hostID: "air", problems: [AlertProblem(key: AlertProblem.unreachableKey, line: "SSH connection unavailable")],
+                            now: start.addingTimeInterval(60), partial: true)
+    test.require(away.settling.first?.key == AlertProblem.unreachableKey && away.newlyConfirmed.isEmpty,
+                 "an unreachable machine is retried before it alerts")
+    let back = blip.observe(hostID: "air", problems: [], now: start.addingTimeInterval(130))
+    test.require(back.brief.count == 1 && back.brief[0].title == "Briefly unreachable"
+                 && back.brief[0].detail == "Back after 1 min, before it alerted" && back.clearedConfirmed.isEmpty,
+                 "back within the delay is a quiet brief entry")
+
+    var carried = AlertHoldTracker(holdSeconds: 60)
+    _ = carried.observe(hostID: "mini", problems: [AlertProblem(key: AlertProblem.diskKey, line: "Root disk is 95% used")], now: start)
+    let gone = carried.observe(hostID: "mini", problems: [AlertProblem(key: AlertProblem.unreachableKey, line: "Timed out")],
+                               now: start.addingTimeInterval(60), partial: true)
+    test.require(gone.clearedConfirmed.isEmpty && gone.brief.isEmpty, "while unreachable, earlier problems are neither gone nor new")
+
+    var immediate = AlertHoldTracker(holdSeconds: 0)
+    _ = immediate.observe(hostID: "x", problems: [], now: start)
+    test.require(immediate.observe(hostID: "x", problems: stall, now: start.addingTimeInterval(60)).newlyConfirmed.count == 1,
+                 "with no delay a problem alerts at once")
+
+    test.require(AlertHoldSetting.normalized(nil) == 300 && AlertHoldSetting.normalized(61) == 300 && AlertHoldSetting.normalized(0) == 0
+                 && AlertHoldSetting.label(60) == "1 minute" && AlertHoldSetting.label(600) == "10 minutes",
+                 "the delay setting and its labels")
+    test.require(AlertHoldWording.duration(30) == "under a minute" && AlertHoldWording.duration(3900) == "1 h 5 min"
+                 && AlertHoldWording.sentence(holdSeconds: 300) == "Fleetlight alerts once a problem lasts 5 min."
+                 && AlertHoldWording.sentence(holdSeconds: 0) == nil,
+                 "the delay in words, as Linux says it")
+    let utc = TimeZone(identifier: "UTC")!
+    test.require(AlertHoldWording.retrying(since: Date(timeIntervalSince1970: 1_798_000_000), timeZone: utc) == "Retrying connection · since 04:26",
+                 "retrying line: \(AlertHoldWording.retrying(since: Date(timeIntervalSince1970: 1_798_000_000), timeZone: utc))")
+    test.require(AlertHoldWording.watching([HeldProblem(key: "disk", line: "Root disk is 91% used", since: start),
+                                            HeldProblem(key: "service:ssh", line: "SSH: Stopped", since: start.addingTimeInterval(30))],
+                                           now: start.addingTimeInterval(130)) == "Watching: Root disk is 91% used · for 2 min · 1 more",
+                 "watching line")
+    test.require(AlertProblem.problems(for: HostSnapshot(state: .online, diskPercent: 92, services: [stoppedDocker])).map(\.key)
+                 == ["disk", "service:docker"], "alerts watch the disk and each service needing attention")
+
+    let held = FleetAttentionAnalyzer.summarize(
+        hosts: [attentionOffline, attentionService],
+        snapshots: [attentionOffline.id: HostSnapshot(state: .unreachable),
+                    attentionService.id: HostSnapshot(state: .online, services: [stoppedDocker])],
+        thresholds: .default,
+        settling: [attentionOffline.id: [AlertProblem.unreachableKey], attentionService.id: ["service:docker"]]
+    )
+    test.require(held.uniqueAttentionCount == 0 && held.compactDescription == nil,
+                 "problems still inside the delay leave the menu-bar dots alone")
+
+    let feed = MobileFeedDocument(
+        observer: MobileFeedObserver(id: "test", name: "Test", appVersion: "5.9.0"),
+        summary: MobileFeedSummary(total: 1, online: 1, offline: 0, accessIssues: 0, slowConnections: 0, alerts: 0, updatesAvailable: 0, restartRequired: 0),
+        hosts: [MobileFeedHost(id: "a", name: "A", platform: "Linux", state: "online", status: "online", detail: "",
+                               checkedAt: start, issueTypes: [],
+                               settling: [MobileFeedSettling(title: "Docker: Stopped", since: start)],
+                               reachability: MobileFeedReachability(since: start, detail: "SSH connection unavailable"))],
+        alertHoldSeconds: 300
+    )
+    let encoded = String(decoding: try MobileFeedCodec.encode(feed), as: UTF8.self)
+    test.require(encoded.contains(#""alertHoldSeconds":300"#) && encoded.contains(#""settling":[{"since":"#)
+                 && encoded.contains(#""reachability":{"detail":"SSH connection unavailable","since":"#) && encoded.contains(#""state":"retrying""#),
+                 "the phone feed carries the delay, settling problems and reachability as Linux sends them")
+
+    let briefEntries = [
+        TimelineEntry(time: 1_798_000_000, host: "pop", kind: "brief", title: "Docker: Stopped 3 times", detail: "Cleared after 2 min, before it alerted"),
+        TimelineEntry(time: 1_798_000_600, host: "pop", kind: "brief", title: "Docker: Stopped 4 times", detail: "Cleared within a minute, before it alerted"),
+    ]
+    let briefRows = TimelineWording.fold(briefEntries, names: ["pop": "Pop"], calendar: Calendar(identifier: .gregorian))
+    test.require(briefRows.count == 1 && TimelineWording.briefText(briefRows[0]).detail == "2 times, each cleared before it alerted"
+                 && TimelineWording.matching(briefEntries, filter: "problem").count == 2,
+                 "brief entries fold per problem and day and sit under Problems")
+    test.require(IncidentKind.brief.rawValue == "brief" && IncidentKind.brief.displayName == "Cleared before alerting",
+                 "brief incidents reach the phone as kind brief")
+}
 
 print("Fleetlight self-test: \(test.count) checks passed")

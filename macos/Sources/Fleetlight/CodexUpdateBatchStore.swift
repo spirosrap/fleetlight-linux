@@ -49,7 +49,7 @@ struct PersistedCodexUpdateBatch: Codable, Equatable {
 enum CodexUpdateBatchStore {
     private static var fileURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Fleetlight Public", isDirectory: true)
+            .appendingPathComponent("Fleetlight", isDirectory: true)
             .appendingPathComponent("codex-update-batch.json")
     }
 

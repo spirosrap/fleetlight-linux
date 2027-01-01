@@ -5,7 +5,7 @@ ROOT="${0:A:h:h}"
 APP="$ROOT/dist/Fleetlight.app"
 CONTENTS="$APP/Contents"
 ICONSET="$ROOT/.build/Fleetlight.iconset"
-IDENTITY="${APP_IDENTITY:--}"
+IDENTITY="${APP_IDENTITY:-CodexBar Development}"
 
 cd "$ROOT"
 swift build -c release
@@ -33,7 +33,7 @@ for spec in \
 done
 iconutil -c icns "$ICONSET" -o "$CONTENTS/Resources/Fleetlight.icns"
 
-if [[ "$IDENTITY" != "-" ]] && ! security find-identity -v -p codesigning | grep -Fq "\"$IDENTITY\""; then
+if ! security find-identity -v -p codesigning | grep -Fq "\"$IDENTITY\""; then
   print -u2 "Code-signing identity not found: $IDENTITY"
   exit 1
 fi

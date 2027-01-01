@@ -1,5 +1,5 @@
 import Foundation
-@preconcurrency import UserNotifications
+import UserNotifications
 
 actor NotificationManager {
     static let shared = NotificationManager()
@@ -7,10 +7,10 @@ actor NotificationManager {
     private let center = UNUserNotificationCenter.current()
 
     func requestAuthorization() async -> Bool {
-        await withCheckedContinuation { continuation in
-            center.requestAuthorization(options: [.alert, .sound]) { allowed, _ in
-                continuation.resume(returning: allowed)
-            }
+        do {
+            return try await center.requestAuthorization(options: [.alert, .sound])
+        } catch {
+            return false
         }
     }
 
@@ -25,10 +25,6 @@ actor NotificationManager {
             content: content,
             trigger: nil
         )
-        await withCheckedContinuation { continuation in
-            center.add(request) { _ in
-                continuation.resume()
-            }
-        }
+        try? await center.add(request)
     }
 }

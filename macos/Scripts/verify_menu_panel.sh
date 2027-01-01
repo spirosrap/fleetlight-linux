@@ -90,32 +90,84 @@ wait_for_onscreen_panel_count() {
   return 1
 }
 
+# Some macOS builds accept the Accessibility press on a MenuBarExtra item without
+# opening its panel. A real mouse click at the item's centre always does, so the
+# toggle falls back to it when the press changes nothing.
+mouse_click_status_item() {
+  local frame
+  frame="$(osascript <<'APPLESCRIPT'
+tell application "System Events"
+  tell process "Fleetlight"
+    repeat with candidateBar in menu bars
+      repeat with candidateItem in menu bar items of candidateBar
+        try
+          if (description of candidateItem as text) is "status menu" and ¬
+              (name of candidateItem as text) starts with "Fleetlight" then
+            set {itemX, itemY} to position of candidateItem
+            set {itemWidth, itemHeight} to size of candidateItem
+            return ((itemX + itemWidth div 2) as text) & " " & ((itemY + itemHeight div 2) as text)
+          end if
+        end try
+      end repeat
+    end repeat
+    error "Fleetlight status item was not found"
+  end tell
+end tell
+APPLESCRIPT
+)"
+  /usr/bin/swift - ${=frame} <<'SWIFT'
+import CoreGraphics
+import Foundation
+
+let point = CGPoint(x: Double(CommandLine.arguments[1])!, y: Double(CommandLine.arguments[2])!)
+let original = CGEvent(source: nil)?.location ?? point
+for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+    CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left)?
+        .post(tap: .cghidEventTap)
+    usleep(60_000)
+}
+usleep(100_000)
+CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: original, mouseButton: .left)?
+    .post(tap: .cghidEventTap)
+SWIFT
+}
+
+# Toggle the panel and wait for the expected on-screen count, pressing first and
+# clicking only if the press had no effect.
+toggle_panel_to() {
+  local expected="$1"
+
+  click_status_item
+  wait_for_onscreen_panel_count "$expected" && return 0
+  mouse_click_status_item
+  for (( attempt = 1; attempt <= 10; attempt++ )); do
+    [[ "$(onscreen_panel_count)" == "$expected" ]] && return 0
+    sleep 0.2
+  done
+  return 1
+}
+
 if ! pgrep -x "$APP_NAME" >/dev/null; then
   print -u2 "$APP_NAME is not running"
   exit 1
 fi
 
-# Normalize both a visible panel and the stale Accessibility-only ghost state.
-if [[ "$(ax_panel_count)" != "0" || "$(onscreen_panel_count)" != "0" ]]; then
-  click_status_item
-fi
-
-if ! wait_for_ax_panel_count 0 || ! wait_for_onscreen_panel_count 0; then
-  print -u2 "Could not close the existing Fleetlight panel"
-  exit 1
+# Normalize a visible panel. CoreGraphics is the visibility source of truth:
+# some macOS builds keep a closed panel listed as an Accessibility window.
+if [[ "$(onscreen_panel_count)" != "0" ]]; then
+  if ! toggle_panel_to 0; then
+    print -u2 "Could not close the existing Fleetlight panel"
+    exit 1
+  fi
 fi
 
 for cycle in 1 2; do
-  click_status_item
-  # CoreGraphics is the visibility source of truth. Some macOS builds render
-  # MenuBarExtra popovers on screen without exposing them as AX windows.
-  if ! wait_for_onscreen_panel_count 1; then
+  if ! toggle_panel_to 1; then
     print -u2 "Fleetlight panel did not render on screen during open cycle $cycle"
     exit 1
   fi
 
-  click_status_item
-  if ! wait_for_onscreen_panel_count 0; then
+  if ! toggle_panel_to 0; then
     print -u2 "Fleetlight panel did not close during cycle $cycle"
     exit 1
   fi

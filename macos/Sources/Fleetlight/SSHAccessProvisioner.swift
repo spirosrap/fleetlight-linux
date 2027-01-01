@@ -10,8 +10,8 @@ struct SSHResolvedConfiguration {
 }
 
 enum SSHAccessProvisioner {
-    private static let includeLine = "Include ~/.ssh/fleetlight-public.conf"
-    private static let keyPath = "$HOME/.ssh/id_ed25519_fleetlight_public"
+    private static let includeLine = "Include ~/.ssh/fleetlight.conf"
+    private static let keyPath = "$HOME/.ssh/id_ed25519_fleetlight"
 
     static func resolvedConfiguration(for alias: String) async -> SSHResolvedConfiguration? {
         guard isValidAlias(alias), let output = await sshConfigurationOutput(for: alias) else { return nil }
@@ -43,7 +43,7 @@ enum SSHAccessProvisioner {
         let oldConfiguration = try dataIfPresent(at: configurationURL)
         let oldManagedConfiguration = try dataIfPresent(at: managedConfigurationURL)
         let currentConfiguration = try decodedUTF8(oldConfiguration, name: "config")
-        let currentManaged = try decodedUTF8(oldManagedConfiguration, name: "fleetlight-public.conf")
+        let currentManaged = try decodedUTF8(oldManagedConfiguration, name: "fleetlight.conf")
 
         let updatedConfiguration = placingManagedIncludeFirst(in: currentConfiguration)
         let updatedManaged = replacingManagedBlock(
@@ -110,7 +110,7 @@ enum SSHAccessProvisioner {
         /usr/bin/install -d -m 700 \"$HOME/.ssh\"
         echo \"Setting up a dedicated Fleetlight SSH key for $destination\"
         if [ ! -f \"$key\" ]; then
-          /usr/bin/ssh-keygen -t ed25519 -a 64 -f \"$key\" -C \(shellQuote("fleetlight-public@\(observer)"))
+          /usr/bin/ssh-keygen -t ed25519 -a 64 -f \"$key\" -C \(shellQuote("fleetlight@\(observer)"))
         fi
         if [ ! -f \"$key.pub\" ]; then
           /usr/bin/ssh-keygen -y -f \"$key\" > \"$key.pub\"
@@ -159,7 +159,7 @@ enum SSHAccessProvisioner {
               Linux) rule="$principal ALL=(ALL:ALL) NOPASSWD: ALL" ;;
               *) echo "Only macOS and Linux are supported" >&2; exit 2 ;;
             esac
-            marker='# Managed by Fleetlight Public administrator access v1'
+            marker='# Managed by Fleetlight administrator access v1'
             expected=$(printf '%s\n%s' "$marker" "$rule")
             is_owned_rule() {
               candidate_content=$1
@@ -169,7 +169,7 @@ enum SSHAccessProvisioner {
               [ "$first_line" = "$marker" ] || return 1
               printf '%s\n' "$second_line" | grep -Eq '^#[0-9]+ ALL=\\(ALL(:ALL)?\\) NOPASSWD: ALL$'
             }
-            target=/etc/sudoers.d/90-fleetlight-public-admin
+            target=/etc/sudoers.d/90-fleetlight-admin
             candidate=$(mktemp /tmp/fleetlight-sudoers.XXXXXX)
             backup=$(mktemp /tmp/fleetlight-sudoers-backup.XXXXXX)
             had_previous=0
@@ -233,7 +233,7 @@ enum SSHAccessProvisioner {
               Linux) rule="$principal ALL=(ALL:ALL) NOPASSWD: ALL" ;;
               *) echo "Only macOS and Linux are supported" >&2; exit 2 ;;
             esac
-            marker='# Managed by Fleetlight Public administrator access v1'
+            marker='# Managed by Fleetlight administrator access v1'
             expected=$(printf '%s\n%s' "$marker" "$rule")
             is_owned_rule() {
               candidate_content=$1
@@ -243,7 +243,7 @@ enum SSHAccessProvisioner {
               [ "$first_line" = "$marker" ] || return 1
               printf '%s\n' "$second_line" | grep -Eq '^#[0-9]+ ALL=\\(ALL(:ALL)?\\) NOPASSWD: ALL$'
             }
-            target=/etc/sudoers.d/90-fleetlight-public-admin
+            target=/etc/sudoers.d/90-fleetlight-admin
             sudo -k
             sudo -v
             if ! sudo test -e "$target"; then
@@ -287,8 +287,8 @@ enum SSHAccessProvisioner {
     }
 
     private static var configurationURL: URL { sshDirectoryURL.appendingPathComponent("config") }
-    private static var managedConfigurationURL: URL { sshDirectoryURL.appendingPathComponent("fleetlight-public.conf") }
-    private static var backupConfigurationURL: URL { sshDirectoryURL.appendingPathComponent("config.fleetlight-public-backup") }
+    private static var managedConfigurationURL: URL { sshDirectoryURL.appendingPathComponent("fleetlight.conf") }
+    private static var backupConfigurationURL: URL { sshDirectoryURL.appendingPathComponent("config.fleetlight-backup") }
 
     private static func prepareSSHDirectory() throws {
         let manager = FileManager.default
@@ -320,7 +320,7 @@ enum SSHAccessProvisioner {
         let retainedLines = configuration.split(separator: "\n", omittingEmptySubsequences: false).filter { line in
             let normalized = line.trimmingCharacters(in: .whitespacesAndNewlines)
                 .replacingOccurrences(of: "\t", with: " ")
-            return normalized != includeLine && normalized != "Include fleetlight-public.conf"
+            return normalized != includeLine && normalized != "Include fleetlight.conf"
         }
         let retained = retainedLines.joined(separator: "\n").trimmingCharacters(in: .newlines)
         return retained.isEmpty ? "\(includeLine)\n" : "\(includeLine)\n\(retained)\n"
@@ -347,7 +347,7 @@ enum SSHAccessProvisioner {
             "  HostName \(hostname)",
             "  User \(username)",
             "  Port \(port)",
-            "  IdentityFile ~/.ssh/id_ed25519_fleetlight_public",
+            "  IdentityFile ~/.ssh/id_ed25519_fleetlight",
             // Do not suppress a working pre-existing agent identity before the
             // dedicated key has been installed. The Terminal verifier forces
             // IdentitiesOnly=yes with this key after ssh-copy-id succeeds.
@@ -369,8 +369,8 @@ enum SSHAccessProvisioner {
             .replacingOccurrences(of: "IgnoreUnknown UseKeychain\n\nIgnoreUnknown UseKeychain\n\n", with: "IgnoreUnknown UseKeychain\n\n")
     }
 
-    private static func managedStartMarker(_ alias: String) -> String { "# Fleetlight Public managed: \(alias)" }
-    private static func managedEndMarker(_ alias: String) -> String { "# End Fleetlight Public managed: \(alias)" }
+    private static func managedStartMarker(_ alias: String) -> String { "# Fleetlight managed: \(alias)" }
+    private static func managedEndMarker(_ alias: String) -> String { "# End Fleetlight managed: \(alias)" }
 
     private static func decodedUTF8(_ data: Data?, name: String) throws -> String {
         guard let data else { return "" }
@@ -399,7 +399,7 @@ enum SSHAccessProvisioner {
         values["hostname"]?.first?.caseInsensitiveCompare(hostname) == .orderedSame
             && values["user"]?.first == username
             && values["port"]?.first == String(port)
-            && values["identityfile"]?.contains("~/.ssh/id_ed25519_fleetlight_public") == true
+            && values["identityfile"]?.contains("~/.ssh/id_ed25519_fleetlight") == true
             && values["identitiesonly"]?.first == "no"
             && values["forwardagent"]?.first == "no"
             && values["passwordauthentication"]?.first == "yes"
@@ -446,7 +446,7 @@ enum SSHAccessProvisioner {
         let fleetlightDirectory = FileManager.default.urls(
             for: .applicationSupportDirectory,
             in: .userDomainMask
-        )[0].appendingPathComponent("Fleetlight Public", isDirectory: true)
+        )[0].appendingPathComponent("Fleetlight", isDirectory: true)
         try prepareOwnedPrivateDirectory(fleetlightDirectory)
         let directory = fleetlightDirectory.appendingPathComponent("Access Setup", isDirectory: true)
         try prepareOwnedPrivateDirectory(directory)

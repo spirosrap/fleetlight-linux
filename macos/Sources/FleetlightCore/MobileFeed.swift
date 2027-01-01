@@ -78,6 +78,70 @@ public struct MobileFeedWarning: Codable, Equatable, Sendable {
     }
 }
 
+/// The same optional, read-only job summary as the Linux observer. Keep the underlying
+/// timer, commands and full journal on the observer.
+public struct MobileFeedScheduledJob: Codable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public let custom: Bool
+    public let scheduled: Bool?
+    public let state: String
+    public let lastResult: String
+    public let alerting: Bool
+    public let quiet: Bool
+    public let schedule: String
+    public let detail: String
+    public let reason: String?
+    public let lastRunAt: Date?
+    public let nextRunAt: Date?
+    public let failuresInARow: Int?
+    public let lastSuccessAt: Date?
+    public let backup: BackupCheck?
+    public let runningLong: Bool?
+
+    private init(_ job: ScheduledJob, quietJobs: Set<String>, now: Double) {
+        func date(_ seconds: Double?) -> Date? {
+            guard let seconds, seconds.isFinite, seconds > 0 else { return nil }
+            return Date(timeIntervalSince1970: seconds)
+        }
+        id = MobileFeedSanitizer.redact(job.id)
+        name = MobileFeedSanitizer.redact(JobWording.title(job))
+        backup = job.backup
+        custom = JobWording.own(job)
+        scheduled = job.scheduled
+        lastResult = job.state ?? "unknown"
+        state = JobWording.running(job) ? "running" : lastResult
+        quiet = quietJobs.contains(job.id)
+        alerting = JobWording.alerting(job, quiet: quietJobs, now: now)
+        schedule = MobileFeedSanitizer.redact(JobWording.scheduleText(job))
+        detail = MobileFeedSanitizer.redact(JobWording.outcomeText(job, now: now))
+        if let message = JobWording.reason(job) {
+            reason = MobileFeedSanitizer.jobReason(message)
+        } else if job.state == "failed" && job.result == "dependency" {
+            reason = "A required service or mount was unavailable."
+        } else {
+            reason = nil
+        }
+        lastRunAt = date(job.last)
+        nextRunAt = job.scheduled == false ? nil : date(job.next)
+        failuresInARow = job.state == "failed" ? job.streak : nil
+        lastSuccessAt = date(job.lastSuccess)
+        runningLong = JobWording.runningLong(job, now: now) ? true : nil
+    }
+
+    public static func rows(_ jobs: [ScheduledJob], quiet: Set<String>, now: Double) -> [Self] {
+        let rows = jobs.filter { JobWording.notable($0, now: now) }
+            .map { Self($0, quietJobs: quiet, now: now) }
+            .sorted { a, b in
+                if a.alerting != b.alerting { return a.alerting }
+                if (a.backup != nil) != (b.backup != nil) { return a.backup != nil }
+                if (a.state == "running") != (b.state == "running") { return a.state == "running" }
+                return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+            }
+        return Array(rows.prefix(24))
+    }
+}
+
 public struct MobileFeedHost: Codable, Equatable, Sendable {
     public let id: String
     public let name: String
@@ -99,6 +163,14 @@ public struct MobileFeedHost: Codable, Equatable, Sendable {
     public let memoryPercent: Int?
     public let loadAverage: Double?
     public let codexCliVersion: String?
+    public let claudeCliVersion: String?
+    public let cpuCount: Int?
+    public let swapPercent: Int?
+    public let cpuTemperatureCelsius: Int?
+    public let batteryPercent: Int?
+    public let batteryState: String?
+    public let failedUnitCount: Int?
+    public let topProcess: String?
     public let codexDesktopAppPlatform: String?
     public let codexDesktopAppProvider: String?
     public let codexDesktopAppVersion: String?
@@ -115,6 +187,12 @@ public struct MobileFeedHost: Codable, Equatable, Sendable {
     public let restartRequired: Bool?
     public let services: [MobileFeedService]
     public let warnings: [MobileFeedWarning]
+    public let scheduledJobs: [MobileFeedScheduledJob]?
+    public let systemUpdate: SystemUpdateInfo?
+    /// Problems seen but not alerting yet (Fleetlight 5.9 / Linux 0.18 schema addition).
+    public let settling: [MobileFeedSettling]?
+    /// Set while the machine is being retried; the rest of the entry is its last check that reached it.
+    public let reachability: MobileFeedReachability?
 
     public init(
         id: String,
@@ -137,6 +215,14 @@ public struct MobileFeedHost: Codable, Equatable, Sendable {
         memoryPercent: Int? = nil,
         loadAverage: Double? = nil,
         codexCliVersion: String? = nil,
+        claudeCliVersion: String? = nil,
+        cpuCount: Int? = nil,
+        swapPercent: Int? = nil,
+        cpuTemperatureCelsius: Int? = nil,
+        batteryPercent: Int? = nil,
+        batteryState: String? = nil,
+        failedUnitCount: Int? = nil,
+        topProcess: String? = nil,
         codexDesktopAppPlatform: String? = nil,
         codexDesktopAppProvider: String? = nil,
         codexDesktopAppVersion: String? = nil,
@@ -151,7 +237,11 @@ public struct MobileFeedHost: Codable, Equatable, Sendable {
         isPinned: Bool? = nil,
         restartRequired: Bool? = nil,
         services: [MobileFeedService] = [],
-        warnings: [MobileFeedWarning] = []
+        warnings: [MobileFeedWarning] = [],
+        scheduledJobs: [MobileFeedScheduledJob]? = nil,
+        systemUpdate: SystemUpdateInfo? = nil,
+        settling: [MobileFeedSettling]? = nil,
+        reachability: MobileFeedReachability? = nil
     ) {
         self.id = id
         self.name = name
@@ -173,6 +263,14 @@ public struct MobileFeedHost: Codable, Equatable, Sendable {
         self.memoryPercent = memoryPercent
         self.loadAverage = loadAverage
         self.codexCliVersion = codexCliVersion
+        self.claudeCliVersion = claudeCliVersion
+        self.cpuCount = cpuCount
+        self.swapPercent = swapPercent
+        self.cpuTemperatureCelsius = cpuTemperatureCelsius
+        self.batteryPercent = batteryPercent
+        self.batteryState = batteryState
+        self.failedUnitCount = failedUnitCount
+        self.topProcess = topProcess
         self.codexDesktopAppPlatform = codexDesktopAppPlatform
         self.codexDesktopAppProvider = codexDesktopAppProvider
         self.codexDesktopAppVersion = codexDesktopAppVersion
@@ -188,6 +286,10 @@ public struct MobileFeedHost: Codable, Equatable, Sendable {
         self.restartRequired = restartRequired
         self.services = services
         self.warnings = warnings
+        self.scheduledJobs = scheduledJobs
+        self.systemUpdate = systemUpdate
+        self.settling = settling
+        self.reachability = reachability
     }
 }
 
@@ -336,6 +438,30 @@ public struct MobileFeedTimingComparison: Codable, Equatable, Sendable {
     }
 }
 
+/// A problem the observer saw that has not lasted the alert delay yet.
+public struct MobileFeedSettling: Codable, Equatable, Sendable {
+    public let title: String
+    public let since: Date
+
+    public init(title: String, since: Date) {
+        self.title = title
+        self.since = since
+    }
+}
+
+/// A machine not reached for less than the alert delay; `state` is "retrying".
+public struct MobileFeedReachability: Codable, Equatable, Sendable {
+    public let state: String
+    public let since: Date
+    public let detail: String
+
+    public init(state: String = "retrying", since: Date, detail: String) {
+        self.state = state
+        self.since = since
+        self.detail = detail
+    }
+}
+
 public struct MobileFeedDocument: Codable, Equatable, Sendable {
     public let schemaVersion: Int
     public let generatedAt: Date
@@ -348,6 +474,10 @@ public struct MobileFeedDocument: Codable, Equatable, Sendable {
     public let incidents: [MobileFeedIncident]
     public let metrics: [MobileFeedMetric]
     public let timingComparisons: [MobileFeedTimingComparison]?
+    /// Remaining Codex and Claude subscription quota as read on the observer (schema addition, optional).
+    public let agentQuotas: [AgentQuota]?
+    /// Seconds a problem must last before the observer alerts (schema addition, optional; absent = right away).
+    public let alertHoldSeconds: Int?
 
     public init(
         generatedAt: Date = Date(),
@@ -359,7 +489,9 @@ public struct MobileFeedDocument: Codable, Equatable, Sendable {
         linuxUpdates: [MobileFeedLinuxUpdate] = [],
         incidents: [MobileFeedIncident] = [],
         metrics: [MobileFeedMetric] = [],
-        timingComparisons: [MobileFeedTimingComparison]? = nil
+        timingComparisons: [MobileFeedTimingComparison]? = nil,
+        agentQuotas: [AgentQuota]? = nil,
+        alertHoldSeconds: Int? = nil
     ) {
         schemaVersion = 1
         self.generatedAt = generatedAt
@@ -372,6 +504,8 @@ public struct MobileFeedDocument: Codable, Equatable, Sendable {
         self.incidents = incidents
         self.metrics = metrics
         self.timingComparisons = timingComparisons
+        self.agentQuotas = agentQuotas
+        self.alertHoldSeconds = alertHoldSeconds
     }
 }
 
@@ -391,6 +525,13 @@ public enum MobileFeedCodec {
 }
 
 public enum MobileFeedSanitizer {
+    static func jobReason(_ text: String) -> String? {
+        // A service's error can quote credentials. Omit such a line altogether.
+        let sensitive = #"(?i)authorization|bearer\s|password|passwd|secret|token|api[_-]?key|private key"#
+        guard text.range(of: sensitive, options: .regularExpression) == nil else { return nil }
+        return redact(text)
+    }
+
     public static func redact(_ value: String) -> String {
         let replacements: [(pattern: String, template: String)] = [
             (#"(?i)https?://[^\s]+"#, "[url]"),

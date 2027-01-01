@@ -158,6 +158,25 @@ public struct MobileControlCheckProgressItem: Codable, Equatable, Sendable {
         self.state = MobileControlCheckProgressPlan.boundedSanitized(state)
         self.detail = MobileControlCheckProgressPlan.boundedSanitized(detail)
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case category
+        case state
+        case detail
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try container.decode(String.self, forKey: .id),
+            name: try container.decode(String.self, forKey: .name),
+            category: try container.decode(String.self, forKey: .category),
+            state: try container.decode(String.self, forKey: .state),
+            detail: try container.decode(String.self, forKey: .detail)
+        )
+    }
 }
 
 public enum MobileControlCheckProgressPlan {
@@ -172,7 +191,7 @@ public enum MobileControlCheckProgressPlan {
         ("publishing", "Publish results", "publishing"),
     ]
 
-    public static func initial() -> [MobileControlCheckProgressItem] {
+    public static func initialItems() -> [MobileControlCheckProgressItem] {
         definitions.map {
             MobileControlCheckProgressItem(
                 id: $0.id,
@@ -184,73 +203,66 @@ public enum MobileControlCheckProgressPlan {
         }
     }
 
-    public static func normalized(_ items: [MobileControlCheckProgressItem]) -> [MobileControlCheckProgressItem] {
-        let itemsByID = Dictionary(
-            items.prefix(12).map { ($0.id, $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
-        return definitions.map { definition in
-            guard let item = itemsByID[definition.id] else {
-                return MobileControlCheckProgressItem(
-                    id: definition.id,
-                    name: definition.name,
-                    category: definition.category,
-                    state: "queued",
-                    detail: "Waiting"
-                )
-            }
-            return MobileControlCheckProgressItem(
-                id: definition.id,
-                name: definition.name,
-                category: definition.category,
-                state: validStates.contains(item.state) ? item.state : "queued",
-                detail: sanitizedDetail(item.detail)
-            )
-        }
-    }
-
     public static func updating(
         _ items: [MobileControlCheckProgressItem]?,
-        id: String,
-        state: MobileControlJobState,
+        stepID: String,
+        state: String,
         detail: String
     ) -> [MobileControlCheckProgressItem] {
-        normalized(items ?? initial()).map { item in
-            guard item.id == id else { return item }
+        let current = normalized(items) ?? initialItems()
+        return current.map { item in
+            guard item.id == stepID else { return item }
             return MobileControlCheckProgressItem(
                 id: item.id,
                 name: item.name,
                 category: item.category,
-                state: state.rawValue,
-                detail: sanitizedDetail(detail)
+                state: validStates.contains(state) ? state : "queued",
+                detail: detail
             )
         }
     }
 
     public static func completedCount(_ items: [MobileControlCheckProgressItem]?) -> Int {
-        items.map { normalized($0) }?.filter { terminalStates.contains($0.state) }.count ?? 0
+        normalized(items)?.filter { terminalStates.contains($0.state) }.count ?? 0
     }
 
     public static func failingIncomplete(
         _ items: [MobileControlCheckProgressItem]?,
         detail: String
     ) -> [MobileControlCheckProgressItem] {
-        var result = normalized(items ?? initial())
+        var result = normalized(items) ?? initialItems()
         for stepID in stepIDs {
             guard let item = result.first(where: { $0.id == stepID }),
                   !terminalStates.contains(item.state) else { continue }
             result = updating(
                 result,
-                id: stepID,
-                state: .failed,
+                stepID: stepID,
+                state: "failed",
                 detail: detail
             )
         }
         return result
     }
 
-    public static func boundedCompleted(_ value: Int?) -> Int? {
-        value.map { min(total, max(0, $0)) }
+    public static func normalized(
+        _ items: [MobileControlCheckProgressItem]?
+    ) -> [MobileControlCheckProgressItem]? {
+        guard let items else { return nil }
+        let indexed = Dictionary(
+            items.prefix(12).map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let result = definitions.map { definition -> MobileControlCheckProgressItem in
+            let item = indexed[definition.id]
+            return MobileControlCheckProgressItem(
+                id: definition.id,
+                name: definition.name,
+                category: definition.category,
+                state: item.map { validStates.contains($0.state) ? $0.state : "queued" } ?? "queued",
+                detail: item?.detail ?? "Waiting"
+            )
+        }
+        return Array(result.prefix(total))
     }
 
     static func boundedSanitized(_ value: String) -> String {
@@ -259,8 +271,8 @@ public enum MobileControlCheckProgressPlan {
         return String(MobileFeedSanitizer.redact(flattened).prefix(240))
     }
 
-    private static func sanitizedDetail(_ detail: String) -> String {
-        boundedSanitized(detail)
+    public static func boundedCompleted(_ value: Int?) -> Int? {
+        value.map { min(total, max(0, $0)) }
     }
 }
 
@@ -287,7 +299,7 @@ public struct MobileControlCheck: Codable, Equatable, Sendable {
         finishedAt: Date? = nil,
         completed: Int? = 0,
         total: Int? = MobileControlCheckProgressPlan.total,
-        progress: [MobileControlCheckProgressItem]? = MobileControlCheckProgressPlan.initial()
+        progress: [MobileControlCheckProgressItem]? = MobileControlCheckProgressPlan.initialItems()
     ) {
         schemaVersion = 1
         self.id = id
@@ -297,63 +309,74 @@ public struct MobileControlCheck: Codable, Equatable, Sendable {
         self.detail = MobileFeedSanitizer.redact(detail)
         self.startedAt = startedAt
         self.finishedAt = finishedAt
-        self.completed = MobileControlCheckProgressPlan.boundedCompleted(completed)
+        self.progress = MobileControlCheckProgressPlan.normalized(progress)
         self.total = total == nil ? nil : MobileControlCheckProgressPlan.total
-        self.progress = progress.map(MobileControlCheckProgressPlan.normalized)
+        self.completed = MobileControlCheckProgressPlan.boundedCompleted(completed)
     }
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, id, requestId, state, phase, detail, startedAt, finishedAt
-        case completed, total, progress
+        case schemaVersion
+        case id
+        case requestId
+        case state
+        case phase
+        case detail
+        case startedAt
+        case finishedAt
+        case completed
+        case total
+        case progress
     }
 
     public init(from decoder: Decoder) throws {
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        let decodedSchemaVersion = try values.decode(Int.self, forKey: .schemaVersion)
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedSchemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
         guard decodedSchemaVersion == 1 else {
             throw DecodingError.dataCorruptedError(
                 forKey: .schemaVersion,
-                in: values,
+                in: container,
                 debugDescription: "Unsupported mobile control check schema"
             )
         }
-        schemaVersion = 1
-        id = try values.decode(UUID.self, forKey: .id)
-        requestId = try values.decode(UUID.self, forKey: .requestId)
-        state = try values.decode(MobileControlJobState.self, forKey: .state)
-        phase = try values.decode(String.self, forKey: .phase)
-        detail = MobileFeedSanitizer.redact(try values.decode(String.self, forKey: .detail))
-        startedAt = try values.decodeIfPresent(Date.self, forKey: .startedAt)
-        finishedAt = try values.decodeIfPresent(Date.self, forKey: .finishedAt)
-        let decodedCompleted = try values.decodeIfPresent(Int.self, forKey: .completed)
-        let decodedTotal = try values.decodeIfPresent(Int.self, forKey: .total)
-        let decodedProgress = try values.decodeIfPresent([MobileControlCheckProgressItem].self, forKey: .progress)
-        completed = MobileControlCheckProgressPlan.boundedCompleted(decodedCompleted)
-        total = decodedTotal == nil ? nil : MobileControlCheckProgressPlan.total
-        progress = decodedProgress.map(MobileControlCheckProgressPlan.normalized)
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var values = encoder.container(keyedBy: CodingKeys.self)
-        try values.encode(schemaVersion, forKey: .schemaVersion)
-        try values.encode(id, forKey: .id)
-        try values.encode(requestId, forKey: .requestId)
-        try values.encode(state, forKey: .state)
-        try values.encode(phase, forKey: .phase)
-        try values.encode(MobileFeedSanitizer.redact(detail), forKey: .detail)
-        try values.encodeIfPresent(startedAt, forKey: .startedAt)
-        try values.encodeIfPresent(finishedAt, forKey: .finishedAt)
-        try values.encodeIfPresent(MobileControlCheckProgressPlan.boundedCompleted(completed), forKey: .completed)
-        try values.encodeIfPresent(total == nil ? nil : MobileControlCheckProgressPlan.total, forKey: .total)
-        try values.encodeIfPresent(progress.map(MobileControlCheckProgressPlan.normalized), forKey: .progress)
+        let decodedProgress = try container.decodeIfPresent(
+            [MobileControlCheckProgressItem].self,
+            forKey: .progress
+        )
+        self.init(
+            id: try container.decode(UUID.self, forKey: .id),
+            requestId: try container.decode(UUID.self, forKey: .requestId),
+            state: try container.decode(MobileControlJobState.self, forKey: .state),
+            phase: try container.decode(String.self, forKey: .phase),
+            detail: try container.decode(String.self, forKey: .detail),
+            startedAt: try container.decodeIfPresent(Date.self, forKey: .startedAt),
+            finishedAt: try container.decodeIfPresent(Date.self, forKey: .finishedAt),
+            completed: try container.decodeIfPresent(Int.self, forKey: .completed),
+            total: try container.decodeIfPresent(Int.self, forKey: .total),
+            progress: decodedProgress
+        )
     }
 }
 
-public enum MobileControlCheckOutcome {
-    public static func state(successfulComponents: Int, failedComponents: Int) -> MobileControlJobState {
-        guard successfulComponents > 0 else { return .failed }
-        if failedComponents == 0 { return .succeeded }
-        return successfulComponents > 0 ? .partial : .failed
+public enum MobileControlCheckAcceptance: Equatable, Sendable {
+    case accept
+    case replay
+    case busy
+}
+
+public enum MobileControlCheckPolicy {
+    public static func idempotencyKeyMatches(requestId: UUID, header: String?) -> Bool {
+        guard let header else { return false }
+        return UUID(uuidString: header) == requestId
+    }
+
+    public static func acceptance(hasExistingRequest: Bool, controllerBusy: Bool) -> MobileControlCheckAcceptance {
+        if hasExistingRequest { return .replay }
+        return controllerBusy ? .busy : .accept
+    }
+
+    public static func terminalState(successfulSources: Int, failedSources: Int) -> MobileControlJobState {
+        if failedSources == 0 { return .succeeded }
+        return successfulSources > 0 ? .partial : .failed
     }
 }
 
@@ -361,96 +384,97 @@ public struct MobileControlCheckCompletion: Equatable, Sendable {
     public let state: MobileControlJobState
     public let detail: String
 
-    public init(state: MobileControlJobState, detail: String) {
-        self.state = state
-        self.detail = detail
-    }
-}
-
-public enum MobileControlCheckCompletionPlanner {
-    public static func plan(
-        successfulSources: Int,
-        failedSources: Int,
-        feedPublished: Bool
-    ) -> MobileControlCheckCompletion {
-        let state = MobileControlCheckOutcome.state(
-            successfulComponents: successfulSources,
-            failedComponents: failedSources + (feedPublished ? 0 : 1)
+    public init(successfulSources: Int, failedSources: Int, feedPublished: Bool) {
+        let successful = max(0, successfulSources)
+        let failed = max(0, failedSources)
+        let effectiveSourceFailures = failed + (successful == 0 && failed == 0 ? 1 : 0)
+        state = MobileControlCheckPolicy.terminalState(
+            successfulSources: successful,
+            failedSources: effectiveSourceFailures + (feedPublished ? 0 : 1)
         )
-        let unavailable = max(0, failedSources)
 
-        switch state {
-        case .succeeded:
-            return MobileControlCheckCompletion(
-                state: state,
-                detail: "Update check complete"
-            )
-        case .partial where feedPublished:
-            return MobileControlCheckCompletion(
-                state: state,
-                detail: "Fresh results published · some checks couldn't complete"
-            )
-        case .partial:
-            let detail = unavailable > 0
-                ? "Some checks couldn't complete · fresh status couldn't be published"
-                : "Checks finished · fresh status couldn't be published"
-            return MobileControlCheckCompletion(state: state, detail: detail)
-        case .failed where feedPublished:
-            return MobileControlCheckCompletion(
-                state: state,
-                detail: "Failure results published · no update source returned a usable result"
-            )
-        case .failed:
-            return MobileControlCheckCompletion(
-                state: state,
-                detail: "Update check failed · no usable result and fresh status couldn't be published"
-            )
-        case .queued, .running:
-            return MobileControlCheckCompletion(state: state, detail: "Update check completed")
+        if successful == 0 {
+            detail = feedPublished
+                ? "Update check failed; no update source returned a usable result"
+                : "Update check failed and the refreshed mobile feed could not be published"
+        } else if !feedPublished {
+            detail = failed == 0
+                ? "Checks finished · fresh status couldn't be published"
+                : "Some checks couldn't complete · fresh status couldn't be published"
+        } else if failed > 0 {
+            detail = "Fresh results published · some checks couldn't complete"
+        } else {
+            detail = "Update check complete"
         }
     }
 }
 
-public enum MobileControlRefreshOwnership {
-    public static func permits(activeCheckId: UUID?, requestedCheckId: UUID?) -> Bool {
-        activeCheckId == requestedCheckId
+public enum MobileControlCheckFreshness {
+    public static func hostSucceeded(
+        state: HostState,
+        checkedAt: Date?,
+        checkStartedAt: Date
+    ) -> Bool {
+        state == .online && checkedAt.map { $0 >= checkStartedAt } == true
+    }
+
+    public static func releaseSucceeded(
+        failed: Bool,
+        checkedAt: Date?,
+        checkStartedAt: Date
+    ) -> Bool {
+        !failed && checkedAt.map { $0 >= checkStartedAt } == true
+    }
+
+    public static func linuxSucceeded(
+        state: LinuxUpdateState?,
+        checkedAt: Date?,
+        checkStartedAt: Date
+    ) -> Bool {
+        guard checkedAt.map({ $0 >= checkStartedAt }) == true else { return false }
+        return state == .current || state == .updateAvailable
     }
 }
 
-public enum MobileControlReleaseRequestPolicy {
-    public static func request(
-        url: URL,
-        accept: String,
-        timeout: TimeInterval = 8,
-        bypassCaches: Bool
-    ) -> URLRequest {
-        var request = URLRequest(
-            url: url,
-            cachePolicy: bypassCaches ? .reloadIgnoringLocalAndRemoteCacheData : .useProtocolCachePolicy,
-            timeoutInterval: timeout
-        )
-        request.setValue(accept, forHTTPHeaderField: "Accept")
-        if bypassCaches {
-            request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
-            request.setValue("no-cache", forHTTPHeaderField: "Pragma")
-        }
-        return request
-    }
+public enum MobileControlCheckInterruption {
+    public static let detail = "The controller restarted before the update check completed"
 }
 
 public enum MobileControlCheckRetention {
-    public static let defaultTerminalLimit = 100
+    public static let terminalLimit = 100
 
     public static func retained(
-        _ checks: [MobileControlCheck],
-        terminalLimit: Int = defaultTerminalLimit
+        _ checksNewestFirst: [MobileControlCheck],
+        terminalLimit: Int = terminalLimit
     ) -> [MobileControlCheck] {
-        let nonterminal = checks.filter { !$0.state.isTerminal }
-        let terminal = checks
-            .filter(\.state.isTerminal)
-            .sorted { ($0.finishedAt ?? .distantPast) > ($1.finishedAt ?? .distantPast) }
-            .prefix(max(0, terminalLimit))
-        return nonterminal + terminal
+        let limit = max(0, terminalLimit)
+        var retainedTerminalCount = 0
+        return checksNewestFirst.filter { check in
+            guard check.state.isTerminal else { return true }
+            guard retainedTerminalCount < limit else { return false }
+            retainedTerminalCount += 1
+            return true
+        }
+    }
+}
+
+public enum MobileControlCheckRoute {
+    public static let collectionPath = "/control/v1/checks"
+    public static let prefixedCollectionPath = "/fleetlight/control/v1/checks"
+
+    public static func checkID(fromCanonicalPath path: String) -> UUID? {
+        let prefix = collectionPath + "/"
+        guard path.hasPrefix(prefix) else { return nil }
+        let rawID = String(path.dropFirst(prefix.count))
+        guard !rawID.isEmpty, !rawID.contains("/") else { return nil }
+        return UUID(uuidString: rawID)
+    }
+
+    public static func requiresAuthentication(path: String) -> Bool {
+        path == collectionPath
+            || path == prefixedCollectionPath
+            || path.hasPrefix(collectionPath + "/")
+            || path.hasPrefix(prefixedCollectionPath + "/")
     }
 }
 

@@ -11,16 +11,13 @@ struct FleetlightApp: App {
         MenuBarExtra {
             FleetMenuView(model: model)
         } label: {
-            HStack(spacing: 3) {
-                Image(systemName: model.menuSymbol)
-                if let status = model.menuStatusText {
-                    Text(status)
-                        .monospacedDigit()
-                        .fixedSize()
-                }
-            }
-            .accessibilityLabel("Fleetlight, \(model.attentionDescription)")
-            .task { await model.start() }
+            let status = model.menuStatusText
+            Image(systemName: "circle.grid.2x2.fill")
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(status == nil ? Color.primary : Color.orange)
+                .accessibilityLabel("Fleetlight, \(model.attentionDescription)")
+                .help(status.map { "Fleetlight · \($0)" } ?? "Fleetlight")
+                .task { await model.start() }
         }
         .menuBarExtraStyle(.window)
     }
@@ -35,6 +32,17 @@ private enum PanelSection: String, CaseIterable, Identifiable {
     case events = "Events"
 
     var id: String { rawValue }
+
+    var systemImage: String {
+        switch self {
+        case .fleet: "square.grid.2x2"
+        case .services: "server.rack"
+        case .codex: "arrow.down.circle"
+        case .compare: "chart.bar.xaxis"
+        case .trends: "chart.xyaxis.line"
+        case .events: "clock.arrow.circlepath"
+        }
+    }
 }
 
 private enum TrendRange: Double, CaseIterable, Identifiable {
@@ -91,21 +99,12 @@ private struct FleetMenuView: View {
     @ObservedObject var model: FleetModel
     @State private var selectedSection: PanelSection = .fleet
     @State private var pendingCodexFleetUpdate: CodexFleetUpdateScope?
+    @State private var searchText = ""
 
     var body: some View {
         VStack(spacing: 0) {
             header
-
-            Picker("Section", selection: $selectedSection) {
-                ForEach(PanelSection.allCases) { section in
-                    Text(section.rawValue).tag(section)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .padding(.horizontal, 12)
-            .padding(.bottom, 10)
-
+            tabBar
             Divider()
 
             Group {
@@ -132,25 +131,39 @@ private struct FleetMenuView: View {
             Divider()
             footer
         }
-        .frame(width: 460)
+        .frame(width: 480)
         .background(.regularMaterial)
     }
 
+    // MARK: Header
+
+    private var headerColor: Color {
+        if model.lastRefresh == nil { return .secondary }
+        if model.unreachableCount > 0 { return .red }
+        return model.attentionCount > 0 ? .orange : .green
+    }
+
+    private var headerSymbol: String {
+        if model.lastRefresh == nil { return "network" }
+        if model.unreachableCount > 0 { return "wifi.exclamationmark" }
+        return model.attentionCount > 0 ? "exclamationmark.triangle.fill" : "checkmark.shield.fill"
+    }
+
     private var header: some View {
-        HStack(spacing: 10) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(Color.accentColor.gradient)
-                Image(systemName: "circle.grid.2x2.fill")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(.white)
-            }
-            .frame(width: 38, height: 38)
+        HStack(spacing: 11) {
+            Image(systemName: headerSymbol)
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 42, height: 42)
+                .background(headerColor.gradient, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .shadow(color: headerColor.opacity(0.35), radius: 6, y: 2)
+                .animation(.easeInOut(duration: 0.25), value: headerSymbol)
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 7) {
                     Text("Fleetlight")
-                        .font(.headline)
+                        .font(.system(size: 15, weight: .semibold))
                     Text(FleetlightVersion.currentDisplayLabel)
                         .font(.caption2.monospacedDigit().weight(.medium))
                         .foregroundStyle(.secondary)
@@ -160,25 +173,42 @@ private struct FleetMenuView: View {
                         .help("Installed Fleetlight version and build")
                 }
                 Text(summaryText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(model.attentionCount > 0 && !model.isRefreshing ? headerColor : Color.secondary)
+                    .lineLimit(1)
                 Text(observerContextText)
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.tertiary)
+                    .lineLimit(1)
             }
 
-            Spacer()
+            Spacer(minLength: 6)
 
-            Button {
-                Task { await model.requestRefreshAll() }
-            } label: {
-                Image(systemName: model.isRefreshQueued ? "clock.arrow.circlepath" : "arrow.clockwise")
+            if model.isRefreshing {
+                ProgressView()
+                    .controlSize(.small)
+                    .frame(width: 28, height: 28)
+            } else {
+                FLIconButton(
+                    systemImage: model.isRefreshQueued ? "clock.arrow.circlepath" : "arrow.clockwise",
+                    help: model.isRefreshQueued ? "Refresh queued after Linux work" : "Refresh all machines"
+                ) {
+                    Task { await model.requestRefreshAll() }
+                }
+                .disabled(model.isManualRefreshDisabled)
             }
-            .buttonStyle(.borderless)
-            .disabled(model.isManualRefreshDisabled)
-            .help(model.isRefreshQueued ? "Refresh queued after Linux work" : "Refresh all machines")
+            FLIconButton(
+                systemImage: "macwindow",
+                help: "Open the Fleetlight dashboard window",
+                tint: .accentColor
+            ) {
+                DashboardWindowPresenter.shared.present(model: model)
+            }
+            .accessibilityIdentifier("fleetlight.dashboard")
         }
-        .padding(12)
+        .padding(.horizontal, 12)
+        .padding(.top, 12)
+        .padding(.bottom, 10)
     }
 
     private var summaryText: String {
@@ -211,21 +241,125 @@ private struct FleetMenuView: View {
         return "\(source) · last check \(lastRefresh.formatted(date: .omitted, time: .standard))\(duration)"
     }
 
+    // MARK: Tabs
+
+    private func badge(for section: PanelSection) -> (count: Int, color: Color) {
+        switch section {
+        case .fleet:
+            return (model.attentionCount, model.unreachableCount > 0 ? .red : .orange)
+        case .services:
+            let count = model.visibleHosts.reduce(0) { total, host in
+                total + (model.snapshots[host.id]?.services.filter { $0.state.needsAttention }.count ?? 0)
+            }
+            return (count, .orange)
+        case .codex:
+            return (model.codexUpdateCenterSummary.totalUpdateCount + model.linuxUpdateAvailableHosts.count, .blue)
+        case .events:
+            return (model.activeIncidents.count, .red)
+        case .compare, .trends:
+            return (0, .secondary)
+        }
+    }
+
+    private var tabBar: some View {
+        HStack(spacing: 4) {
+            ForEach(PanelSection.allCases) { section in
+                let isSelected = selectedSection == section
+                let badge = badge(for: section)
+                Button {
+                    selectedSection = section
+                } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: section.systemImage)
+                            .font(.system(size: 14, weight: isSelected ? .semibold : .regular))
+                            .frame(height: 16)
+                        Text(section.rawValue)
+                            .font(.system(size: 10, weight: isSelected ? .semibold : .regular))
+                    }
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(isSelected ? Color.accentColor.opacity(0.14) : Color.clear)
+                    )
+                    .overlay(alignment: .topTrailing) {
+                        FLBadge(count: badge.count, color: badge.color)
+                            .offset(x: -8, y: 2)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(section.rawValue)
+                .accessibilityValue(badge.count > 0 ? "\(badge.count) items" : "")
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.bottom, 8)
+    }
+
+    // MARK: Fleet
+
+    private var filteredHosts: [FleetHost] {
+        let query = searchText.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !query.isEmpty else { return model.displayedHosts }
+        return model.displayedHosts.filter { host in
+            host.displayName.lowercased().contains(query)
+                || host.id.lowercased().contains(query)
+                || (model.snapshots[host.id]?.operatingSystem?.lowercased().contains(query) ?? false)
+        }
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            TextField("Filter machines by name or system", text: $searchText)
+                .textFieldStyle(.plain)
+                .font(.caption)
+            if !searchText.isEmpty {
+                Button {
+                    searchText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear filter")
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+    }
+
     private var fleetContent: some View {
-        VStack(spacing: 0) {
+        let hosts = filteredHosts
+        return VStack(spacing: 0) {
             FleetSummaryBar(model: model)
+            searchField
             Divider()
 
-            if model.displayedHosts.isEmpty {
-                ContentUnavailableView(
-                    emptyFilterTitle,
-                    systemImage: emptyFilterSystemImage,
-                    description: Text(emptyFilterDescription)
-                )
+            if hosts.isEmpty {
+                if !searchText.isEmpty {
+                    ContentUnavailableView.search(text: searchText)
+                } else {
+                    ContentUnavailableView(
+                        emptyFilterTitle,
+                        systemImage: emptyFilterSystemImage,
+                        description: Text(emptyFilterDescription)
+                    )
+                }
             } else {
                 ScrollView {
                     LazyVStack(spacing: 8) {
-                        ForEach(model.displayedHosts) { host in
+                        if searchText.isEmpty { FleetOverviewStrip(model: model) }
+                        ForEach(hosts) { host in
                             HostRow(
                                 host: host,
                                 snapshot: model.snapshots[host.id] ?? HostSnapshot(),
@@ -241,13 +375,31 @@ private struct FleetMenuView: View {
                                 codexUpdate: model.codexUpdates[host.id],
                                 latestCodexVersion: model.latestCodexVersion,
                                 isCodexUpdateBusy: model.isAnyUpdateOperationRunning || model.isRefreshing,
+                                sparkline: model.pingSparkline(for: host.id),
+                                snooze: model.activeAlertSnooze(for: host.id),
+                                forecast: model.diskForecast(for: host.id),
+                                holdNote: model.holdNote(for: host.id),
                                 onTogglePin: { model.togglePinned(host) },
                                 onWake: { Task { await model.wake(host) } },
                                 onSSH: { model.openSSH(host) },
                                 onCopy: { model.copyDiagnostics(for: host) },
                                 onRefresh: { Task { await model.refresh(host) } },
                                 onUpdateCodex: { Task { await model.updateCodex(on: host) } },
-                                onTestRoutes: { Task { await model.testRoutes(for: host) } }
+                                onTestRoutes: { Task { await model.testRoutes(for: host) } },
+                                onOpenDashboard: {
+                                    DashboardWindowPresenter.shared.present(model: model, destination: .machine(host.id))
+                                },
+                                onRunCommand: {
+                                    FleetRunStore.shared.setTargets([host.id])
+                                    DashboardWindowPresenter.shared.present(model: model, destination: .fleetRun)
+                                },
+                                onMute: { duration in
+                                    if let duration {
+                                        model.muteAlerts(for: host, duration: duration)
+                                    } else {
+                                        model.unmuteAlerts(for: host)
+                                    }
+                                }
                             )
                         }
                     }
@@ -289,13 +441,33 @@ private struct FleetMenuView: View {
         }
     }
 
+    // MARK: Footer
+
+    private var showsCodexReleaseSummary: Bool {
+        model.codexUpdateAvailableCount > 0 || model.codexReleaseCheckFailed || model.isCheckingCodexRelease
+    }
+
     private var footer: some View {
         VStack(spacing: 8) {
             if let notice = model.notice {
-                Text(notice)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "info.circle")
+                        .foregroundStyle(.secondary)
+                    Text(notice)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .lineLimit(3)
+                    Button {
+                        model.notice = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Dismiss message")
+                }
+                .font(.caption)
             }
 
             if let pendingCodexFleetUpdate {
@@ -312,27 +484,26 @@ private struct FleetMenuView: View {
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
                 }
+                .padding(8)
+                .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
 
-            if let codexReleaseSummary = model.codexReleaseSummary {
+            if showsCodexReleaseSummary, let codexReleaseSummary = model.codexReleaseSummary {
                 Label(
                     codexReleaseSummary,
                     systemImage: model.isCheckingCodexRelease
                         ? "arrow.triangle.2.circlepath"
                         : model.codexUpdateAvailableCount > 0
                             ? "arrow.up.circle.fill"
-                            : model.codexReleaseCheckFailed
-                                ? "exclamationmark.triangle"
-                                : "checkmark.circle"
+                            : "exclamationmark.triangle"
                 )
                 .font(.caption2.weight(model.codexUpdateAvailableCount > 0 ? .semibold : .regular))
                 .foregroundStyle(
                     model.codexUpdateAvailableCount > 0
                         ? Color.blue
-                        : model.codexReleaseCheckFailed
-                            ? Color.orange
-                            : Color.secondary
+                        : model.codexReleaseCheckFailed ? Color.orange : Color.secondary
                 )
+                .lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
@@ -389,7 +560,15 @@ private struct FleetMenuView: View {
                 }
             }
 
-            HStack {
+            HStack(spacing: 8) {
+                Button {
+                    DashboardWindowPresenter.shared.present(model: model)
+                } label: {
+                    Label("Dashboard", systemImage: "macwindow")
+                }
+                .buttonStyle(.borderedProminent)
+                .help("Open the full dashboard: machine pages, Fleet Run and uptime")
+
                 Button {
                     if model.codexUpdateAvailableCount > 0 {
                         pendingCodexFleetUpdate = .available
@@ -404,17 +583,18 @@ private struct FleetMenuView: View {
                         )
                     } else if model.codexUpdateAvailableCount > 0 {
                         Label(
-                            "Update \(model.codexUpdateAvailableCount) Available",
+                            "Update \(model.codexUpdateAvailableCount) Codex",
                             systemImage: "arrow.up.circle.fill"
                         )
                     } else if model.isCheckingCodexRelease {
-                        Label("Checking Latest", systemImage: "arrow.triangle.2.circlepath")
+                        Label("Checking Codex", systemImage: "arrow.triangle.2.circlepath")
                     } else if model.onlineCodexMachinesAreCurrent {
-                        Label("Online Current", systemImage: "checkmark.circle")
+                        Label("Codex Current", systemImage: "checkmark.circle")
                     } else {
                         Label("Check Codex", systemImage: "arrow.clockwise.circle")
                     }
                 }
+                .buttonStyle(.bordered)
                 .disabled(
                     model.isAnyUpdateOperationRunning
                         || model.isRefreshing
@@ -425,63 +605,66 @@ private struct FleetMenuView: View {
                         ? "Update and verify only the online machines with an older Codex version"
                         : "Check npm for the latest stable Codex version"
                 )
+
+                Spacer(minLength: 4)
+
                 Menu {
-                    Button("Check Latest Now") {
+                    Button("Check Latest Codex Now") {
                         Task { await model.checkCodexReleaseNow() }
                     }
                     .disabled(model.isAnyUpdateOperationRunning || model.isRefreshing)
                     if model.codexUpdateAvailableCount > 0 {
-                        Divider()
                         Button("Update \(model.codexUpdateAvailableCount) Available") {
                             pendingCodexFleetUpdate = .available
                         }
                         .disabled(model.isRefreshing || model.isAnyUpdateOperationRunning)
                     }
-                    Divider()
-                    Button("Update All \(model.hosts.count) Machines") {
+                    Button("Update Codex on All \(model.hosts.count) Machines") {
                         pendingCodexFleetUpdate = .all
                     }
                     .disabled(model.isRefreshing || model.isAnyUpdateOperationRunning)
+                    Divider()
+                    Button("Copy Full Diagnosis") { model.copyReport() }
+                    Button("Copy 7-Day Uptime Report") {
+                        model.copyUptimeReport(hours: 168, windowLabel: "last 7 days")
+                    }
+                    Divider()
+                    Button("Export History as CSV…") { model.exportHistoryCSV() }
+                    Button("Reveal Fleetlight Data") { model.revealDataFolder() }
+                    Button("Open Activity Log") { model.openActivityLog() }
+                    Divider()
+                    Toggle("Fleet Alerts", isOn: Binding(
+                        get: { model.notificationsEnabled },
+                        set: { model.setNotificationsEnabled($0) }
+                    ))
+                    Text("Refreshing every \(model.refreshIntervalLabel)")
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
-                .help("More Codex update options")
-                Button("Copy Full Diagnosis") { model.copyReport() }
-                Menu("Data") {
-                    Button("Export History as CSV…") { model.exportHistoryCSV() }
-                    Button("Reveal Fleetlight Data") { model.revealDataFolder() }
-                    Divider()
-                    Button("Open Activity Log") { model.openActivityLog() }
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
+                .help("More actions: reports, data and alerts")
+
                 Button {
                     SettingsWindowPresenter.shared.present(model: model)
                 } label: {
                     Label("Settings", systemImage: "gearshape")
                 }
+                .buttonStyle(.borderless)
                 .accessibilityIdentifier("fleetlight.settings")
                 .help("Fleetlight Settings")
                 .fixedSize()
-                Spacer()
-                Button("Quit") { NSApplication.shared.terminate(nil) }
-            }
-            .buttonStyle(.borderless)
 
-            HStack {
-                Toggle("Fleet alerts", isOn: Binding(
-                    get: { model.notificationsEnabled },
-                    set: { model.setNotificationsEnabled($0) }
-                ))
-                Spacer()
-                Text("Refresh: \(model.refreshIntervalLabel)")
-                    .foregroundStyle(.secondary)
+                Button {
+                    NSApplication.shared.terminate(nil)
+                } label: {
+                    Image(systemName: "power")
+                }
+                .buttonStyle(.borderless)
+                .help("Quit Fleetlight")
+                .accessibilityLabel("Quit Fleetlight")
             }
-            .toggleStyle(.switch)
             .controlSize(.small)
-            .font(.caption)
         }
         .padding(12)
     }
@@ -596,7 +779,7 @@ private struct FleetSummaryBar: View {
     }
 }
 
-private struct ServicesView: View {
+struct ServicesView: View {
     @ObservedObject var model: FleetModel
     @State private var selectedFilter: FleetServiceFilter = .all
 
@@ -1537,7 +1720,7 @@ private struct LinuxRestartVerificationLabel: View {
 }
 
 
-private struct CodexView: View {
+struct CodexView: View {
     @ObservedObject var model: FleetModel
     let onUpdateAvailable: () -> Void
     @State private var pendingDesktopAppHost: FleetHost?
@@ -1612,7 +1795,7 @@ private struct CodexView: View {
                                 .buttonStyle(.borderedProminent)
                                 .controlSize(.small)
                             }
-                            Button(model.isRunningReadOnlyUpdateCheck ? "Checking…" : "Check All") {
+                            Button(model.isCheckingAllUpdates ? "Checking…" : "Check All") {
                                 Task { await model.checkAllUpdatesNow() }
                             }
                             .buttonStyle(.bordered)
@@ -1621,11 +1804,11 @@ private struct CodexView: View {
                             .help("Refresh versions and update sources without installing or restarting")
                         }
 
-                        if let check = model.readOnlyUpdateCheck,
-                           let status = model.readOnlyUpdateCheckStatusText {
+                        if let check = model.localUpdateAudit,
+                           let status = model.localUpdateAuditStatusText {
                             HStack(spacing: 5) {
                                 Image(systemName: readOnlyCheckIcon(for: check.state))
-                                Text(model.readOnlyUpdateCheckStatusLabel)
+                                Text(model.localUpdateAuditStatusLabel)
                                     .fontWeight(.semibold)
                                 Text("· \(status)")
                                     .foregroundStyle(.secondary)
@@ -1643,6 +1826,16 @@ private struct CodexView: View {
                             .font(.caption2)
                             .foregroundStyle(readOnlyCheckColor(for: check.state))
                             .help(check.detail)
+
+                            if !check.state.isTerminal,
+                               let completed = check.completed,
+                               let total = check.total,
+                               total > 0 {
+                                ProgressView(value: Double(completed), total: Double(total))
+                                    .progressViewStyle(.linear)
+                                    .accessibilityLabel("Read-only update check progress")
+                                    .accessibilityValue("\(completed) of \(total) steps complete")
+                            }
                         }
                     }
                     .padding(10)
@@ -1806,7 +1999,7 @@ private struct CodexView: View {
             Button("Cancel", role: .cancel) { pendingDesktopAppHost = nil }
         } message: {
             if let host = pendingDesktopAppHost, model.codexDesktopAppUsesPacman(on: [host]) {
-                Text("Arch-based systems require a full pacman system upgrade to avoid unsupported partial upgrades. Other packages may also update; ChatGPT will reopen automatically.")
+                Text("On Arch, updating ChatGPT runs a full system upgrade. Omarchy uses its own updater. Other packages may change, and Fleetlight will reopen ChatGPT if it was running.")
             } else {
                 Text("If OpenAI has an update, ChatGPT will close and reopen automatically. Fleetlight stays open.")
             }
@@ -1822,7 +2015,7 @@ private struct CodexView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             if model.codexDesktopAppUsesPacman(on: model.codexDesktopAppUpdateAvailableHosts) {
-                Text("Only machines with an available ChatGPT update will run. Arch-based targets use a full pacman system upgrade, which may update other packages. ChatGPT restarts automatically.")
+                Text("Only machines with a ChatGPT update will run. Arch systems get a full upgrade, using Omarchy’s updater where installed. Other packages may change. Fleetlight reopens ChatGPT if it was running.")
             } else {
                 Text("Only machines with an available ChatGPT desktop update will be changed. ChatGPT restarts automatically after installation.")
             }
@@ -1838,10 +2031,28 @@ private struct CodexView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             if model.codexDesktopAppUsesPacman(on: model.codexDesktopAppHosts) {
-                Text("Each machine is checked sequentially. Arch-based targets use a full pacman system upgrade when needed; other packages may also update. ChatGPT restarts after a verified update.")
+                Text("Fleetlight checks one machine at a time. On Arch, updating ChatGPT runs a full system upgrade, using Omarchy’s updater where installed. Other packages may change. Fleetlight reopens ChatGPT if it was running.")
             } else {
                 Text("Each machine is checked sequentially. ChatGPT restarts only where its verified update provider installs a newer version.")
             }
+        }
+    }
+
+    private func readOnlyCheckIcon(for state: MobileControlJobState) -> String {
+        switch state {
+        case .queued, .running: "arrow.triangle.2.circlepath"
+        case .succeeded: "checkmark.circle.fill"
+        case .partial: "exclamationmark.triangle.fill"
+        case .failed: "xmark.octagon.fill"
+        }
+    }
+
+    private func readOnlyCheckColor(for state: MobileControlJobState) -> Color {
+        switch state {
+        case .queued, .running: .blue
+        case .succeeded: .green
+        case .partial: .secondary
+        case .failed: .red
         }
     }
 
@@ -1988,24 +2199,6 @@ private struct CodexView: View {
         return model.codexUpdateCenterSummary.totalUpdateCount > 0
             ? "arrow.down.circle.fill"
             : "checkmark.circle.fill"
-    }
-
-    private func readOnlyCheckIcon(for state: MobileControlJobState) -> String {
-        switch state {
-        case .queued, .running: "arrow.triangle.2.circlepath"
-        case .succeeded: "checkmark.circle.fill"
-        case .partial: "exclamationmark.triangle.fill"
-        case .failed: "xmark.octagon.fill"
-        }
-    }
-
-    private func readOnlyCheckColor(for state: MobileControlJobState) -> Color {
-        switch state {
-        case .queued, .running: .blue
-        case .succeeded: .green
-        case .partial: .secondary
-        case .failed: .red
-        }
     }
 
     private var cliResultImage: String {
@@ -2499,7 +2692,7 @@ private enum ComparisonScope: String, CaseIterable, Identifiable {
     }
 }
 
-private struct CompareView: View {
+struct CompareView: View {
     @ObservedObject var model: FleetModel
     @State private var metric: FleetTimingMetric = .ping
     @State private var scope: ComparisonScope = .live
@@ -3072,14 +3265,14 @@ private struct ComparisonRow: View {
     }
 }
 
-private struct TrendsView: View {
+struct TrendsView: View {
     @ObservedObject var model: FleetModel
-    @State private var selectedHostID = "local"
+    @State private var selectedHostID = ""
     @State private var selectedTimestamp: Date?
     @State private var selectedRange: TrendRange = .twentyFourHours
 
     private var host: FleetHost? {
-        model.visibleHosts.first(where: { $0.id == selectedHostID }) ?? model.visibleHosts.first
+        model.visibleHosts.first(where: { $0.id == selectedHostID }) ?? defaultHost
     }
 
     private var samples: [MetricSample] {
@@ -3190,9 +3383,14 @@ private struct TrendsView: View {
         .onChange(of: selectedRange) { _, _ in selectedTimestamp = nil }
     }
 
+    /// The primary observer when there is one, otherwise the first machine.
+    private var defaultHost: FleetHost? {
+        model.visibleHosts.first(where: { $0.id == model.fleetConfiguration.primaryObserverID }) ?? model.visibleHosts.first
+    }
+
     private func normalizeSelection() {
         if !model.visibleHosts.contains(where: { $0.id == selectedHostID }) {
-            selectedHostID = model.visibleHosts.first?.id ?? ""
+            selectedHostID = defaultHost?.id ?? ""
         }
     }
 
@@ -3697,7 +3895,7 @@ private enum EventCategoryFilter: String, CaseIterable, Identifiable {
     }
 }
 
-private struct EventsView: View {
+struct EventsView: View {
     @ObservedObject var model: FleetModel
     @State private var selectedHostID = "all"
     @State private var category: EventCategoryFilter = .all
@@ -3788,7 +3986,7 @@ private struct EventsView: View {
     }
 }
 
-private struct IncidentRow: View {
+struct IncidentRow: View {
     let event: IncidentEvent
     let hostName: String
 
@@ -3825,18 +4023,35 @@ private struct IncidentRow: View {
         case .hostDown, .wakeUnverified: .red
         case .diskWarning, .serviceAttention, .routeChanged, .performanceAttention: .orange
         case .hostRecovered, .serviceRecovered, .wakeVerified, .performanceRecovered: .green
+        case .brief: .secondary
         }
     }
 }
 
 struct FleetSettingsView: View {
     @ObservedObject var model: FleetModel
+    @ObservedObject private var quotaStore = AgentQuotaStore.shared
     @State private var machineEditor: MachineEditorContext?
     @State private var accessSetupHost: FleetHost?
     @State private var removalCandidate: FleetHost?
+    @AppStorage("prepareMacUpdates") private var prepareMacUpdates = false
+
+    private func quotaBinding(_ id: String) -> Binding<Bool> {
+        Binding(get: { quotaStore.isShown(id) }, set: { quotaStore.setShown(id, $0) })
+    }
+
+    static func ordinal(_ day: Int) -> String {
+        let suffix = (11...13).contains(day % 100) ? "th" : [1: "st", 2: "nd", 3: "rd"][day % 10] ?? "th"
+        return "\(day)\(suffix) of the month"
+    }
 
     var body: some View {
         Form {
+            Section("macOS updates on this Mac") {
+                Toggle("Prepare updates and wait for my restart", isOn: $prepareMacUpdates)
+                Text("Fleetlight checks hourly for recommended updates to this major version while running. Keep automatic downloads on and turn off Install macOS updates in System Settings. Preparation requires non-interactive sudo. Apple may require your approval to finish.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("Machines on this observer") {
                 ForEach(model.hosts) { host in
                     MachineSettingsRow(
@@ -3866,14 +4081,11 @@ struct FleetSettingsView: View {
 
                     Spacer()
 
-                    Button("Open fleet.json") { model.openFleetConfiguration() }
-                    Button("Reload Configuration") { model.reloadFleetConfiguration() }
-                }
-
-                if !model.canModifyMachineConfiguration {
-                    Label("Machine changes are available when the current operation finishes", systemImage: "clock")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    if !model.canModifyMachineConfiguration {
+                        Label("Wait for the current operation", systemImage: "clock")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
 
                 Text("Machine lists are stored on this observer. Repeat add/remove changes on every Fleetlight observer. Removing a machine stops monitoring and removes it from this observer’s Android feed; retained history and SSH access stay intact. Automatic SSH and administrator access are also set up separately on each observer Mac.")
@@ -3898,6 +4110,17 @@ struct FleetSettingsView: View {
                     get: { model.notificationsEnabled },
                     set: { model.setNotificationsEnabled($0) }
                 ))
+                Picker("Alert after a problem lasts", selection: Binding(
+                    get: { model.alertHoldSeconds },
+                    set: { model.setAlertHoldSeconds($0) }
+                )) {
+                    ForEach(AlertHoldSetting.choices, id: \.self) { seconds in
+                        Text(AlertHoldSetting.label(seconds)).tag(seconds)
+                    }
+                }
+                Text("A dropped connection, a full disk or a stopped service that clears sooner is kept in the Timeline without a notification or amber dots. The phone apps follow this too when this Mac publishes their feed.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 Toggle("Notify when Codex updates are available", isOn: Binding(
                     get: { model.codexUpdateAlertsEnabled },
                     set: { model.setCodexUpdateAlertsEnabled($0) }
@@ -3915,6 +4138,25 @@ struct FleetSettingsView: View {
                         model.openLoginItemsSettings()
                     }
                 }
+            }
+
+            Section("Agent quota") {
+                Toggle("Show Codex", isOn: quotaBinding("codex"))
+                Toggle("Show Grok or Cursor", isOn: quotaBinding("grok"))
+                Toggle("Show Claude", isOn: quotaBinding("claude"))
+                Toggle("Show Google AI", isOn: quotaBinding("google"))
+                Picker("Claude billing day", selection: $quotaStore.claudeBillingDay) {
+                    Text("Estimated from Claude").tag(0)
+                    ForEach(1...31, id: \.self) { Text(Self.ordinal($0)).tag($0) }
+                }
+                Picker("Google AI billing day", selection: $quotaStore.googleBillingDay) {
+                    Text("Not set").tag(0)
+                    ForEach(1...31, id: \.self) { Text(Self.ordinal($0)).tag($0) }
+                }
+                BorrowFeedField(store: quotaStore)
+                Text("Quota is read from this Mac's own sign-ins: Codex, Claude Code, Grok Build and the Antigravity CLI (agy) for Google AI. A subscription this Mac cannot read is shown as another Fleetlight read it, such as the Linux app's phone feed (its tailnet address ending in /fleetlight/mobile-feed.json), marked with where it came from. Google reports no renewal date, so its card names one only once a billing day is set here or on that Fleetlight.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section("Android control") {
@@ -4023,7 +4265,7 @@ struct FleetSettingsView: View {
                     Button("Export CSV…") { model.exportHistoryCSV() }
                     Button("Reveal Data Folder") { model.revealDataFolder() }
                 }
-                Text("Metrics stay locally in ~/Library/Application Support/Fleetlight Public/metrics.jsonl")
+                Text("Metrics stay locally in ~/Library/Application Support/Fleetlight/metrics.jsonl")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
@@ -4101,6 +4343,11 @@ private struct HostRow: View {
     let codexUpdate: HostCodexUpdateProgress?
     let latestCodexVersion: String?
     let isCodexUpdateBusy: Bool
+    let sparkline: [Double?]
+    let snooze: AlertSnooze?
+    let forecast: DiskForecast?
+    /// "Retrying connection · since …" or "Watching: …" while trouble has not lasted the alert delay.
+    var holdNote: String? = nil
     let onTogglePin: () -> Void
     let onWake: () -> Void
     let onSSH: () -> Void
@@ -4108,8 +4355,12 @@ private struct HostRow: View {
     let onRefresh: () -> Void
     let onUpdateCodex: () -> Void
     let onTestRoutes: () -> Void
+    let onOpenDashboard: () -> Void
+    let onRunCommand: () -> Void
+    let onMute: (AlertSnoozeDuration?) -> Void
 
     @State private var isExpanded = false
+    @State private var hovering = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -4120,25 +4371,56 @@ private struct HostRow: View {
                     HStack(spacing: 6) {
                         Text(host.displayName)
                             .font(.system(size: 13, weight: .semibold))
+                            .lineLimit(1)
                         Text(host.id)
                             .font(.system(size: 10, design: .monospaced))
                             .foregroundStyle(.tertiary)
+                            .lineLimit(1)
                         Button(action: onTogglePin) {
                             Image(systemName: isPinned ? "star.fill" : "star")
                                 .font(.system(size: 10))
                                 .foregroundStyle(isPinned ? Color.yellow : Color.secondary)
                         }
                         .buttonStyle(.plain)
+                        .opacity(isPinned || hovering ? 1 : 0)
                         .help(isPinned ? "Unpin \(host.displayName)" : "Pin \(host.displayName) to the top")
+                        .accessibilityLabel(isPinned ? "Unpin" : "Pin to top")
+                        if let snooze { FLMutedBadge(snooze: snooze) }
                     }
                     Text(primaryDetail)
                         .font(.caption)
                         .foregroundStyle(
-                            connectionStatus == .accessIssue
+                            holdNote != nil ? Color.secondary
+                                : connectionStatus == .accessIssue
                                 ? Color.orange
                                 : snapshot.state == .unreachable ? Color.red : Color.secondary
                         )
                         .lineLimit(2)
+                    if let holdNote {
+                        Label(holdNote, systemImage: "clock")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                    if snapshot.state == .online, snapshot.diskPercent != nil || snapshot.memoryPercent != nil {
+                        HStack(spacing: 8) {
+                            if let disk = snapshot.diskPercent { MiniUsageBar(label: "Disk", percent: disk) }
+                            if let memory = snapshot.memoryPercent { MiniUsageBar(label: "Mem", percent: memory) }
+                            if let load = snapshot.loadAverage {
+                                Text(String(format: "Load %.1f", load))
+                                    .font(.system(size: 9, weight: .medium).monospacedDigit())
+                                    .foregroundStyle(.tertiary)
+                                    .fixedSize()
+                            }
+                        }
+                        .padding(.top, 1)
+                    }
+                    if let forecast, forecast.isUrgent(withinDays: 30) {
+                        Label("Disk: \(forecast.summary)", systemImage: "chart.line.uptrend.xyaxis")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.orange)
+                            .lineLimit(1)
+                    }
                     if codexUpdateIsAvailable, let latestCodexVersion, !isCodexUpdateBusy {
                         Label("Codex \(latestCodexVersion) available", systemImage: "arrow.up.circle.fill")
                             .font(.caption2.weight(.semibold))
@@ -4153,12 +4435,35 @@ private struct HostRow: View {
                     }
                 }
 
-                Spacer(minLength: 4)
+                .layoutPriority(1)
+
+                Spacer(minLength: 2)
 
                 if isRefreshing {
                     ProgressView()
                         .controlSize(.small)
                         .frame(width: 18, height: 18)
+                }
+
+                if snapshot.state == .online {
+                    VStack(alignment: .trailing, spacing: 2) {
+                        FLSparkline(values: sparkline, color: statusColor)
+                            .frame(width: 44, height: 18)
+                        Text(trailingTiming)
+                            .font(.system(size: 10, weight: .medium, design: .rounded).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .fixedSize()
+                    }
+                    .help(host.isLocal ? "Local probe time over the last hour" : "Ping round-trip time over the last hour")
+
+                    FLRing(fraction: Double(healthScore) / 100, color: .healthScore(healthScore), lineWidth: 3) {
+                        Text("\(healthScore)")
+                            .font(.system(size: 10, weight: .semibold, design: .rounded).monospacedDigit())
+                    }
+                    .frame(width: 28, height: 28)
+                    .help("Health score \(healthScore) of 100")
+                    .accessibilityLabel("Health score")
+                    .accessibilityValue("\(healthScore) of 100")
                 }
 
                 if host.canWake && connectionStatus == .offline {
@@ -4171,14 +4476,22 @@ private struct HostRow: View {
                     Button {
                         withAnimation(.easeInOut(duration: 0.18)) { isExpanded.toggle() }
                     } label: {
-                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                            .font(.caption)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                            .frame(width: 16, height: 22)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
                     .help(isExpanded ? "Hide machine details" : "Show machine details")
+                    .accessibilityLabel(isExpanded ? "Hide machine details" : "Show machine details")
                 }
 
                 Menu {
+                    Button("Open in Dashboard", action: onOpenDashboard)
+                    Button("Run Command…", action: onRunCommand)
+                        .disabled(snapshot.state != .online)
+                    Divider()
                     Button("Refresh This Machine", action: onRefresh)
                         .disabled(isRefreshDisabled)
                     Button("Update Codex", action: onUpdateCodex)
@@ -4194,6 +4507,15 @@ private struct HostRow: View {
                         Button("Test All Routes", action: onTestRoutes)
                     }
                     Divider()
+                    if snooze != nil {
+                        Button("Turn Alerts Back On") { onMute(nil) }
+                    } else {
+                        Menu("Mute Alerts") {
+                            ForEach(AlertSnoozeDuration.allCases) { duration in
+                                Button(duration.displayName) { onMute(duration) }
+                            }
+                        }
+                    }
                     Button("Copy Full Diagnostics", action: onCopy)
                     if host.canWake {
                         Divider()
@@ -4204,8 +4526,11 @@ private struct HostRow: View {
                     Image(systemName: "ellipsis.circle")
                 }
                 .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
                 .fixedSize()
+                .accessibilityLabel("Actions for \(host.displayName)")
             }
+            .frame(maxWidth: .infinity)
 
             if isExpanded, canExpand {
                 expandedDetails
@@ -4214,13 +4539,32 @@ private struct HostRow: View {
         }
         .padding(10)
         .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(Color.primary.opacity(0.045))
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.primary.opacity(hovering ? 0.065 : 0.045))
                 .overlay {
-                    RoundedRectangle(cornerRadius: 12)
-                        .strokeBorder(Color.primary.opacity(0.06))
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(
+                            statusColor == .green || snapshot.state == .checking
+                                ? Color.primary.opacity(0.06)
+                                : statusColor.opacity(0.35)
+                        )
                 }
         )
+        .onHover { hovering = $0 }
+    }
+
+    private var trailingTiming: String {
+        let value = host.isLocal ? snapshot.latencyMilliseconds : snapshot.pingMilliseconds
+        return value.map(durationLabel) ?? "–"
+    }
+
+    private var batteryLabel: String {
+        switch snapshot.batteryState ?? "" {
+        case let state where state.contains("discharging"): return "Battery"
+        case let state where state.contains("charging"): return "Charging"
+        case let state where state.contains("charged") || state.contains("full"): return "Charged"
+        default: return "Battery"
+        }
     }
 
     private var expandedDetails: some View {
@@ -4228,20 +4572,45 @@ private struct HostRow: View {
             Divider()
                 .padding(.top, 8)
 
-            HStack(spacing: 6) {
-                MetricPill(label: "Health", value: "\(healthScore)", warning: healthScore < 90)
-                if let availability {
-                    MetricPill(label: "Available", value: String(format: "%.1f%%", availability), warning: availability < 99)
+            HStack(alignment: .top, spacing: 12) {
+                FLUsageRing(label: "Disk", percent: snapshot.diskPercent, size: 40)
+                FLUsageRing(label: "Memory", percent: snapshot.memoryPercent, size: 40)
+                if let swap = snapshot.swapPercent, swap > 0 {
+                    FLUsageRing(label: "Swap", percent: swap, size: 40)
                 }
-                if let disk = snapshot.diskPercent {
-                    MetricPill(label: "Disk", value: "\(disk)%", warning: disk >= 90)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        MetricPill(label: "Health", value: "\(healthScore)", warning: healthScore < 90)
+                        if let availability {
+                            MetricPill(label: "Available", value: String(format: "%.1f%%", availability), warning: availability < 99)
+                        }
+                    }
+                    HStack(spacing: 6) {
+                        if let load = snapshot.loadAverage {
+                            MetricPill(
+                                label: "Load",
+                                value: snapshot.cpuCount.map { String(format: "%.2f / %d", load, $0) } ?? String(format: "%.2f", load),
+                                warning: snapshot.cpuCount.map { load > Double($0) } ?? false
+                            )
+                        }
+                        if let temperature = snapshot.cpuTemperatureCelsius {
+                            MetricPill(label: "CPU", value: "\(temperature)°C", warning: temperature >= 85)
+                        }
+                    }
+                    HStack(spacing: 6) {
+                        if let battery = snapshot.batteryPercent {
+                            MetricPill(
+                                label: batteryLabel,
+                                value: "\(battery)%",
+                                warning: battery <= 20 && snapshot.batteryState?.contains("charg") != true
+                            )
+                        }
+                        if let failed = snapshot.failedUnitCount, failed > 0 {
+                            MetricPill(label: "Failed units", value: "\(failed)", warning: true)
+                        }
+                    }
                 }
-                if let memory = snapshot.memoryPercent {
-                    MetricPill(label: "Memory", value: "\(memory)%", warning: memory >= 90)
-                }
-                if let load = snapshot.loadAverage {
-                    MetricPill(label: "Load", value: String(format: "%.2f", load), warning: false)
-                }
+                Spacer(minLength: 0)
             }
 
             if !host.isLocal {
@@ -4312,7 +4681,27 @@ private struct HostRow: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
+            if let forecast {
+                Label("Disk forecast: \(forecast.summary)", systemImage: "chart.line.uptrend.xyaxis")
+                    .font(.caption2)
+                    .foregroundStyle(forecast.isUrgent(withinDays: 30) ? Color.orange : Color.secondary)
+            }
 
+            if let top = snapshot.topProcess {
+                Label("Busiest process: \(top)", systemImage: "cpu")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            if snapshot.codexVersion != nil || snapshot.claudeVersion != nil {
+                Label(
+                    [snapshot.codexVersion.map { "Codex \($0)" }, snapshot.claudeVersion.map { "Claude \($0)" }]
+                        .compactMap { $0 }
+                        .joined(separator: " · "),
+                    systemImage: "terminal"
+                )
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            }
             if !snapshot.services.isEmpty {
                 VStack(spacing: 4) {
                     ForEach(snapshot.services) { service in
@@ -4320,24 +4709,36 @@ private struct HostRow: View {
                     }
                 }
             }
+            HStack(spacing: 8) {
+                Button(action: onOpenDashboard) {
+                    Label("Charts and Uptime", systemImage: "macwindow")
+                }
+                Button(action: onRunCommand) {
+                    Label("Run Command", systemImage: "terminal")
+                }
+                .disabled(snapshot.state != .online)
+                Spacer()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .padding(.top, 2)
         }
     }
 
     private var statusIcon: some View {
-        ZStack {
-            Circle()
-                .fill(statusColor.opacity(0.14))
-            Image(systemName: host.systemImage)
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(statusColor)
-        }
-        .frame(width: 34, height: 34)
-        .overlay(alignment: .bottomTrailing) {
-            Circle()
-                .fill(statusColor)
-                .frame(width: 9, height: 9)
-                .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 2))
-        }
+        Image(systemName: host.systemImage)
+            .font(.system(size: 15, weight: .medium))
+            .foregroundStyle(statusColor)
+            .frame(width: 36, height: 36)
+            .background(statusColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(alignment: .bottomTrailing) {
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 9, height: 9)
+                    .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 2))
+                    .offset(x: 2, y: 2)
+            }
+            .accessibilityHidden(true)
     }
 
     private var connectionStatus: FleetConnectionStatus {
@@ -4403,10 +4804,7 @@ private struct HostRow: View {
         case .online:
             let os = snapshot.operatingSystem ?? "Online"
             let codex = "Codex \(snapshot.codexVersion ?? "Unknown")"
-            let ping = snapshot.pingMilliseconds.map { "Ping \(durationLabel($0))" }
-            let ready = snapshot.latencyMilliseconds.map {
-                host.isLocal ? "Process \(durationLabel($0))" : "SSH \(durationLabel($0))"
-            }
+            let ready = host.isLocal ? nil : snapshot.latencyMilliseconds.map { "SSH \(durationLabel($0))" }
             var facts = [os, codex]
             let serviceAlerts = snapshot.services.filter { $0.state.needsAttention }.count
             if serviceAlerts > 0 {
@@ -4416,7 +4814,7 @@ private struct HostRow: View {
             } else {
                 facts.append(snapshot.detail)
             }
-            facts.append(contentsOf: [ping, ready].compactMap { $0 })
+            facts.append(contentsOf: [ready].compactMap { $0 })
             return facts.joined(separator: " · ")
         }
     }
@@ -4433,7 +4831,7 @@ private struct HostRow: View {
     }
 }
 
-private struct RouteResultRow: View {
+struct RouteResultRow: View {
     let result: RouteProbeResult
 
     var body: some View {
@@ -4527,6 +4925,415 @@ private extension UpdateMachineFilter {
     }
 }
 
+/// Fleet health ring plus this Mac's agent subscription quota, at the top of the Fleet tab.
+private struct FleetOverviewStrip: View {
+    @ObservedObject var model: FleetModel
+    @ObservedObject private var quotaStore = AgentQuotaStore.shared
+
+    var body: some View {
+        // Two columns keep each card readable now that there can be four subscriptions.
+        LazyVGrid(
+            columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
+            alignment: .leading,
+            spacing: 8
+        ) {
+            fleetRing
+            ForEach(quotaStore.quotas) { quota in
+                AgentQuotaCard(quota: quota, compact: true)
+            }
+        }
+        .padding(.bottom, 2)
+    }
+
+    private var total: Int { model.displayedHosts.count }
+    private var online: Int { model.displayedHosts.filter { model.snapshots[$0.id]?.state == .online }.count }
+
+    private var ringColor: Color {
+        if total == 0 { return .secondary }
+        if online < total { return online == 0 ? .red : .orange }
+        return model.attentionCount > 0 ? .orange : .green
+    }
+
+    private var fleetRing: some View {
+        HStack(spacing: 10) {
+            FLRing(fraction: Double(online) / Double(max(total, 1)), color: ringColor, lineWidth: 5) {
+                Text("\(online)")
+                    .font(.system(size: 15, weight: .semibold, design: .rounded).monospacedDigit())
+            }
+            .frame(width: 40, height: 40)
+            .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(online)/\(total) online")
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Text(model.attentionCount > 0 ? model.attentionDescription : "All healthy")
+                    .font(.caption2)
+                    .foregroundStyle(model.attentionCount > 0 ? Color.orange : Color.secondary)
+                    .lineLimit(3)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
+        .help("Online machines among the ones shown")
+    }
+}
+
+/// One agent subscription, laid out like the Linux app's card: a ring of the tightest window, the plan,
+/// one row per window with its reset time and a bar (a model's own share drawn over it), the plan's
+/// renewal, and where the reading came from when another Fleetlight made it.
+struct AgentQuotaCard: View {
+    let quota: AgentQuota
+    /// The menu-bar panel's narrow two-column grid: one line per window, reset times in the tooltip.
+    var compact = false
+
+    static func tone(_ remaining: Int?) -> Color {
+        guard let remaining else { return .secondary }
+        if remaining <= 10 { return .red }
+        if remaining <= 20 { return .orange }
+        return .green
+    }
+
+    private var rows: [AgentQuotaParser.Row] { Array(AgentQuotaParser.rows(quota.windows).prefix(4)) }
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            HStack(alignment: .center, spacing: compact ? 8 : 10) {
+                FLRing(fraction: Double(quota.remainingPercent ?? 0) / 100, color: Self.tone(quota.isAvailable ? quota.remainingPercent : nil),
+                       lineWidth: compact ? 4.5 : 5) {
+                    Text(quota.remainingPercent.map { compact ? "\($0)" : "\($0)%" } ?? "–")
+                        .font(.system(size: compact ? 12 : 11, weight: .semibold, design: .rounded).monospacedDigit())
+                }
+                .frame(width: compact ? 36 : 44, height: compact ? 36 : 44)
+                .help("Tightest remaining allowance")
+                .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: compact ? 2 : 3) {
+                    heading
+                    if quota.isAvailable && !rows.isEmpty {
+                        ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                            if compact {
+                                compactRow(row, now: context.date)
+                            } else {
+                                fullRow(row, now: context.date)
+                            }
+                        }
+                    } else if quota.codexAllowance == nil {
+                        Text(quota.detail)
+                            .font(.caption2)
+                            .foregroundStyle(Color.orange)
+                            .lineLimit(3)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let allowance = quota.codexAllowance {
+                        if let resets = allowance.resetsLeft(at: context.date) {
+                            balanceRow("Resets left", value: resets.formatted(), expiry: allowance.resetExpiry(at: context.date))
+                        }
+                        if let credits = allowance.credits {
+                            balanceRow("Credits left", value: credits.formatted(), expiry: allowance.creditExpiry(at: context.date))
+                        }
+                    }
+                    if quota.allowsRenewal, let renewal = quota.renewal {
+                        renewalLine(renewal, now: context.date)
+                    }
+                    if let source = quota.sourceName {
+                        sourceLine(source, now: context.date)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(compact ? 8 : 10)
+            .frame(maxWidth: .infinity, maxHeight: compact ? nil : .infinity, alignment: .leading)
+            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
+            .help(helpText(now: context.date))
+        }
+    }
+
+    private var heading: some View {
+        HStack(spacing: 6) {
+            Text(quota.name)
+                .font(compact ? .caption.weight(.semibold) : .callout.weight(.semibold))
+                .lineLimit(1)
+                .fixedSize()
+            if let plan = quota.plan, !plan.isEmpty {
+                Spacer(minLength: 0)
+                ViewThatFits(in: .horizontal) {
+                    ForEach(AgentQuotaParser.planWordings(plan), id: \.self) { wording in
+                        Text(compact ? wording : wording.uppercased())
+                            .font(compact ? .caption2 : .caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                }
+                .help(plan)
+            }
+        }
+    }
+
+    private func rowLabel(_ row: AgentQuotaParser.Row) -> String {
+        ([row.window.label] + row.extras.map(\.name)).joined(separator: " · ")
+    }
+
+    private func amounts(_ row: AgentQuotaParser.Row) -> String {
+        ([row.window.remainingPercent] + row.extras.map(\.remainingPercent)).map { "\($0)%" }.joined(separator: " · ")
+    }
+
+    /// The reset at three widths: with the day, with a shorter day, the countdown alone.
+    private func resetWordings(_ window: AgentQuotaWindow, now: Date) -> [String] {
+        guard let resetAt = window.resetAt, resetAt > now else { return [] }
+        let countdown = AgentQuotaParser.countdown(to: resetAt, from: now)
+        let near = resetAt.timeIntervalSince(now) < 6 * 86_400
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = near ? "EEE HH:mm" : "EEE d MMM"
+        let day = formatter.string(from: resetAt)
+        formatter.dateFormat = near ? "EEE" : "d MMM"
+        let shortDay = formatter.string(from: resetAt)
+        var kept: [String] = []
+        for text in [countdown + " · " + day, countdown + " · " + shortDay, countdown] where !kept.contains(text) { kept.append(text) }
+        return kept
+    }
+
+    private func resetHelp(_ window: AgentQuotaWindow, now: Date) -> String {
+        guard let resetAt = window.resetAt, resetAt > now else { return "Resets when it is first used" }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "EEEE d MMMM 'at' HH:mm"
+        return "Resets " + formatter.string(from: resetAt) + ", in " + AgentQuotaParser.countdown(to: resetAt, from: now)
+    }
+
+    private func fullRow(_ row: AgentQuotaParser.Row, now: Date) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+                Text(rowLabel(row))
+                    .font(.caption)
+                    .lineLimit(1)
+                    .layoutPriority(1)
+                Spacer(minLength: 4)
+                ViewThatFits(in: .horizontal) {
+                    ForEach(resetWordings(row.window, now: now), id: \.self) { text in
+                        Text(text)
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                }
+                .help(resetHelp(row.window, now: now))
+            }
+            HStack(spacing: 8) {
+                QuotaLayeredBar(row: row)
+                Text(amounts(row))
+                    .font(.caption.monospacedDigit())
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+        }
+    }
+
+    /// The window's name only: a share's name ("Claude/GPT") would not fit the panel's column, so it is in the tooltip.
+    private func compactRow(_ row: AgentQuotaParser.Row, now: Date) -> some View {
+        HStack(spacing: 5) {
+            Text(row.window.label)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize()
+            QuotaLayeredBar(row: row, minimumWidth: 18)
+            Text(amounts(row))
+                .font(.caption2.monospacedDigit())
+                .lineLimit(1)
+                .fixedSize()
+        }
+        .help(rowLabel(row) + ": " + amounts(row) + " left. " + resetHelp(row.window, now: now))
+    }
+
+    private func balanceRow(_ title: String, value: String, expiry: CodexAllowance.Expiry?) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: 4) {
+                Text(title).foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                Text(value).monospacedDigit().fontWeight(.medium)
+            }
+            .font(compact ? .caption2 : .caption)
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
+            if let expiry {
+                Text(expiry.label)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(expiry.help)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .help(expiry?.help ?? "\(title) \(value)")
+    }
+
+    private func renewalLine(_ renewal: AgentQuotaRenewal, now: Date) -> some View {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        let verb = renewal.ends ? "Plan ends" : "Plan renews"
+        formatter.dateFormat = "d MMM"
+        let short = formatter.string(from: renewal.at)
+        formatter.dateFormat = "EEEE d MMMM yyyy"
+        let long = formatter.string(from: renewal.at)
+        return HStack {
+            Spacer(minLength: 0)
+            Text("\(verb) \(renewal.estimated ? "~" : "")\(short)")
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .help("\(verb) on \(long), in \(AgentQuotaParser.countdown(to: renewal.at, from: now))"
+              + (renewal.estimated ? ". Estimated from the subscription's start date: the provider does not report the billing day." : "."))
+    }
+
+    private func sourceLine(_ source: String, now: Date) -> some View {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = Calendar.current.isDate(quota.checkedAt, inSameDayAs: now) ? "HH:mm" : "d MMM HH:mm"
+        let when = formatter.string(from: quota.checkedAt)
+        let old = now.timeIntervalSince(quota.checkedAt) > 3600
+        let wordings = ["From \(source) · \(when)", "\(source) · \(when)", "From \(source)", source]
+        return ViewThatFits(in: .horizontal) {
+            ForEach(wordings, id: \.self) { text in
+                Text(text).lineLimit(1).fixedSize()
+            }
+            Text(source).lineLimit(1).truncationMode(.middle)
+        }
+        .font(.caption2)
+        .foregroundStyle(old ? Color.orange : Color.secondary)
+    }
+
+    private func helpText(now: Date) -> String {
+        var lines: [String] = []
+        if let pool = quota.pool { lines.append(pool) }
+        lines.append(quota.isAvailable ? "\(quota.name): \(quota.detail)" : quota.detail)
+        if let resets = quota.codexAllowance?.resetsLeft(at: now) { lines.append("Available Codex rate-limit resets: \(resets)") }
+        if let credits = quota.codexAllowance?.credits { lines.append("Remaining Codex credits: \(credits.formatted())") }
+        if let source = quota.sourceName {
+            lines.append("Read by \(source)'s Fleetlight: this Mac has no working sign-in for \(quota.name). The allowance is the account's, so it is the same here.")
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
+/// One thin bar per window; a model's own share is drawn over it in the accent colour, the shorter on top
+/// (the window's own colour on top when they are level, so a full bar still reads as the window's).
+struct QuotaLayeredBar: View {
+    let row: AgentQuotaParser.Row
+    var minimumWidth: CGFloat = 30
+
+    private var layers: [(percent: Int, color: Color, isModel: Bool)] {
+        var layers = [(percent: row.window.remainingPercent, color: AgentQuotaCard.tone(row.window.remainingPercent), isModel: false)]
+        layers += row.extras.map { (percent: $0.remainingPercent, color: Color.accentColor, isModel: true) }
+        return layers.sorted { left, right in
+            left.percent == right.percent ? (left.isModel && !right.isModel) : left.percent > right.percent
+        }
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.primary.opacity(0.09))
+                ForEach(Array(layers.enumerated()), id: \.offset) { _, layer in
+                    Capsule()
+                        .fill(layer.color.gradient)
+                        .frame(width: max(layer.percent > 0 ? 3 : 0, proxy.size.width * CGFloat(min(max(layer.percent, 0), 100)) / 100))
+                }
+            }
+        }
+        .frame(minWidth: minimumWidth, maxWidth: .infinity)
+        .frame(height: 4)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(row.window.label)
+        .accessibilityValue("\(row.window.remainingPercent) percent left")
+    }
+}
+
+/// The other Fleetlight's feed address, applied when submitted rather than at every keystroke.
+private struct BorrowFeedField: View {
+    @ObservedObject var store: AgentQuotaStore
+    @State private var draft = ""
+    @State private var loaded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                TextField("Borrow readings from", text: $draft, prompt: Text("https://laptop.example.net/fleetlight/mobile-feed.json"))
+                    .onSubmit(apply)
+                Button("Apply", action: apply)
+                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines) == store.borrowFeedURL)
+            }
+            if !store.borrowFeedURL.isEmpty {
+                Text(status)
+                    .font(.caption)
+                    .foregroundStyle(store.borrowedFailure == nil ? Color.secondary : Color.orange)
+            }
+        }
+        .onAppear {
+            guard !loaded else { return }
+            loaded = true
+            draft = store.borrowFeedURL
+        }
+    }
+
+    private var status: String {
+        if let failure = store.borrowedFailure { return "Could not read it: \(failure)" }
+        guard let readAt = store.borrowedReadAt else { return "Not read yet" }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "HH:mm"
+        return "Read \(store.borrowedSource.map { "from " + $0 + " " } ?? "")at \(formatter.string(from: readAt))"
+    }
+
+    private func apply() {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        draft = text
+        if text != store.borrowFeedURL { store.borrowFeedURL = text }
+    }
+}
+
+/// Thin bar for the collapsed machine row.
+private struct MiniUsageBar: View {
+    let label: String
+    let percent: Int
+
+    private var color: Color {
+        if percent >= 90 { return .red }
+        if percent >= 75 { return .orange }
+        return Color.accentColor.opacity(0.85)
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(label)
+                .font(.system(size: 9, weight: .medium))
+                .foregroundStyle(.tertiary)
+                .fixedSize()
+            GeometryReader { proxy in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.primary.opacity(0.08))
+                    Capsule().fill(color).frame(width: max(2, proxy.size.width * CGFloat(min(max(percent, 0), 100)) / 100))
+                }
+            }
+            .frame(width: 34, height: 4)
+            Text("\(percent)%")
+                .font(.system(size: 9, weight: .medium).monospacedDigit())
+                .foregroundStyle(.tertiary)
+                .fixedSize()
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityValue("\(percent) percent used")
+    }
+}
+
 private struct SummaryPill: View {
     let label: String
     let value: String
@@ -4589,7 +5396,7 @@ private struct MetricPill: View {
     }
 }
 
-private struct NetworkDiagnosisView: View {
+struct NetworkDiagnosisView: View {
     let diagnosis: NetworkDiagnosis
 
     var body: some View {
@@ -4628,7 +5435,7 @@ private struct NetworkDiagnosisView: View {
     }
 }
 
-private struct PerformanceWarningView: View {
+struct PerformanceWarningView: View {
     let warning: PerformanceWarning
 
     var body: some View {
@@ -4650,7 +5457,7 @@ private struct PerformanceWarningView: View {
     }
 }
 
-private struct ServiceRow: View {
+struct ServiceRow: View {
     let service: ServiceSnapshot
 
     var body: some View {

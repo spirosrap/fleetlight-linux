@@ -76,7 +76,7 @@ private struct PersistedLinuxUpdateStatuses: Codable {
 enum LinuxUpdateStore {
     private static var directoryURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Fleetlight Public", isDirectory: true)
+            .appendingPathComponent("Fleetlight", isDirectory: true)
     }
 
     private static var statusURL: URL {

@@ -288,9 +288,8 @@ struct MachineEditorView: View {
             displayName: trimmedName,
             systemImage: kind == initialKind ? (existingHost?.systemImage ?? kind.systemImage) : kind.systemImage,
             isLocal: existingHost?.isLocal ?? false,
+            canWake: existingHost?.canWake ?? false,
             isFleetlightObserver: kind == .macOS && isFleetlightObserver,
-            wakeMACAddress: existingHost?.wakeMACAddress,
-            wakeBroadcastAddress: existingHost?.wakeBroadcastAddress,
             supportsCodexDesktopApp: kind != .other && monitorsDesktopApp,
             codexDesktopAppPlatform: kind != .other && monitorsDesktopApp ? kind.desktopPlatform : nil,
             supportsLinuxUpdates: kind == .linux && supportsLinuxUpdates,
@@ -544,7 +543,7 @@ private enum MachineKind: String, CaseIterable, Identifiable {
     }
     var systemImage: String {
         switch self {
-        case .macOS: "desktopcomputer"
+        case .macOS: "macmini"
         case .linux: "desktopcomputer"
         case .other: "server.rack"
         }

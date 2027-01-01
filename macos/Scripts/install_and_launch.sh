@@ -6,7 +6,7 @@ SOURCE_APP="$ROOT/dist/Fleetlight.app"
 TARGET_APP="/Applications/Fleetlight.app"
 STAGED_APP="/Applications/.Fleetlight.installing.$$"
 BACKUP_APP="/Applications/.Fleetlight.previous.$$"
-LOCK_DIR="${TMPDIR:-/tmp}/app.fleetlight.public.install.lock"
+LOCK_DIR="${TMPDIR:-/tmp}/app.fleetlight.install.lock"
 INSTALL_SWAPPED=0
 INSTALL_VERIFIED=0
 LOCK_ACQUIRED=0
@@ -101,7 +101,7 @@ if [[ "${SKIP_BUILD:-0}" == "1" ]]; then
     exit 1
   fi
 else
-  "$ROOT/Scripts/build_app.sh"
+  APP_IDENTITY="${APP_IDENTITY:-CodexBar Development}" "$ROOT/Scripts/build_app.sh"
 fi
 
 expected_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$SOURCE_APP/Contents/Info.plist")"
@@ -141,7 +141,7 @@ health_ready=0
 # cold bundle swap. Keep polling quickly, but retain a bounded rollback window.
 for (( attempt = 1; attempt <= 600; attempt++ )); do
   launched_pid="$(pgrep -x Fleetlight | head -1 || true)"
-  if [[ -n "$launched_pid" ]] && curl --silent --fail --max-time 0.5 http://127.0.0.1:8797/health \
+  if [[ -n "$launched_pid" ]] && curl --silent --fail --max-time 0.5 http://127.0.0.1:8787/health \
       | grep -Fq '"status":"ok"'; then
     health_ready=1
     break

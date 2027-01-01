@@ -161,26 +161,6 @@ private struct HistoryPeriodComparisonCacheKey: Hashable {
     let endAt: Date
 }
 
-private struct ReadOnlyUpdateProgressChange {
-    let id: String
-    let state: MobileControlJobState
-    let detail: String
-}
-
-private struct ReadOnlyUpdateSourceCounts {
-    let successful: Int
-    let failed: Int
-
-    var total: Int { successful + failed }
-
-    var state: MobileControlJobState {
-        MobileControlCheckOutcome.state(
-            successfulComponents: successful,
-            failedComponents: failed
-        )
-    }
-}
-
 private struct DesktopAppReleaseCheckTarget: Sendable {
     let host: FleetHost
     let routeAlias: String?
@@ -188,6 +168,7 @@ private struct DesktopAppReleaseCheckTarget: Sendable {
 
 @MainActor
 final class FleetModel: ObservableObject {
+    @Published private(set) var hosts: [FleetHost]
     @Published private(set) var snapshots: [String: HostSnapshot]
     @Published private(set) var historyRevision = 0
     private(set) var lastPrimaryRefreshDurationMilliseconds: Int?
@@ -206,6 +187,10 @@ final class FleetModel: ObservableObject {
     @Published private(set) var isUpdatingAllCodex = false
     @Published private(set) var codexUpdateCompletedCount = 0
     @Published private(set) var codexUpdateTotalCount = 0
+    @Published private(set) var macUpdateStages: [String: MacUpdateStage] = [:]
+    @Published private(set) var finishingMacUpdates: Set<String> = []
+    private var macUpdateChecks: Set<String> = []
+    @Published private(set) var macSoftwareUpdates: [String: (status: MacSoftwareUpdateStatus, checkedAt: Date)] = [:]
     @Published private(set) var linuxUpdateSnapshots: [String: LinuxUpdateSnapshot] = LinuxUpdateStore.loadSnapshots()
     @Published private(set) var observerStatusOutcomes: [String: ObserverStatusFetchOutcome] = [:]
     @Published private(set) var isCheckingObserverConsistency = false
@@ -225,11 +210,8 @@ final class FleetModel: ObservableObject {
     @Published private(set) var latestCodexDesktopAppRelease: CodexDesktopAppRelease?
     @Published private(set) var isCheckingCodexDesktopAppRelease = false
     @Published private(set) var codexDesktopAppReleaseCheckFailed = false
-    @Published private(set) var readOnlyUpdateCheck: MobileControlCheck?
     @Published private(set) var lastRefresh: Date?
     @Published private(set) var hiddenHostIDs: Set<String>
-    @Published private(set) var fleetConfiguration: FleetConfiguration
-    @Published private(set) var hosts: [FleetHost]
     @Published var refreshInterval: TimeInterval
     @Published var fleetStatusFilter: FleetStatusFilter
     @Published private(set) var pinnedHostIDs: Set<String>
@@ -241,6 +223,12 @@ final class FleetModel: ObservableObject {
     @Published private(set) var launchAtLoginRequiresApproval = false
     @Published private(set) var launchAtLoginFallbackActive = false
     @Published var notificationsEnabled: Bool
+    /// Seconds a new problem must last before it notifies or turns the menu-bar dots amber (AlertHoldSetting).
+    @Published private(set) var alertHoldSeconds: Int = AlertHoldSetting.normalized(
+        UserDefaults.standard.object(forKey: AlertHoldSetting.defaultsKey) as? Int
+    )
+    /// Each machine's problems still inside the alert delay, for the panel, the dashboard and the phone feed.
+    @Published private(set) var settlingProblems: [String: [HeldProblem]] = [:]
     @Published var codexUpdateAlertsEnabled: Bool
     @Published private(set) var performanceThresholds: PerformanceThresholds
     @Published private(set) var mobileControlPairedDeviceCount = 0
@@ -249,8 +237,12 @@ final class FleetModel: ObservableObject {
     )
     @Published private(set) var mobileControlJobJournalAvailable = true
     @Published private(set) var mobileControlPairingDisplay: MobileControlPairingDisplay?
+    @Published private(set) var localUpdateAudit: MobileControlCheck?
     @Published var notice: String?
+    @Published private(set) var alertSnoozes: [String: AlertSnooze] = [:]
+    let insightsCache = FleetInsightsCache()
 
+    private(set) var fleetConfiguration: FleetConfiguration
     private var started = false
     private var pollTask: Task<Void, Never>?
     private var observerHeartbeatTask: Task<Void, Never>?
@@ -260,7 +252,13 @@ final class FleetModel: ObservableObject {
     private var mobileControlCredentialCountTask: Task<Void, Never>?
     private var refreshRequestQueue = RefreshRequestQueue()
     private var linuxRefreshDeferralDepth = 0
+    /// 1 while a machine is being retried, 2 once its outage alerted (or was already open at launch).
     private var failureCounts: [String: Int] = [:]
+    private var alertHold = AlertHoldTracker()
+    /// Each machine's last check that reached it: what the phone feed shows while it is being retried.
+    private var lastOnlineSnapshots: [String: HostSnapshot] = [:]
+    /// Problems each machine's mute has hidden, reported when the mute ends if still present.
+    private var mutedAlertProblems: [String: Set<String>] = [:]
     private var performanceFailureCounts: [String: Int] = [:]
     private var historySamplesByHost: [String: [MetricSample]] = [:]
     private var historyWindowCache: [HistoryWindowCacheKey: [MetricSample]] = [:]
@@ -291,9 +289,17 @@ final class FleetModel: ObservableObject {
     private var mobileControlActiveJobID: UUID?
     private var mobileControlChecks: [MobileControlCheck] = []
     private var mobileControlActiveCheckID: UUID?
+    private var mobileControlCheckJournalAvailable = true
     private var retiredMachineIDs: Set<String>
 
     private static let codexReleaseCheckInterval: TimeInterval = 15 * 60
+    private static let linuxUpdateCheckInterval: TimeInterval = 60 * 60
+    private static let fleetDefinitionFollowInterval: TimeInterval = 5 * 60
+    private var lastFleetDefinitionFollowAt: Date?
+    private var lastFleetDefinitionFollowDetail: String?
+    private var lastAutomaticLinuxUpdateCheckAt: Date?
+    /// Linux computers whose package status and ChatGPT check this round come from the companion Fleetlight's feed.
+    private var companionLinuxCoverage: (packages: Set<String>, desktop: Set<String>) = ([], [])
     private static let failedCodexReleaseRetryInterval: TimeInterval = 5 * 60
     private static let freshSSHValidationInterval: TimeInterval = 10 * 60
     private static let failedLinuxUpdateRecheckInterval: TimeInterval = 15 * 60
@@ -306,23 +312,28 @@ final class FleetModel: ObservableObject {
             .intersection(storedRetiredIDs)
         let filteredConfiguration = FleetConfiguration(
             version: configurationResult.configuration.version,
-            hosts: configurationResult.configuration.hosts.filter { !storedRetiredIDs.contains($0.id) }
+            hosts: configurationResult.configuration.hosts.filter { !storedRetiredIDs.contains($0.id) },
+            primaryObserverID: configurationResult.configuration.primaryObserverID
         )
-        let safeConfiguration = filteredConfiguration.validationErrors.isEmpty
-            ? filteredConfiguration
-            : FleetConfiguration.default
+        let safeConfiguration: FleetConfiguration
+        if filteredConfiguration.validationErrors.isEmpty {
+            safeConfiguration = filteredConfiguration
+        } else {
+            safeConfiguration = FleetConfiguration(
+                hosts: FleetConfiguration.default.hosts.filter { !storedRetiredIDs.contains($0.id) }
+            )
+        }
         fleetConfiguration = safeConfiguration
         let resolvedHosts = FleetHost.resolvingLocalHost(in: safeConfiguration.hosts)
         hosts = resolvedHosts
         snapshots = Dictionary(uniqueKeysWithValues: resolvedHosts.map { ($0.id, HostSnapshot()) })
         let mobileControlJournal = MobileControlJobStore.load()
         mobileControlJobs = mobileControlJournal.jobs
+        mobileControlJobJournalAvailable = mobileControlJournal.isAvailable
         let mobileControlCheckJournal = MobileControlCheckStore.load()
         mobileControlChecks = mobileControlCheckJournal.checks
-        let controlJournalsAvailable = mobileControlJournal.isAvailable
-            && mobileControlCheckJournal.isAvailable
-        mobileControlJobJournalAvailable = controlJournalsAvailable
-        if !controlJournalsAvailable {
+        mobileControlCheckJournalAvailable = mobileControlCheckJournal.isAvailable
+        if !mobileControlJournal.isAvailable {
             mobileControlCommandAuthorityEnabled = false
             UserDefaults.standard.set(false, forKey: "mobileControlCommandAuthorityEnabled")
         }
@@ -352,6 +363,16 @@ final class FleetModel: ObservableObject {
         }
         codexDesktopAppReleaseCheckedAt = UserDefaults.standard.object(forKey: "codexDesktopAppReleaseCheckedAt") as? Date
         codexDesktopAppReleaseCheckFailed = UserDefaults.standard.bool(forKey: "codexDesktopAppReleaseCheckFailed")
+        let configuredHostIDs = Set(resolvedHosts.map(\.id))
+        hiddenHostIDs.formIntersection(configuredHostIDs)
+        pinnedHostIDs.formIntersection(configuredHostIDs)
+        let retainedLinuxSnapshots = linuxUpdateSnapshots.filter { configuredHostIDs.contains($0.key) }
+        if retainedLinuxSnapshots.count != linuxUpdateSnapshots.count {
+            linuxUpdateSnapshots = retainedLinuxSnapshots
+            LinuxUpdateStore.saveSnapshots(retainedLinuxSnapshots)
+        }
+        UserDefaults.standard.set(Array(hiddenHostIDs).sorted(), forKey: "hiddenHostIDs")
+        UserDefaults.standard.set(Array(pinnedHostIDs).sorted(), forKey: "pinnedHostIDs")
         let retiredNotice = retiredIDsInFile.isEmpty
             ? nil
             : "Ignored retired machine IDs in fleet.json: \(retiredIDsInFile.sorted().joined(separator: ", "))"
@@ -359,6 +380,12 @@ final class FleetModel: ObservableObject {
             .compactMap { $0 }
             .joined(separator: " ")
         if notice?.isEmpty == true { notice = nil }
+        alertSnoozes = AlertSnoozePolicy.pruned(
+            UserDefaults.standard.data(forKey: "alertSnoozes")
+                .flatMap { try? JSONDecoder().decode([String: AlertSnooze].self, from: $0) } ?? [:],
+            knownHostIDs: configuredHostIDs,
+            now: Date()
+        )
         restoreCodexUpdateBatch()
         restoreLinuxUpdateBatch()
         reconcileInterruptedMobileControlJobs()
@@ -378,16 +405,51 @@ final class FleetModel: ObservableObject {
         FleetAttentionAnalyzer.summarize(
             hosts: visibleHosts,
             snapshots: snapshots,
-            thresholds: performanceThresholds
+            thresholds: performanceThresholds,
+            settling: settlingKeys
         )
+    }
+
+    /// Problem keys per machine that have not lasted the alert delay yet.
+    var settlingKeys: [String: Set<String>] {
+        settlingProblems.mapValues { Set($0.map(\.key)) }
+    }
+
+    /// One muted line for a machine whose trouble is not alerting yet: being retried, or problems settling.
+    func holdNote(for hostID: String, now: Date = Date()) -> String? {
+        guard let settling = settlingProblems[hostID], !settling.isEmpty else { return nil }
+        if let away = settling.first(where: { $0.key == AlertProblem.unreachableKey }) {
+            return AlertHoldWording.retrying(since: away.since)
+        }
+        return AlertHoldWording.watching(settling, now: now)
+    }
+
+    func setAlertHoldSeconds(_ seconds: Int) {
+        guard AlertHoldSetting.choices.contains(seconds) else { return }
+        alertHoldSeconds = seconds
+        alertHold.holdSeconds = seconds
+        UserDefaults.standard.set(seconds, forKey: AlertHoldSetting.defaultsKey)
+        notice = seconds == 0 ? "Problems alert right away" : "Problems alert once they last \(AlertHoldSetting.label(seconds).lowercased())"
     }
 
     var attentionCount: Int {
         attentionSummary.uniqueAttentionCount
     }
 
+    /// The menu-bar icon leaves out machines whose alerts are muted, so planned
+    /// maintenance does not keep the status item lit. The panel still lists them.
+    var menuAttentionSummary: FleetAttentionSummary {
+        let now = Date()
+        return FleetAttentionAnalyzer.summarize(
+            hosts: visibleHosts.filter { !AlertSnoozePolicy.isActive(alertSnoozes[$0.id], now: now) },
+            snapshots: snapshots,
+            thresholds: performanceThresholds,
+            settling: settlingKeys
+        )
+    }
+
     var menuStatusText: String? {
-        attentionSummary.compactDescription
+        menuAttentionSummary.compactDescription
     }
 
     var onlineCount: Int {
@@ -515,6 +577,34 @@ final class FleetModel: ObservableObject {
         }
     }
 
+    /// A computer's release and what waits to be installed on its operating system: the Linux Fleetlight's reading
+    /// while its feed is fresh (it checks every computer, Macs included), otherwise this Mac's own.
+    func systemUpdate(for host: FleetHost) -> SystemUpdateInfo? {
+        let snapshot = snapshots[host.id] ?? HostSnapshot()
+        let release = snapshot.operatingSystemRelease
+        if snapshot.state == .online, snapshot.operatingSystem == "Darwin", let stage = macUpdateStages[host.id] {
+            return stage.systemUpdate(checkedAt: Date(timeIntervalSince1970: stage.timestamp))
+        }
+        if let companion = AgentQuotaStore.shared.companionSoftware, let generatedAt = companion.generatedAt,
+           (-300..<CompanionLinuxStatus.feedMaxAge).contains(Date().timeIntervalSince1970 - generatedAt),
+           let row = companion.hosts.first(where: { $0.id == host.id }), var system = row.system {
+            if system.release == nil { system.release = release }
+            return system
+        }
+        guard snapshot.state == .online else { return nil }
+        switch snapshot.operatingSystem {
+        case "Darwin":
+            let reading = macSoftwareUpdates[host.id]
+            return SystemUpdateInfo.mac(release: release, status: reading?.status, checkedAt: reading?.checkedAt)
+        case "Linux":
+            let presentation = linuxUpdatePresentation(for: host)
+            return SystemUpdateInfo.linux(release: release, snapshot: presentation.packageSnapshot,
+                                          restartRequired: presentation.canRestart)
+        default:
+            return nil
+        }
+    }
+
     func linuxUpdatePresentation(for host: FleetHost) -> LinuxUpdatePresentation {
         LinuxUpdatePresentationResolver.resolve(
             hostSnapshot: snapshots[host.id],
@@ -597,12 +687,12 @@ final class FleetModel: ObservableObject {
     }
 
     private var isAnyUpdateOperationRunningExceptMobileControl: Bool {
-        isRunningReadOnlyUpdateCheck || isValidatingRoutes || isAnyCodexUpdateRunning || isCheckingCodexRelease || isCheckingCodexDesktopAppRelease || isCheckingLinuxUpdates || isCheckingLinuxRestartRequirements || isCheckingObserverConsistency || isUpdatingLinux || isRestartingLinux
+        isLocalUpdateAuditRunning || isValidatingRoutes || isAnyCodexUpdateRunning || isCheckingCodexRelease || isCheckingCodexDesktopAppRelease || isCheckingLinuxUpdates || isCheckingLinuxRestartRequirements || isCheckingObserverConsistency || isUpdatingLinux || isRestartingLinux
     }
 
     private var isCodexUpdateExecutionBlocked: Bool {
         mobileControlActiveCheckID != nil
-            || isRunningReadOnlyUpdateCheck
+            || isLocalUpdateAuditRunning
             || isValidatingRoutes
             || isCheckingCodexRelease
             || isCheckingCodexDesktopAppRelease
@@ -613,28 +703,55 @@ final class FleetModel: ObservableObject {
             || isRestartingLinux
     }
 
-    var isRunningReadOnlyUpdateCheck: Bool {
-        readOnlyUpdateCheck?.state.isTerminal == false
+    var isAnyUpdateOperationRunning: Bool {
+        isRefreshQueued
+            || mobileControlActiveJobID != nil
+            || mobileControlActiveCheckID != nil
+            || isLocalUpdateAuditRunning
+            || isAnyUpdateOperationRunningExceptMobileControl
     }
 
-    var readOnlyUpdateCheckStatusText: String? {
-        guard let check = readOnlyUpdateCheck else { return nil }
-        if check.state == .running,
-           let item = check.progress?.first(where: { $0.state == MobileControlJobState.running.rawValue }) {
-            return "\(item.name) · \(item.detail)"
+    var isCheckingAllUpdates: Bool {
+        isLocalUpdateAuditRunning || mobileControlActiveCheckID != nil
+    }
+
+    private var isLocalUpdateAuditRunning: Bool {
+        localUpdateAudit.map { !$0.state.isTerminal } == true
+    }
+
+    private var isLinuxRefreshBlocked: Bool {
+        linuxRefreshDeferralDepth > 0 || isCheckingLinuxUpdates || isCheckingLinuxRestartRequirements || isUpdatingLinux || isRestartingLinux
+    }
+
+    var isManualRefreshDisabled: Bool {
+        isRefreshQueued
+            || mobileControlActiveJobID != nil
+            || mobileControlActiveCheckID != nil
+            || isLocalUpdateAuditRunning
+            || isAnyCodexUpdateRunning
+            || isCheckingObserverConsistency
+            || isCheckingCodexRelease
+            || isCheckingCodexDesktopAppRelease
+            || (!isLinuxRefreshBlocked && (isRefreshing || isValidatingRoutes || !refreshingHostIDs.isEmpty))
+    }
+
+    var localUpdateAuditStatusText: String? {
+        guard let audit = localUpdateAudit else { return nil }
+        if !audit.state.isTerminal {
+            return audit.detail
         }
-        switch check.state {
+        switch audit.state {
         case .succeeded: return "All checks completed"
         case .partial: return "Some checks couldn’t complete"
         case .failed: return "No checks completed"
-        case .queued, .running: return check.detail
+        case .queued, .running: return audit.detail
         }
     }
 
-    var readOnlyUpdateCheckStatusLabel: String {
-        guard let check = readOnlyUpdateCheck else { return "" }
-        let timestamp = check.finishedAt?.formatted(date: .omitted, time: .shortened)
-        switch check.state {
+    var localUpdateAuditStatusLabel: String {
+        guard let audit = localUpdateAudit else { return "" }
+        let timestamp = audit.finishedAt?.formatted(date: .omitted, time: .shortened)
+        switch audit.state {
         case .queued: return "Queued"
         case .running: return "Checking"
         case .partial:
@@ -644,30 +761,9 @@ final class FleetModel: ObservableObject {
         }
     }
 
-    var isAnyUpdateOperationRunning: Bool {
-        isRefreshQueued
-            || mobileControlActiveJobID != nil
-            || mobileControlActiveCheckID != nil
-            || isAnyUpdateOperationRunningExceptMobileControl
-    }
-
-    private var isLinuxRefreshBlocked: Bool {
-        linuxRefreshDeferralDepth > 0 || isCheckingLinuxUpdates || isCheckingLinuxRestartRequirements || isUpdatingLinux || isRestartingLinux
-    }
-
-    var isManualRefreshDisabled: Bool {
-        isRunningReadOnlyUpdateCheck
-            || isRefreshQueued
-            || mobileControlActiveJobID != nil
-            || isAnyCodexUpdateRunning
-            || isCheckingObserverConsistency
-            || isCheckingCodexRelease
-            || isCheckingCodexDesktopAppRelease
-            || (!isLinuxRefreshBlocked && (isRefreshing || isValidatingRoutes || !refreshingHostIDs.isEmpty))
-    }
-
     var codexUpdateCenterStatusText: String {
         if isUpdatingAllCodex { return "Updating CLI first, then desktop apps" }
+        if isCheckingAllUpdates { return "Checking installed versions, release feeds, and Linux packages…" }
         if isCheckingCodexRelease || isCheckingCodexDesktopAppRelease {
             return "Checking CLI and desktop app releases…"
         }
@@ -691,7 +787,7 @@ final class FleetModel: ObservableObject {
         if latestCodexVersion != nil, codexDesktopAppReleaseSourcesReady, hasCheckedUpdateTarget {
             return "No updates on checked machines"
         }
-        return "Check both release feeds"
+        return "Run a fresh read-only update check"
     }
 
     var codexFleetVersionSummary: CodexFleetVersionSummary {
@@ -871,6 +967,8 @@ final class FleetModel: ObservableObject {
         if serviceOrResourceAlertCount > 0 {
             parts.append("\(serviceOrResourceAlertCount) service/resource alert\(serviceOrResourceAlertCount == 1 ? "" : "s")")
         }
+        let restarts = attentionSummary.restartCount
+        if restarts > 0 { parts.append("\(restarts) restart\(restarts == 1 ? "" : "s") required") }
         return parts.isEmpty ? "All visible machines are healthy" : parts.joined(separator: " · ")
     }
 
@@ -919,13 +1017,6 @@ final class FleetModel: ObservableObject {
             : "\(milliseconds) ms"
     }
 
-    var menuSymbol: String {
-        if isRefreshing && lastRefresh == nil { return "network" }
-        if attentionCount > 0 { return "exclamationmark.triangle.fill" }
-        if visibleHosts.allSatisfy({ snapshots[$0.id]?.state == .online }) { return "circle.grid.2x2.fill" }
-        return "circle.grid.2x2"
-    }
-
     func start() async {
         guard !started else { return }
         started = true
@@ -959,6 +1050,9 @@ final class FleetModel: ObservableObject {
             self?.mobileControlPairedDeviceCount = count
         }
         scheduleObserverHeartbeat()
+        DashboardWindowPresenter.shared.registerScriptingHook(model: self)
+        AgentQuotaStore.shared.start()
+        FleetWatchStore.shared.start(model: self)
         let startupStartedAt = DispatchTime.now().uptimeNanoseconds
         reconcileLaunchAtLoginOnStartup()
         let historyIndexTask = Task.detached(priority: .utility) {
@@ -1003,39 +1097,33 @@ final class FleetModel: ObservableObject {
     }
 
     func requestRefreshAll() async {
-        guard !isRunningReadOnlyUpdateCheck else {
-            notice = "Wait for the read-only update check to finish"
-            return
-        }
-        guard mobileControlActiveCheckID == nil else {
-            notice = "Wait for the live update check to finish"
-            return
-        }
+        let releaseCheckInProgress = isCheckingCodexRelease || isCheckingCodexDesktopAppRelease
         guard mobileControlActiveJobID == nil else {
             notice = "Wait for the Android-requested fleet operation to finish"
             return
         }
-        let releaseCheckInProgress = isCheckingCodexRelease || isCheckingCodexDesktopAppRelease
         guard !isAnyCodexUpdateRunning, !isCheckingObserverConsistency else {
             notice = "Wait for the current fleet operation to finish"
             return
         }
-        if !isLinuxRefreshBlocked, !releaseCheckInProgress,
+        if !isLinuxRefreshBlocked, !isCheckingAllUpdates, !releaseCheckInProgress,
            isRefreshing || isValidatingRoutes || !refreshingHostIDs.isEmpty {
             notice = "A fleet refresh is already running"
             return
         }
 
-        switch refreshRequestQueue.request(isBlocked: isLinuxRefreshBlocked || releaseCheckInProgress) {
+        switch refreshRequestQueue.request(
+            isBlocked: isLinuxRefreshBlocked || isCheckingAllUpdates || releaseCheckInProgress
+        ) {
         case .startNow:
             isRefreshQueued = refreshRequestQueue.isQueued
             _ = await refreshAll()
         case .queued:
             isRefreshQueued = true
-            notice = "Refresh queued · it will run automatically after Linux work finishes"
+            notice = "Refresh queued · it will run automatically after the current check finishes"
             await ActivityLogger.shared.append(
                 event: "refresh-queued",
-                detail: "Waiting for Linux maintenance to finish"
+                detail: "Waiting for the current read-only check or Linux maintenance to finish"
             )
         case .alreadyQueued:
             isRefreshQueued = true
@@ -1070,8 +1158,7 @@ final class FleetModel: ObservableObject {
     }
 
     private func runQueuedRefreshIfReady() async {
-        let isBlocked = isRunningReadOnlyUpdateCheck
-            || mobileControlActiveCheckID != nil
+        let isBlocked = isCheckingAllUpdates
             || mobileControlActiveJobID != nil
             || isAnyCodexUpdateRunning
             || isCheckingObserverConsistency
@@ -1119,19 +1206,17 @@ final class FleetModel: ObservableObject {
         publishFeed: Bool = true,
         allowingCodexUpdateOperation: Bool = false
     ) async -> Bool {
-        guard MobileControlRefreshOwnership.permits(
-            activeCheckId: mobileControlActiveCheckID,
-            requestedCheckId: mobileControlCheckID
-        ), (mobileControlActiveJobID == nil || allowingCodexUpdateOperation),
-           (!isRunningReadOnlyUpdateCheck || !publishFeed),
-           !isCheckingCodexRelease,
+        guard mobileControlActiveCheckID == nil || mobileControlActiveCheckID == mobileControlCheckID,
+              (mobileControlActiveJobID == nil || allowingCodexUpdateOperation),
+              (!isLocalUpdateAuditRunning || !publishFeed),
+              !isCheckingCodexRelease,
               !isCheckingCodexDesktopAppRelease,
               (allowingCodexUpdateOperation || !isAnyCodexUpdateRunning),
               !isCheckingObserverConsistency,
               !isRefreshing,
-           !isValidatingRoutes,
-           refreshingHostIDs.isEmpty,
-           !isLinuxRefreshBlocked else { return false }
+              !isValidatingRoutes,
+              refreshingHostIDs.isEmpty,
+              !isLinuxRefreshBlocked else { return false }
         let refreshStartedAt = DispatchTime.now().uptimeNanoseconds
         isRefreshing = true
         notice = nil
@@ -1145,9 +1230,7 @@ final class FleetModel: ObservableObject {
         let codexReleaseTask: Task<String?, Never>?
         if shouldCheckCodexRelease {
             isCheckingCodexRelease = true
-            codexReleaseTask = Task {
-                await Self.fetchLatestCodexRelease(bypassCaches: forceReleaseChecks)
-            }
+            codexReleaseTask = Task { await Self.fetchLatestCodexRelease() }
         } else {
             codexReleaseTask = nil
         }
@@ -1159,10 +1242,12 @@ final class FleetModel: ObservableObject {
             Date().timeIntervalSince($0) >= appReleaseRetryInterval
         } ?? true))
         // Linux package candidates are not part of the lightweight host probe.
-        // Without this separate cadence, their last release result survives every
-        // normal refresh until somebody explicitly runs Check All.
+        // Recheck them on the release cadence so normal refreshes do not retain
+        // a stale candidate until somebody explicitly runs Check All.
+        updateCompanionLinuxCoverage()
         let linuxDesktopAppReleaseHosts = codexDesktopAppHosts.filter {
             $0.codexDesktopAppUpdateProvider?.isLinuxPackageProvider == true
+                && (forceReleaseChecks || !companionLinuxCoverage.desktop.contains($0.id))
         }
         let shouldCheckLinuxDesktopAppRelease = !linuxDesktopAppReleaseHosts.isEmpty && (
             forceReleaseChecks || linuxDesktopAppReleaseHosts.contains { host in
@@ -1175,9 +1260,7 @@ final class FleetModel: ObservableObject {
             isCheckingCodexDesktopAppRelease = true
         }
         if shouldCheckAppRelease {
-            appReleaseTask = Task {
-                await Self.fetchLatestCodexDesktopAppRelease(bypassCaches: forceReleaseChecks)
-            }
+            appReleaseTask = Task { await Self.fetchLatestCodexDesktopAppRelease() }
         } else {
             appReleaseTask = nil
             if macOSCodexDesktopAppHosts.isEmpty {
@@ -1214,6 +1297,7 @@ final class FleetModel: ObservableObject {
                     previous: previous
                 )
                 snapshots[alias] = snapshot
+                scheduleMacSoftwareUpdateCheck(for: host)
                 refreshingHostIDs.remove(alias)
                 if firstHostReadyMilliseconds == nil {
                     firstHostReadyMilliseconds = Self.elapsedMilliseconds(since: refreshStartedAt)
@@ -1245,9 +1329,11 @@ final class FleetModel: ObservableObject {
         if let codexReleaseTask {
             applyCodexReleaseResult(await codexReleaseTask.value)
         }
+        await applyCompanionLinuxStatus()
         if shouldCheckLinuxDesktopAppRelease {
             _ = await refreshLinuxCodexDesktopAppReleaseChecksAfterLinuxMetadata(
-                startedAt: Date()
+                startedAt: Date(),
+                excluding: forceReleaseChecks ? [] : companionLinuxCoverage.desktop
             )
         }
         if let appReleaseTask {
@@ -1256,6 +1342,7 @@ final class FleetModel: ObservableObject {
             isCheckingCodexDesktopAppRelease = false
         }
         await reconcileCodexUpdateFailuresVerifiedCurrent()
+        await reconcileCodexUpdateResultSuperseded()
         await postCodexUpdateAlertsIfNeeded()
         let historyBatch = await MetricHistoryStore.shared.append(snapshots: snapshots)
         appendHistoryBatch(historyBatch)
@@ -1264,12 +1351,191 @@ final class FleetModel: ObservableObject {
         if publishFeed { publishMobileFeed() }
         isRefreshing = false
         let coldValidationStarted = shouldValidateFreshSSH && startFreshSSHValidation()
+        scheduleAutomaticLinuxUpdateCheckIfNeeded()
+        followPrimaryFleetDefinitionIfNeeded()
         await ActivityLogger.shared.append(
             event: "refresh-performance",
             detail: "first=\(firstHostReadyMilliseconds ?? 0)ms; primary=\(lastPrimaryRefreshDurationMilliseconds ?? 0)ms; total=\(lastRefreshDurationMilliseconds ?? 0)ms; hosts=\(hosts.count); coldValidationStarted=\(coldValidationStarted)"
         )
         scheduleQueuedRefreshIfNeeded()
         return true
+    }
+
+    /// Linux package status used to refresh only on demand, so the mobile feed could carry
+    /// counts that were weeks old. Re-run the read-only check about once an hour, after a
+    /// fleet refresh, whenever any Linux machine's package data is older than that.
+    private func scheduleAutomaticLinuxUpdateCheckIfNeeded() {
+        // Computers the companion Fleetlight checks every 15 minutes are not refreshed from here as well.
+        let targets = linuxUpdateHosts.filter { !companionLinuxCoverage.packages.contains($0.id) }
+        guard !targets.isEmpty,
+              started,
+              mobileControlActiveCheckID == nil,
+              mobileControlActiveJobID == nil,
+              !isAnyUpdateOperationRunning,
+              !isValidatingRoutes else { return }
+        if let lastAttempt = lastAutomaticLinuxUpdateCheckAt,
+           Date().timeIntervalSince(lastAttempt) < Self.linuxUpdateCheckInterval {
+            return
+        }
+        let stale = targets.contains { host in
+            guard let checkedAt = linuxUpdateSnapshots[host.id]?.checkedAt else { return true }
+            return Date().timeIntervalSince(checkedAt) >= Self.linuxUpdateCheckInterval
+        }
+        guard stale else { return }
+        lastAutomaticLinuxUpdateCheckAt = Date()
+        let targetIDs = Set(targets.map(\.id))
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.checkLinuxUpdates(onlyHostIDs: targetIDs)
+            await ActivityLogger.shared.append(
+                event: "linux-update-auto-check",
+                detail: LinuxUpdateSummaryText.checkCompletion(for: self.linuxUpdateSummary)
+            )
+        }
+    }
+
+
+    // MARK: - Following a primary observer's fleet definition
+
+    /// The observer whose fleet.json this Mac copies, when fleet.json names a primary and it is
+    /// not this Mac. Primaries and single-observer fleets return nil.
+    var followedPrimaryObserver: FleetHost? {
+        guard let primaryID = fleetConfiguration.primaryObserverID,
+              let primary = hosts.first(where: { $0.id == primaryID }),
+              !primary.isLocal else { return nil }
+        return primary
+    }
+
+    private func followedFleetDefinitionEditFailure() -> String? {
+        guard let primary = followedPrimaryObserver else { return nil }
+        return machineConfigurationFailure(
+            "This Mac follows \(primary.displayName)'s machine list; change machines on \(primary.displayName) and they will be copied here"
+        )
+    }
+
+    /// Two observers that each keep a hand-edited fleet.json drift apart (2026-10-09: one still
+    /// watched Docker and Samba on a machine the other had trimmed, so the phone showed an alert
+    /// that depended on which observer answered first). A secondary now copies the primary's
+    /// fleet.json over SSH every few minutes, so there is exactly one place to edit machines.
+    private func followPrimaryFleetDefinitionIfNeeded() {
+        guard let primary = followedPrimaryObserver,
+              started,
+              mobileControlActiveCheckID == nil,
+              mobileControlActiveJobID == nil else { return }
+        if let lastAttempt = lastFleetDefinitionFollowAt,
+           Date().timeIntervalSince(lastAttempt) < Self.fleetDefinitionFollowInterval {
+            return
+        }
+        lastFleetDefinitionFollowAt = Date()
+        let routeAlias = snapshots[primary.id]?.routeAlias ?? primary.routes.first?.alias
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let result = await Self.fetchFleetDefinition(host: primary, routeAlias: routeAlias)
+            await self.applyFollowedFleetDefinition(result, from: primary)
+        }
+    }
+
+    nonisolated private static func fetchFleetDefinition(
+        host: FleetHost,
+        routeAlias: String?
+    ) async -> CommandResult {
+        guard let routeAlias else {
+            return CommandResult(
+                exitCode: -1,
+                stdout: "",
+                stderr: "No SSH route configured",
+                elapsedMilliseconds: 0,
+                timedOut: false
+            )
+        }
+        let command = "cat \"$HOME/Library/Application Support/Fleetlight/fleet.json\""
+        return await CommandRunner.runAsync(
+            executable: "/usr/bin/ssh",
+            arguments: SSHCommandArguments.build(
+                routeAlias: routeAlias,
+                command: command,
+                connectTimeout: 5,
+                serverAliveInterval: 15,
+                serverAliveCountMax: 2
+            ),
+            timeout: 20
+        )
+    }
+
+    private func applyFollowedFleetDefinition(_ result: CommandResult, from primary: FleetHost) async {
+        func report(_ detail: String, event: String = "fleet-definition-follow") async {
+            guard detail != lastFleetDefinitionFollowDetail else { return }
+            lastFleetDefinitionFollowDetail = detail
+            await ActivityLogger.shared.append(event: event, host: primary.id, detail: detail)
+        }
+        guard result.exitCode == 0, !result.timedOut else {
+            let reason = result.timedOut ? "timed out" : result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            await report("fetch failed: \(String(reason.prefix(160)))", event: "fleet-definition-follow-failed")
+            return
+        }
+        guard let data = result.stdout.data(using: .utf8), !data.isEmpty, data.count <= 256 * 1024,
+              let fetched = try? JSONDecoder().decode(FleetConfiguration.self, from: data) else {
+            await report("primary fleet.json could not be decoded", event: "fleet-definition-follow-failed")
+            return
+        }
+        let errors = fetched.validationErrors
+        guard errors.isEmpty else {
+            await report("primary fleet.json is invalid: \(errors.joined(separator: "; "))", event: "fleet-definition-follow-failed")
+            return
+        }
+        guard fetched.primaryObserverID == primary.id else {
+            await report("primary fleet.json does not name \(primary.id) as primary; not following", event: "fleet-definition-follow-failed")
+            return
+        }
+        guard let localID = hosts.first(where: \.isLocal)?.id,
+              fetched.hosts.contains(where: { $0.id == localID }) else {
+            await report("primary fleet.json no longer lists this Mac; not following", event: "fleet-definition-follow-failed")
+            return
+        }
+        guard fetched != fleetConfiguration else {
+            await report("in sync · \(fetched.hosts.count) machines")
+            return
+        }
+        guard canModifyMachineConfiguration else { return } // picked up on a later cycle
+        let reused = Set(fetched.hosts.map(\.id)).intersection(retiredMachineIDs)
+        if !reused.isEmpty {
+            // The primary re-added these deliberately; their retained history stays attached.
+            retiredMachineIDs.subtract(reused)
+            UserDefaults.standard.set(Array(retiredMachineIDs).sorted(), forKey: "retiredMachineIDs")
+        }
+        let changes = Self.describeFleetDefinitionChanges(from: fleetConfiguration, to: fetched)
+        if let failure = saveAndApplyFleetConfiguration(fetched, successNotice: "Followed \(primary.displayName): \(changes)") {
+            await report("apply failed: \(failure)", event: "fleet-definition-follow-failed")
+        } else {
+            await report("applied: \(changes)", event: "fleet-definition-followed")
+        }
+    }
+
+    nonisolated private static func describeFleetDefinitionChanges(
+        from previous: FleetConfiguration,
+        to next: FleetConfiguration
+    ) -> String {
+        let previousByID = Dictionary(uniqueKeysWithValues: previous.hosts.map { ($0.id, $0) })
+        let nextByID = Dictionary(uniqueKeysWithValues: next.hosts.map { ($0.id, $0) })
+        let added = next.hosts.filter { previousByID[$0.id] == nil }.map(\.displayName)
+        let removed = previous.hosts.filter { nextByID[$0.id] == nil }.map(\.displayName)
+        let changed = next.hosts.filter { host in
+            guard let before = previousByID[host.id] else { return false }
+            return before != host
+        }.map(\.displayName)
+        var parts: [String] = []
+        if !added.isEmpty { parts.append("added \(added.joined(separator: ", "))") }
+        if !removed.isEmpty { parts.append("removed \(removed.joined(separator: ", "))") }
+        if !changed.isEmpty { parts.append("updated \(changed.joined(separator: ", "))") }
+        if previous.primaryObserverID != next.primaryObserverID { parts.append("primary observer changed") }
+        return parts.isEmpty ? "no machine changes" : parts.joined(separator: "; ")
+    }
+
+    /// The machine's configured name for everything published to the phone. The Mac UI relabels
+    /// its own machine "This Mac", which on a phone reading two observers meant two different
+    /// machines both called "This Mac".
+    private func feedDisplayName(for host: FleetHost) -> String {
+        fleetConfiguration.hosts.first(where: { $0.id == host.id })?.displayName ?? host.displayName
     }
 
     @discardableResult
@@ -1410,6 +1676,10 @@ final class FleetModel: ObservableObject {
         var snapshotsChanged = false
         for (hostID, rebootRequired, restartCheckedAt) in results {
             let cached = reconciledSnapshots[hostID] ?? LinuxUpdateSnapshot()
+            guard restartCheckedAt >= (cached.restartCheckedAt ?? .distantPast) else { continue }
+            if snapshots[hostID]?.state == .online, snapshots[hostID]?.linuxRestartRequired != rebootRequired {
+                snapshots[hostID]?.linuxRestartRequired = rebootRequired
+            }
             let updated = cached.replacingRebootRequired(rebootRequired, checkedAt: restartCheckedAt)
             if updated != cached {
                 reconciledSnapshots[hostID] = updated
@@ -1421,14 +1691,14 @@ final class FleetModel: ObservableObject {
                 await ActivityLogger.shared.append(
                     event: "linux-restart-requirement-detected",
                     host: hostID,
-                    detail: "Live reboot flag is present"
+                    detail: "Live check confirms a restart is required"
                 )
             } else {
                 clearedHostIDs.insert(hostID)
                 await ActivityLogger.shared.append(
                     event: "linux-restart-requirement-cleared",
                     host: hostID,
-                    detail: "Live reboot flag is no longer present"
+                    detail: "Live check confirms a restart is no longer required"
                 )
             }
         }
@@ -1537,9 +1807,77 @@ final class FleetModel: ObservableObject {
         }
     }
 
+    /// The Linux Fleetlight's readings, while its feed is fresh enough to stand in for this Mac's own checks.
+    private var freshCompanionLinux: CompanionLinuxStatus? {
+        guard let status = AgentQuotaStore.shared.companionLinux, status.isFresh(now: Date()) else { return nil }
+        return status
+    }
+
+    /// Which Linux computers the companion Fleetlight has a usable reading for right now. Those are not
+    /// checked from this Mac automatically; a computer it has no fresh reading for still is.
+    private func updateCompanionLinuxCoverage() {
+        guard let companion = freshCompanionLinux else {
+            companionLinuxCoverage = ([], [])
+            return
+        }
+        let now = Date()
+        let packages = linuxUpdateHosts.filter {
+            companion.packageSnapshot(for: $0.id, previous: linuxUpdateSnapshots[$0.id], now: now) != nil
+        }
+        let desktop = codexDesktopAppHosts.filter {
+            $0.codexDesktopAppUpdateProvider?.isLinuxPackageProvider == true
+                && companion.desktopOutcome(for: $0.id, now: now) != nil
+        }
+        companionLinuxCoverage = (Set(packages.map(\.id)), Set(desktop.map(\.id)))
+    }
+
+    /// Shows the companion Fleetlight's package and ChatGPT readings where they are newer than this Mac's own,
+    /// or where this Mac's own last check failed.
+    private func applyCompanionLinuxStatus() async {
+        updateCompanionLinuxCoverage()
+        guard let companion = freshCompanionLinux else { return }
+        let now = Date()
+        if !isCheckingLinuxUpdates, !isUpdatingLinux, !isRestartingLinux {
+            var changed = Set<String>()
+            for host in linuxUpdateHosts {
+                let previous = linuxUpdateSnapshots[host.id]
+                guard previous?.state != .checking, previous?.state != .offline,
+                      let snapshot = companion.packageSnapshot(for: host.id, previous: previous, now: now),
+                      snapshot != previous else { continue }
+                let newer = (snapshot.checkedAt ?? .distantPast) > (previous?.checkedAt ?? .distantPast)
+                let mineFailed = previous == nil || previous?.state == .failed || previous?.state == .notChecked
+                guard newer || mineFailed else { continue }
+                linuxUpdateSnapshots[host.id] = snapshot
+                if snapshot.rebootRequired, snapshots[host.id]?.state == .online,
+                   (snapshot.restartCheckedAt ?? .distantPast) > (snapshots[host.id]?.checkedAt ?? .distantPast) {
+                    snapshots[host.id]?.linuxRestartRequired = true
+                }
+                changed.insert(host.id)
+            }
+            if !changed.isEmpty {
+                LinuxUpdateStore.saveSnapshots(linuxUpdateSnapshots)
+                await reconcileLinuxUpdateFailuresVerifiedCurrent(for: changed)
+                await ActivityLogger.shared.append(
+                    event: "linux-update-companion",
+                    detail: "\(changed.count) computer\(changed.count == 1 ? "" : "s") from \(companion.source ?? "the companion feed")"
+                )
+            }
+        }
+        guard !isAnyCodexUpdateRunning else { return }
+        var outcomes: [String: CodexDesktopAppReleaseCheckOutcome] = [:]
+        for host in codexDesktopAppHosts where host.codexDesktopAppUpdateProvider?.isLinuxPackageProvider == true {
+            guard let outcome = companion.desktopOutcome(for: host.id, now: now),
+                  outcome.checkedAt > (snapshots[host.id]?.codexDesktopAppReleaseCheckedAt ?? .distantPast) else { continue }
+            outcomes[host.id] = outcome
+        }
+        if !outcomes.isEmpty {
+            await applyLinuxCodexDesktopAppReleaseCheckOutcomes(outcomes)
+        }
+    }
+
     private func revalidateRecoveredLinuxUpdateHosts() async {
         let targets = LinuxUpdateRecoveryPlanner.hostsToRecheck(
-            hosts: linuxUpdateHosts,
+            hosts: linuxUpdateHosts.filter { !companionLinuxCoverage.packages.contains($0.id) },
             hostSnapshots: snapshots,
             updateSnapshots: linuxUpdateSnapshots
         )
@@ -1604,11 +1942,8 @@ final class FleetModel: ObservableObject {
             for host in targets {
                 let routeAlias = snapshots[host.id]?.routeAlias ?? host.routes.first?.alias
                 group.addTask {
-                    let snapshot = await Self.runLinuxUpdateCheckWithRetry(
-                        host: host,
-                        routeAlias: routeAlias
-                    )
-                    return (host.id, snapshot)
+                    let result = await Self.runLinuxUpdateCheck(host: host, routeAlias: routeAlias)
+                    return (host.id, LinuxUpdateCheckParser.snapshot(from: result))
                 }
             }
             for await (hostID, snapshot) in group {
@@ -1676,16 +2011,28 @@ final class FleetModel: ObservableObject {
             host.supportsLinuxUpdates ? (host.id, linuxUpdatePresentation(for: host)) : nil
         })
 
+        let watch = FleetWatchStore.shared
+        let feedTime = Date()
         let mobileHosts = feedHosts.map { host -> MobileFeedHost in
-            let snapshot = snapshots[host.id] ?? HostSnapshot()
+            let held = settlingProblems[host.id] ?? []
+            let away = held.first { $0.key == AlertProblem.unreachableKey }
+            // Being retried: the phone sees the last check that reached the machine, marked as retried.
+            let snapshot = (away != nil ? lastOnlineSnapshots[host.id] : nil) ?? snapshots[host.id] ?? HostSnapshot()
+            let heldKeys = Set(held.map(\.key))
             let connection = FleetConnectionClassifier.status(for: snapshot)
             let linuxPresentation = linuxPresentationsByID[host.id]
             let warnings = PerformanceEvaluator.warnings(
                 snapshot: snapshot,
                 thresholds: performanceThresholds
             )
-            let hasAlerts = (snapshot.diskPercent ?? 0) >= 90
-                || snapshot.services.contains(where: { $0.state.needsAttention })
+            let jobs = watch.isStale(host.id, now: feedTime) ? [] : MobileFeedScheduledJob.rows(
+                watch.readings[host.id]?.jobs ?? [], quiet: watch.quiet(host.id), now: feedTime.timeIntervalSince1970
+            )
+            let jobWarnings = jobs.filter(\.alerting).map {
+                MobileFeedWarning(kind: "alert", title: "Scheduled job failed: " + $0.name, detail: "")
+            }
+            let hasAlerts = !jobWarnings.isEmpty
+                || AlertProblem.problems(for: snapshot).contains { !heldKeys.contains($0.key) }
             var issueTypes: [String] = []
             switch connection {
             case .offline: issueTypes.append("offline")
@@ -1722,7 +2069,7 @@ final class FleetModel: ObservableObject {
             let isMacDesktopApp = desktopAppPlatform == .macOS
             return MobileFeedHost(
                 id: host.id,
-                name: host.displayName,
+                name: feedDisplayName(for: host),
                 platform: snapshot.operatingSystem ?? desktopAppPlatform?.displayName ?? "Unknown",
                 state: state,
                 status: state,
@@ -1739,12 +2086,20 @@ final class FleetModel: ObservableObject {
                 packetLossPercent: snapshot.packetLossPercent,
                 sshReadyMs: snapshot.connectionReadyMilliseconds,
                 fullProbeMs: snapshot.probeDurationMilliseconds,
-                operatingSystem: snapshot.operatingSystem,
+                operatingSystem: snapshot.operatingSystemRelease ?? snapshot.operatingSystem,
                 bootDescription: snapshot.bootDescription,
                 diskPercent: snapshot.diskPercent,
                 memoryPercent: snapshot.memoryPercent,
                 loadAverage: snapshot.loadAverage,
                 codexCliVersion: snapshot.codexVersion,
+                claudeCliVersion: snapshot.claudeVersion,
+                cpuCount: snapshot.cpuCount,
+                swapPercent: snapshot.swapPercent,
+                cpuTemperatureCelsius: snapshot.cpuTemperatureCelsius,
+                batteryPercent: snapshot.batteryPercent,
+                batteryState: snapshot.batteryState,
+                failedUnitCount: snapshot.failedUnitCount,
+                topProcess: MobileFeedSanitizer.redact(snapshot.topProcess ?? "").isEmpty ? nil : snapshot.topProcess,
                 codexDesktopAppPlatform: desktopAppPlatform?.rawValue,
                 codexDesktopAppProvider: desktopAppProvider?.rawValue,
                 codexDesktopAppVersion: snapshot.codexDesktopAppVersion,
@@ -1772,6 +2127,17 @@ final class FleetModel: ObservableObject {
                         title: $0.kind.displayName,
                         detail: MobileFeedSanitizer.redact($0.detail)
                     )
+                } + jobWarnings,
+                scheduledJobs: jobs.isEmpty ? nil : jobs,
+                systemUpdate: systemUpdate(for: host),
+                settling: {
+                    let items = held.filter { $0.key != AlertProblem.unreachableKey }
+                        .map { MobileFeedSettling(title: MobileFeedSanitizer.redact($0.line), since: $0.since) }
+                    return items.isEmpty ? nil : items
+                }(),
+                reachability: away.flatMap { item in
+                    lastOnlineSnapshots[host.id] == nil ? nil
+                        : MobileFeedReachability(since: item.since, detail: MobileFeedSanitizer.redact(item.line))
                 }
             )
         }
@@ -1783,7 +2149,7 @@ final class FleetModel: ObservableObject {
             let snapshot = presentation.packageSnapshot
             return MobileFeedLinuxUpdate(
                 hostId: host.id,
-                hostName: host.displayName,
+                hostName: feedDisplayName(for: host),
                 state: presentation.wireState,
                 detail: MobileFeedSanitizer.redact(presentation.displayDetail),
                 packageManager: snapshot.packageManager,
@@ -1805,13 +2171,13 @@ final class FleetModel: ObservableObject {
                 switch incident.kind {
                 case .hostDown, .serviceAttention, .diskWarning, .wakeUnverified, .performanceAttention:
                     severity = "warning"
-                case .hostRecovered, .serviceRecovered, .routeChanged, .wakeVerified, .performanceRecovered:
+                case .hostRecovered, .serviceRecovered, .routeChanged, .wakeVerified, .performanceRecovered, .brief:
                     severity = "info"
                 }
                 return MobileFeedIncident(
                     id: incident.id.uuidString,
                     hostId: incident.hostID,
-                    hostName: hostsByID[incident.hostID]?.displayName ?? incident.hostID,
+                    hostName: hostsByID[incident.hostID].map { self.feedDisplayName(for: $0) } ?? incident.hostID,
                     kind: incident.kind.rawValue,
                     severity: severity,
                     title: incident.title,
@@ -1888,7 +2254,7 @@ final class FleetModel: ObservableObject {
                 offline: unreachableCount,
                 accessIssues: accessIssueCount,
                 slowConnections: slowConnectionCount,
-                alerts: serviceOrResourceAlertCount,
+                alerts: mobileHosts.filter { $0.issueTypes.contains("alerts") }.count,
                 updatesAvailable: linuxUpdates.filter { $0.availableCount > 0 }.count,
                 restartRequired: linuxUpdates.filter(\.restartRequired).count
             ),
@@ -1896,7 +2262,9 @@ final class FleetModel: ObservableObject {
             linuxUpdates: linuxUpdates,
             incidents: recentIncidents,
             metrics: metrics,
-            timingComparisons: timingComparisons
+            timingComparisons: timingComparisons,
+            agentQuotas: AgentQuotaStore.shared.quotas,
+            alertHoldSeconds: alertHoldSeconds
         )
         return MobileFeedStore.save(document)
     }
@@ -2041,8 +2409,9 @@ final class FleetModel: ObservableObject {
         }
         isCheckingCodexRelease = true
         notice = nil
-        applyCodexReleaseResult(await Self.fetchLatestCodexRelease(bypassCaches: true))
+        applyCodexReleaseResult(await Self.fetchLatestCodexRelease())
         await reconcileCodexUpdateFailuresVerifiedCurrent()
+        await reconcileCodexUpdateResultSuperseded()
         await postCodexUpdateAlertsIfNeeded()
         _ = publishMobileFeed()
         if codexReleaseCheckFailed {
@@ -2135,10 +2504,11 @@ final class FleetModel: ObservableObject {
     }
 
     private func refreshLinuxCodexDesktopAppReleaseChecksAfterLinuxMetadata(
-        startedAt: Date
+        startedAt: Date,
+        excluding excludedHostIDs: Set<String> = []
     ) async -> [String: CodexDesktopAppReleaseCheckOutcome] {
         let targets = codexDesktopAppHosts
-            .filter { $0.codexDesktopAppUpdateProvider?.isLinuxPackageProvider == true }
+            .filter { $0.codexDesktopAppUpdateProvider?.isLinuxPackageProvider == true && !excludedHostIDs.contains($0.id) }
             .map { host in
                 DesktopAppReleaseCheckTarget(
                     host: host,
@@ -2209,7 +2579,7 @@ final class FleetModel: ObservableObject {
             }
         let hasMacApps = !macOSCodexDesktopAppHosts.isEmpty
         let appReleaseTask: Task<String?, Never>? = hasMacApps
-            ? Task { await Self.fetchLatestCodexDesktopAppRelease(bypassCaches: true) }
+            ? Task { await Self.fetchLatestCodexDesktopAppRelease() }
             : nil
         let linuxReleaseTask = Task {
             await Self.runLinuxCodexDesktopAppReleaseChecks(targets: targets)
@@ -2246,246 +2616,69 @@ final class FleetModel: ObservableObject {
     }
 
     func checkAllUpdatesNow() async {
-        guard !isRunningReadOnlyUpdateCheck else { return }
-        guard !isRefreshQueued, !isRefreshing, refreshingHostIDs.isEmpty, !isAnyUpdateOperationRunning else {
+        guard !isCheckingCodexRelease, !isCheckingCodexDesktopAppRelease else { return }
+        guard !isRefreshing, refreshingHostIDs.isEmpty, !isAnyUpdateOperationRunning else {
             notice = "Wait for the current fleet operation to finish"
             return
         }
 
-        notice = nil
+        pollTask?.cancel()
+        pollTask = nil
         let startedAt = Date()
-        readOnlyUpdateCheck = MobileControlCheck(
+        var audit = MobileControlCheck(
             requestId: UUID(),
-            state: .queued,
-            phase: "queued",
-            detail: "Waiting to run the read-only update check"
+            state: .running,
+            phase: "fleet",
+            detail: "Refreshing installed versions and release feeds",
+            startedAt: startedAt,
+            completed: 0,
+            total: MobileControlCheckProgressPlan.total,
+            progress: MobileControlCheckProgressPlan.initialItems()
         )
-        await ActivityLogger.shared.append(
-            event: "read-only-update-check-started",
-            detail: "source=local"
+        applyReadOnlyUpdateAuditProgress(
+            to: &audit,
+            stepID: "fleet",
+            state: "running",
+            detail: "Refreshing installed versions and release feeds"
         )
+        localUpdateAudit = audit
+        notice = "Running a fresh read-only update check…"
+        await ActivityLogger.shared.append(event: "local-update-check-started")
 
-        let completion = await runReadOnlyUpdateCheck(
+        let completion = await runReadOnlyUpdateAudit(
             startedAt: startedAt,
             mobileControlCheckID: nil
-        ) { [weak self] phase, detail, completed, changes in
-            guard let self, var check = self.readOnlyUpdateCheck else { return false }
-            self.applyReadOnlyUpdateProgress(
-                to: &check,
-                phase: phase,
-                detail: detail,
-                completed: completed,
-                changes: changes,
-                startedAt: check.startedAt == nil ? startedAt : nil
+        ) { [weak self] stepID, state, detail in
+            guard let self, var current = self.localUpdateAudit else { return false }
+            self.applyReadOnlyUpdateAuditProgress(
+                to: &current,
+                stepID: stepID,
+                state: state,
+                detail: detail
             )
-            self.readOnlyUpdateCheck = check
+            self.localUpdateAudit = current
             return true
-        }
+        } ?? MobileControlCheckCompletion(
+            successfulSources: 0,
+            failedSources: 1,
+            feedPublished: false
+        )
 
-        let finishedAt = Date()
-        if var check = readOnlyUpdateCheck {
-            check.state = completion?.state ?? .failed
-            check.phase = "complete"
-            check.detail = completion?.detail ?? "The read-only update check could not finish"
-            check.finishedAt = finishedAt
-            readOnlyUpdateCheck = check
+        if var finished = localUpdateAudit {
+            finished.state = completion.state
+            finished.phase = "complete"
+            finished.detail = MobileFeedSanitizer.redact(completion.detail)
+            finished.finishedAt = Date()
+            finished.completed = MobileControlCheckProgressPlan.completedCount(finished.progress)
+            localUpdateAudit = finished
         }
-        let finalState = completion?.state ?? .failed
-        notice = completion?.detail ?? "The read-only update check could not finish"
+        notice = completion.detail
         await ActivityLogger.shared.append(
-            event: "read-only-update-check-finished",
-            detail: "source=local; state=\(finalState.rawValue)"
+            event: "local-update-check-finished",
+            detail: "state=\(completion.state.rawValue)"
         )
         scheduleQueuedRefreshIfNeeded()
         if started { schedulePolling() }
-    }
-
-    private func runReadOnlyUpdateCheck(
-        startedAt: Date,
-        mobileControlCheckID: UUID?,
-        onProgress: (_ phase: String, _ detail: String, _ completed: Int, _ changes: [ReadOnlyUpdateProgressChange]) -> Bool
-    ) async -> MobileControlCheckCompletion? {
-        guard onProgress(
-            "fleet",
-            "Refreshing installed versions and release sources",
-            0,
-            [ReadOnlyUpdateProgressChange(id: "fleet", state: .running, detail: "Refreshing installed versions and release sources")]
-        ) else { return nil }
-
-        let refreshed = await refreshAll(
-            forceReleaseChecks: true,
-            mobileControlCheckID: mobileControlCheckID,
-            publishFeed: false
-        )
-        guard refreshed else {
-            let failureDetail = "The fresh fleet probe could not start"
-            _ = onProgress(
-                "publishing",
-                failureDetail,
-                MobileControlCheckProgressPlan.total,
-                [
-                    ReadOnlyUpdateProgressChange(id: "fleet", state: .failed, detail: failureDetail),
-                    ReadOnlyUpdateProgressChange(id: "linux", state: .failed, detail: "Not run because the fleet probe failed"),
-                    ReadOnlyUpdateProgressChange(id: "publishing", state: .failed, detail: "No fresh result was available to publish"),
-                ]
-            )
-            return MobileControlCheckCompletionPlanner.plan(
-                successfulSources: 0,
-                failedSources: max(
-                    1,
-                    visibleHosts.count
-                        + linuxUpdateHosts.count
-                        + codexDesktopAppHosts.filter { $0.codexDesktopAppUpdateProvider?.isLinuxPackageProvider == true }.count
-                        + 1
-                        + (macOSCodexDesktopAppHosts.isEmpty ? 0 : 1)
-                ),
-                feedPublished: false
-            )
-        }
-
-        let fleetCounts = readOnlyFleetSourceCounts(startedAt: startedAt)
-        let fleetDetail = "\(fleetCounts.successful)/\(fleetCounts.total) installed and release sources checked"
-        guard onProgress(
-            "linux",
-            "Refreshing Linux package metadata",
-            1,
-            [
-                ReadOnlyUpdateProgressChange(id: "fleet", state: fleetCounts.state, detail: fleetDetail),
-                ReadOnlyUpdateProgressChange(id: "linux", state: .running, detail: "Refreshing Linux package metadata"),
-            ]
-        ) else { return nil }
-
-        let linuxTargets = linuxUpdateHosts
-        if !linuxTargets.isEmpty {
-            await checkLinuxUpdates(forMobileControlCheck: mobileControlCheckID)
-        }
-        let linuxCounts = readOnlyLinuxSourceCounts(startedAt: startedAt)
-        let desktopOutcomes = await refreshLinuxCodexDesktopAppReleaseChecksAfterLinuxMetadata(
-            startedAt: startedAt
-        )
-        let desktopTargetCount = codexDesktopAppHosts.filter {
-            $0.codexDesktopAppUpdateProvider?.isLinuxPackageProvider == true
-        }.count
-        let desktopSuccessCount = desktopOutcomes.values.filter {
-            $0.succeeded && $0.checkedAt >= startedAt
-        }.count
-        let desktopCounts = ReadOnlyUpdateSourceCounts(
-            successful: desktopSuccessCount,
-            failed: max(0, desktopTargetCount - desktopSuccessCount)
-        )
-        let combinedLinuxCounts = ReadOnlyUpdateSourceCounts(
-            successful: linuxCounts.successful + desktopCounts.successful,
-            failed: linuxCounts.failed + desktopCounts.failed
-        )
-        let linuxState: MobileControlJobState = combinedLinuxCounts.total == 0
-            ? .succeeded
-            : combinedLinuxCounts.state
-        let linuxDetail = combinedLinuxCounts.total == 0
-            ? "No Linux package or desktop-app sources are configured"
-            : "Linux packages \(linuxCounts.successful)/\(linuxCounts.total) · ChatGPT \(desktopCounts.successful)/\(desktopCounts.total)"
-        guard onProgress(
-            "publishing",
-            "Publishing the refreshed mobile feed",
-            2,
-            [
-                ReadOnlyUpdateProgressChange(id: "linux", state: linuxState, detail: linuxDetail),
-                ReadOnlyUpdateProgressChange(id: "publishing", state: .running, detail: "Publishing the refreshed mobile feed"),
-            ]
-        ) else { return nil }
-
-        let feedPublished = publishMobileFeed()
-        let publishingState: MobileControlJobState = feedPublished ? .succeeded : .failed
-        let publishingDetail = feedPublished
-            ? "Fresh status published"
-            : "Fresh status could not be published"
-        guard onProgress(
-            "publishing",
-            publishingDetail,
-            3,
-            [ReadOnlyUpdateProgressChange(id: "publishing", state: publishingState, detail: publishingDetail)]
-        ) else { return nil }
-
-        return MobileControlCheckCompletionPlanner.plan(
-            successfulSources: fleetCounts.successful + combinedLinuxCounts.successful,
-            failedSources: fleetCounts.failed + combinedLinuxCounts.failed,
-            feedPublished: feedPublished
-        )
-    }
-
-    private func readOnlyFleetSourceCounts(startedAt: Date) -> ReadOnlyUpdateSourceCounts {
-        var successful = visibleHosts.filter { host in
-            snapshots[host.id]?.state == .online
-                && snapshots[host.id]?.checkedAt.map { $0 >= startedAt } == true
-        }.count
-        var failed = max(0, visibleHosts.count - successful)
-        if codexReleaseCheckFailed || codexReleaseCheckedAt.map({ $0 >= startedAt }) != true {
-            failed += 1
-        } else {
-            successful += 1
-        }
-        if !macOSCodexDesktopAppHosts.isEmpty {
-            if codexDesktopAppReleaseCheckFailed
-                || codexDesktopAppReleaseCheckedAt.map({ $0 >= startedAt }) != true {
-                failed += 1
-            } else {
-                successful += 1
-            }
-        }
-        return ReadOnlyUpdateSourceCounts(successful: successful, failed: failed)
-    }
-
-    private func readOnlyLinuxSourceCounts(startedAt: Date) -> ReadOnlyUpdateSourceCounts {
-        var successful = 0
-        var failed = 0
-        for host in linuxUpdateHosts {
-            let snapshot = linuxUpdateSnapshots[host.id]
-            guard snapshot?.checkedAt.map({ $0 >= startedAt }) == true else {
-                failed += 1
-                continue
-            }
-            switch snapshot?.state {
-            case .current, .updateAvailable: successful += 1
-            case .none, .notChecked, .checking, .offline, .unsupported, .failed: failed += 1
-            }
-        }
-        return ReadOnlyUpdateSourceCounts(successful: successful, failed: failed)
-    }
-
-    private func applyReadOnlyUpdateProgress(
-        to check: inout MobileControlCheck,
-        phase: String,
-        detail: String,
-        completed: Int,
-        changes: [ReadOnlyUpdateProgressChange],
-        startedAt: Date? = nil
-    ) {
-        check.state = .running
-        check.phase = phase
-        check.detail = MobileFeedSanitizer.redact(detail)
-        if let startedAt { check.startedAt = startedAt }
-        check.completed = MobileControlCheckProgressPlan.boundedCompleted(completed)
-        check.total = MobileControlCheckProgressPlan.total
-        for change in changes {
-            check.progress = MobileControlCheckProgressPlan.updating(
-                check.progress,
-                id: change.id,
-                state: change.state,
-                detail: change.detail
-            )
-        }
-    }
-
-    private func failIncompleteReadOnlyUpdateProgress(
-        to check: inout MobileControlCheck,
-        detail: String
-    ) {
-        let items = MobileControlCheckProgressPlan.failingIncomplete(
-            check.progress,
-            detail: detail
-        )
-        check.progress = items
-        check.total = MobileControlCheckProgressPlan.total
-        check.completed = MobileControlCheckProgressPlan.completedCount(items)
     }
 
     func updateAllAvailableCodex() async {
@@ -2534,12 +2727,170 @@ final class FleetModel: ObservableObject {
             : "Codex Update Center: \(verified) verified · \(problems) need attention"
     }
 
-    func checkLinuxUpdates() async {
-        await checkLinuxUpdates(forMobileControlCheck: nil)
+    // Each enrolled Mac owns its download. Observers can read the receipt but
+    // cannot start a background install or supply a command through that file.
+    private static let stageFile = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/Fleetlight/mac-update-stage.json")
+
+    private struct MacUpdateContext {
+        let boot: UUID
+        let source: String
+        let manualRestart: Bool
+        let busy: Bool
+        let stage: MacUpdateStage?
     }
 
-    private func checkLinuxUpdates(forMobileControlCheck checkID: UUID?) async {
-        guard mobileControlActiveCheckID == checkID,
+    private func macUpdateContext(_ host: FleetHost) async -> MacUpdateContext? {
+        guard let snapshot = snapshots[host.id], snapshot.state == .online,
+              snapshot.operatingSystem == "Darwin" else { return nil }
+        let result = await Self.runHostCommand(#"""
+            /usr/sbin/sysctl -n kern.bootsessionuuid
+            /usr/bin/sw_vers -productVersion
+            /usr/bin/defaults read /Library/Preferences/com.apple.SoftwareUpdate AutomaticallyInstallMacOSUpdates 2>/dev/null || echo unknown
+            if /usr/bin/pgrep -x softwareupdate >/dev/null; then echo busy; else echo idle; fi
+            file="$HOME/Library/Application Support/Fleetlight/mac-update-stage.json"
+            if [ -f "$file" ]; then /usr/bin/head -c 1024 "$file"; fi
+            """#, host: host, routeAlias: snapshot.routeAlias, timeout: 15)
+        guard self.host(id: host.id) == host, result.exitCode == 0, !result.timedOut, !result.outputTruncated else { return nil }
+        let lines = result.stdout.split(whereSeparator: \.isNewline).map(String.init)
+        guard lines.count >= 4, let boot = UUID(uuidString: lines[0]) else { return nil }
+        let file = lines.count == 5 ? try? JSONDecoder().decode(MacUpdateStage.self, from: Data(lines[4].utf8)) : nil
+        let busy = lines[3] == "busy"
+        let stage = file.flatMap { receipt -> MacUpdateStage? in
+            guard receipt.matches(boot: boot, source: lines[1]),
+                  !receipt.working || busy || Date().timeIntervalSince1970 - receipt.timestamp < 90 else { return nil }
+            return receipt
+        }
+        return MacUpdateContext(boot: boot, source: lines[1], manualRestart: lines[2] == "0", busy: busy, stage: stage)
+    }
+
+    private func scheduleMacSoftwareUpdateCheck(for host: FleetHost) {
+        guard snapshots[host.id]?.operatingSystem == "Darwin",
+              snapshots[host.id]?.state == .online else { return }
+        Task { await checkMacSoftwareUpdates(on: host, automatic: true) }
+    }
+
+    func checkMacSoftwareUpdates(on host: FleetHost, automatic: Bool = false) async {
+        guard self.host(id: host.id) == host, macUpdateChecks.insert(host.id).inserted else { return }
+        defer { macUpdateChecks.remove(host.id) }
+        guard let context = await macUpdateContext(host),
+              let snapshot = snapshots[host.id], snapshot.state == .online else {
+            macUpdateStages[host.id] = nil
+            return
+        }
+        macUpdateStages[host.id] = context.stage
+        guard !context.busy, context.stage?.working != true else { return }
+        if context.stage?.phase == .restart { return }
+        // Only the preparing Mac retries a failed download. A remote observer
+        // leaves the original failure and its manual recovery action visible.
+        if !host.isLocal, context.stage != nil { return }
+        if automatic, let last = macSoftwareUpdates[host.id],
+           Date().timeIntervalSince(last.checkedAt) < last.status.recheckInterval { return }
+        macSoftwareUpdates[host.id] = (.checking, Date())
+        let result = await Self.runHostCommand(
+            "LC_ALL=C LANG=C /usr/sbin/softwareupdate --list",
+            host: host, routeAlias: snapshot.routeAlias, timeout: 180
+        )
+        guard self.host(id: host.id) == host else { return }
+        let status = MacSoftwareUpdateStatus(result: result)
+        macSoftwareUpdates[host.id] = (status, Date())
+        guard case let .available(labels) = status else {
+            if status == .current { clearMacStage(host) }
+            return
+        }
+        if let previous = context.stage {
+            if labels.contains(previous.label) && (previous.phase == .prepared ||
+                (automatic && Date().timeIntervalSince1970 - previous.timestamp < 3600)) { return }
+            clearMacStage(host)
+        }
+        guard host.isLocal, UserDefaults.standard.bool(forKey: "prepareMacUpdates"),
+              context.manualRestart,
+              let label = MacUpdateStage.candidate(in: result.stdout, from: context.source) else { return }
+        await prepareMacUpdate(host, context: context, label: label)
+    }
+
+    private func clearMacStage(_ host: FleetHost) {
+        macUpdateStages[host.id] = nil
+        if host.isLocal { try? FileManager.default.removeItem(at: Self.stageFile) }
+    }
+
+    private func prepareMacUpdate(_ host: FleetHost, context: MacUpdateContext, label: String) async {
+        guard host.isLocal, MacUpdateStage.eligible(label, from: context.source) else { return }
+        func publish(_ phase: MacUpdateStage.Phase) {
+            let stage = MacUpdateStage(boot: context.boot, source: context.source, label: label, phase: phase)
+            macUpdateStages[host.id] = stage
+            do {
+                try JSONEncoder().encode(stage).write(to: Self.stageFile, options: .atomic)
+            } catch {
+                notice = "Couldn’t save this Mac’s update status for other observers."
+            }
+        }
+        publish(.downloading)
+        let download = await CommandRunner.runAsync(
+            executable: "/usr/bin/sudo", arguments: ["-n", "/usr/sbin/softwareupdate", "--download", label],
+            timeout: 10_800, outputLimitBytes: 1_048_576
+        )
+        guard MacUpdateStage.downloaded(download, label: label, prepared: .local()) else {
+            publish(.failed)
+            return
+        }
+        guard let latest = await macUpdateContext(host), latest.boot == context.boot,
+              latest.source == context.source, latest.manualRestart, !latest.busy,
+              !Task.isCancelled, self.host(id: host.id) == host,
+              UserDefaults.standard.bool(forKey: "prepareMacUpdates") else {
+            publish(.prepared)
+            return
+        }
+        publish(.installing)
+        let install = await CommandRunner.runAsync(
+            executable: "/usr/bin/sudo", arguments: ["-n", "/usr/sbin/softwareupdate", "--install", label],
+            timeout: 10_800, outputLimitBytes: 1_048_576
+        )
+        publish(MacUpdateStage.afterInstall(install))
+    }
+
+    /// Only an explicit confirmation can reach this path. Pin it to the host,
+    /// boot and receipt the user saw, and check again on the target.
+    func finishMacUpdate(on host: FleetHost, confirmed: MacUpdateStage) async -> String {
+        guard self.host(id: host.id) == host, macUpdateStages[host.id] == confirmed,
+              confirmed.phase == .restart || confirmed.phase == .prepared,
+              finishingMacUpdates.insert(host.id).inserted else { return "Check this Mac’s update status again." }
+        defer { finishingMacUpdates.remove(host.id) }
+        guard let current = await macUpdateContext(host), current.stage == confirmed, !current.busy,
+              let snapshot = snapshots[host.id], snapshot.state == .online else {
+            return "The update or Mac changed. Refresh before continuing."
+        }
+        if confirmed.phase == .prepared {
+            return await openSoftwareUpdate(on: host)
+        }
+        let command = #"""
+            test "$(/usr/sbin/sysctl -n kern.bootsessionuuid)" = "\#(confirmed.boot.uuidString)" || exit 1
+            /usr/bin/osascript -e 'tell application "System Events" to restart'
+            """#
+        let result = await Self.runHostCommand(command, host: host, routeAlias: snapshot.routeAlias, timeout: 30)
+        return result.exitCode == 0 && !result.timedOut
+            ? "Restart requested on \(host.displayName)."
+            : "Couldn’t confirm the restart. Check \(host.displayName) before trying again."
+    }
+
+    /// Apple handles authentication, update selection and any restart in the target Mac's GUI.
+    func openSoftwareUpdate(on host: FleetHost) async -> String {
+        guard self.host(id: host.id) == host,
+              let snapshot = snapshots[host.id], snapshot.state == .online, snapshot.operatingSystem == "Darwin",
+              (macUpdateStages[host.id]?.phase == .prepared || macUpdateStages[host.id]?.phase == .failed || macSoftwareUpdates[host.id]?.status.hasOffer == true) else {
+            return "Check for available updates on \(host.displayName) again."
+        }
+        let result = await Self.runHostCommand(
+            "/usr/bin/open 'x-apple.systempreferences:com.apple.Software-Update-Settings.extension'",
+            host: host, routeAlias: snapshot.routeAlias, timeout: 20
+        )
+        return result.exitCode == 0 && !result.timedOut
+            ? "Continue in Software Update on \(host.displayName)."
+            : "Couldn’t open Software Update on \(host.displayName). Check that a user is signed in there."
+    }
+
+    func checkLinuxUpdates(mobileControlCheckID: UUID? = nil, onlyHostIDs: Set<String>? = nil) async {
+        guard self.mobileControlActiveCheckID == nil || self.mobileControlActiveCheckID == mobileControlCheckID,
               !isCheckingLinuxUpdates,
               !isCheckingLinuxRestartRequirements,
               !isUpdatingLinux,
@@ -2551,7 +2902,7 @@ final class FleetModel: ObservableObject {
             notice = "Wait for the current fleet check to finish"
             return
         }
-        let targets = linuxUpdateHosts
+        let targets = linuxUpdateHosts.filter { onlyHostIDs?.contains($0.id) ?? true }
         guard !targets.isEmpty else {
             notice = "No Linux update machines are configured"
             return
@@ -2586,24 +2937,66 @@ final class FleetModel: ObservableObject {
             )
         }
 
+        var retryHostIDs = Set<String>()
         await withTaskGroup(of: (String, LinuxUpdateSnapshot).self) { group in
             for host in targets {
                 let routeAlias = snapshots[host.id]?.routeAlias ?? host.routes.first?.alias
                 group.addTask {
-                    let snapshot = await Self.runLinuxUpdateCheckWithRetry(
-                        host: host,
-                        routeAlias: routeAlias
-                    )
-                    return (host.id, snapshot)
+                    let result = await Self.runLinuxUpdateCheck(host: host, routeAlias: routeAlias)
+                    return (host.id, LinuxUpdateCheckParser.snapshot(from: result))
                 }
             }
             for await (hostID, snapshot) in group {
                 linuxUpdateSnapshots[hostID] = snapshot
+                if LinuxUpdateCheckRetryPolicy.shouldRetry(state: snapshot.state) {
+                    retryHostIDs.insert(hostID)
+                    continue
+                }
                 await ActivityLogger.shared.append(
                     event: "linux-update-checked",
                     host: hostID,
                     detail: snapshot.detail
                 )
+            }
+        }
+
+        if !retryHostIDs.isEmpty {
+            for hostID in retryHostIDs {
+                let previous = linuxUpdateSnapshots[hostID] ?? LinuxUpdateSnapshot()
+                linuxUpdateSnapshots[hostID] = LinuxUpdateSnapshot(
+                    state: .checking,
+                    distribution: previous.distribution,
+                    kernelVersion: previous.kernelVersion,
+                    packageManager: previous.packageManager,
+                    packageUpdateCount: previous.packageUpdateCount,
+                    securityUpdateCount: previous.securityUpdateCount,
+                    snapUpdateCount: previous.snapUpdateCount,
+                    flatpakUpdateCount: previous.flatpakUpdateCount,
+                    availablePackages: previous.availablePackages,
+                    rebootRequired: previous.rebootRequired,
+                    restartCheckedAt: previous.restartCheckedAt,
+                    checkedAt: previous.checkedAt,
+                    detail: "Transient check failed · retrying once…"
+                )
+            }
+
+            let retryTargets = targets.filter { retryHostIDs.contains($0.id) }
+            await withTaskGroup(of: (String, LinuxUpdateSnapshot).self) { group in
+                for host in retryTargets {
+                    let routeAlias = snapshots[host.id]?.routeAlias ?? host.routes.first?.alias
+                    group.addTask {
+                        let result = await Self.runLinuxUpdateCheck(host: host, routeAlias: routeAlias)
+                        return (host.id, LinuxUpdateCheckParser.snapshot(from: result))
+                    }
+                }
+                for await (hostID, snapshot) in group {
+                    linuxUpdateSnapshots[hostID] = snapshot
+                    await ActivityLogger.shared.append(
+                        event: "linux-update-checked",
+                        host: hostID,
+                        detail: "retry=1; \(snapshot.detail)"
+                    )
+                }
             }
         }
 
@@ -2796,19 +3189,9 @@ final class FleetModel: ObservableObject {
     private func restoreLinuxUpdateBatch() {
         guard var batch = LinuxUpdateStore.loadBatch() else { return }
         let knownHostIDs = Set(hosts.map(\.id))
-        let retainedTargetIDs = batch.targetHostIDs.filter(knownHostIDs.contains)
-        if retainedTargetIDs.count != batch.targetHostIDs.count {
-            guard batch.finishedAt == nil, !retainedTargetIDs.isEmpty else {
-                LinuxUpdateStore.clearBatch()
-                return
-            }
-            batch = PersistedLinuxUpdateBatch(
-                id: batch.id,
-                targetHostIDs: retainedTargetIDs,
-                startedAt: batch.startedAt,
-                progress: batch.progress.filter { retainedTargetIDs.contains($0.key) },
-                finishedAt: batch.finishedAt
-            )
+        guard Set(batch.targetHostIDs).isSubset(of: knownHostIDs) else {
+            LinuxUpdateStore.clearBatch()
+            return
         }
         for hostID in batch.targetHostIDs {
             if batch.progress[hostID]?.phase == .updating {
@@ -3087,7 +3470,9 @@ final class FleetModel: ObservableObject {
                 detail: "Checking the verified update provider…"
             )
             let routeAlias = snapshots[host.id]?.routeAlias ?? host.routes.first?.alias
-            let result = await Self.runCodexDesktopAppUpdate(host: host, routeAlias: routeAlias)
+            let result = await Self.runCodexDesktopAppUpdate(
+                host: host, routeAlias: routeAlias, systemUpgrade: codexDesktopAppUsesPacman(on: [host])
+            )
             let outcome = CodexDesktopAppUpdateParser.outcome(from: result)
             let phase: HostCodexUpdatePhase
             let event: String
@@ -3320,19 +3705,9 @@ final class FleetModel: ObservableObject {
     private func restoreCodexUpdateBatch() {
         guard var batch = CodexUpdateBatchStore.load() else { return }
         let knownHostIDs = Set(hosts.map(\.id))
-        let retainedTargetIDs = batch.targetHostIDs.filter(knownHostIDs.contains)
-        if retainedTargetIDs.count != batch.targetHostIDs.count {
-            guard batch.finishedAt == nil, !retainedTargetIDs.isEmpty else {
-                CodexUpdateBatchStore.clear()
-                return
-            }
-            batch = PersistedCodexUpdateBatch(
-                id: batch.id,
-                targetHostIDs: retainedTargetIDs,
-                startedAt: batch.startedAt,
-                progress: batch.progress.filter { retainedTargetIDs.contains($0.key) },
-                finishedAt: batch.finishedAt
-            )
+        guard Set(batch.targetHostIDs).isSubset(of: knownHostIDs) else {
+            CodexUpdateBatchStore.clear()
+            return
         }
         for hostID in batch.targetHostIDs {
             if batch.progress[hostID]?.phase == .updating {
@@ -3382,6 +3757,49 @@ final class FleetModel: ObservableObject {
                 host: result.hostID,
                 detail: result.detail
             )
+        }
+    }
+
+    /// Saved results whose hosts now run a newer Codex than the result recorded are rewritten to the
+    /// live version; once every target host has moved past the result, the result is dropped outright.
+    private func reconcileCodexUpdateResultSuperseded() async {
+        guard let batch = codexUpdateBatch, batch.finishedAt != nil, !isUpdatingCodex, !codexUpdates.isEmpty else { return }
+
+        var reconciledUpdates = codexUpdates
+        var superseded: [(hostID: String, detail: String)] = []
+        for (hostID, progress) in codexUpdates {
+            guard progress.phase == .succeeded,
+                  let snapshot = snapshots[hostID],
+                  snapshot.state == .online,
+                  let installedVersion = snapshot.codexVersion,
+                  CodexUpdateResultReconciler.isSuperseded(detail: progress.detail, installedVersion: installedVersion)
+            else { continue }
+            let detail = CodexUpdateResultReconciler.supersededDetail(installedVersion: installedVersion)
+            reconciledUpdates[hostID] = HostCodexUpdateProgress(phase: .succeeded, detail: detail)
+            superseded.append((hostID, detail))
+        }
+        guard !superseded.isEmpty else { return }
+
+        let everyHostMovedOn = batch.targetHostIDs.allSatisfy { hostID in
+            reconciledUpdates[hostID].map { CodexUpdateResultReconciler.isSupersededDetail($0.detail) } ?? false
+        }
+        if everyHostMovedOn {
+            codexUpdateBatch = nil
+            codexUpdates = [:]
+            codexUpdateCompletedCount = 0
+            codexUpdateTotalCount = 0
+            CodexUpdateBatchStore.clear()
+            await ActivityLogger.shared.append(
+                event: "codex-update-result-superseded",
+                detail: "Every machine now runs a newer Codex than the saved result from \(batch.finishedAt?.formatted(date: .abbreviated, time: .shortened) ?? "an earlier session"); result cleared"
+            )
+            return
+        }
+
+        codexUpdates = reconciledUpdates
+        persistCodexUpdateBatch()
+        for result in superseded {
+            await ActivityLogger.shared.append(event: "codex-update-result-superseded", host: result.hostID, detail: result.detail)
         }
     }
 
@@ -3524,24 +3942,23 @@ final class FleetModel: ObservableObject {
     }
 
     private func reconcileInterruptedMobileControlChecks() {
-        guard mobileControlJobJournalAvailable else { return }
+        guard mobileControlCheckJournalAvailable else { return }
         var changed = false
         for index in mobileControlChecks.indices where !mobileControlChecks[index].state.isTerminal {
             mobileControlChecks[index].state = .failed
-            let detail = "Update check interrupted because the controller restarted"
-            failIncompleteReadOnlyUpdateProgress(
+            failIncompleteReadOnlyUpdateAuditProgress(
                 to: &mobileControlChecks[index],
-                detail: detail
+                detail: MobileControlCheckInterruption.detail
             )
             mobileControlChecks[index].phase = "complete"
-            mobileControlChecks[index].detail = detail
+            mobileControlChecks[index].detail = MobileControlCheckInterruption.detail
             mobileControlChecks[index].finishedAt = Date()
             changed = true
         }
         if changed {
             mobileControlChecks = MobileControlCheckRetention.retained(mobileControlChecks)
             if !MobileControlCheckStore.save(mobileControlChecks) {
-                markMobileControlJournalUnavailable()
+                markMobileControlCheckJournalUnavailable()
             }
         }
     }
@@ -3596,8 +4013,7 @@ final class FleetModel: ObservableObject {
         case ("POST", "/control/v1/checks"):
             return await handleMobileControlCheckCreation(request, credential: credential)
         case ("GET", let checkPath) where checkPath.hasPrefix("/control/v1/checks/"):
-            let rawID = String(checkPath.dropFirst("/control/v1/checks/".count))
-            guard let checkID = UUID(uuidString: rawID),
+            guard let checkID = MobileControlCheckRoute.checkID(fromCanonicalPath: checkPath),
                   let check = mobileControlChecks.first(where: { $0.id == checkID }) else {
                 return mobileControlError(status: 404, reason: "Not Found", code: "check-not-found", message: "Update check not found")
             }
@@ -3686,182 +4102,6 @@ final class FleetModel: ObservableObject {
         }
     }
 
-    private func handleMobileControlCheckCreation(
-        _ request: MobileControlHTTPRequest,
-        credential: MobileControlPairedCredential
-    ) async -> MobileControlHTTPResponse {
-        guard mobileControlRequestHasJSONContentType(request) else {
-            return mobileControlError(status: 415, reason: "Unsupported Media Type", code: "json-required", message: "Content-Type must be application/json")
-        }
-        guard let checkRequest = try? mobileControlJSONDecoder().decode(MobileControlCheckRequest.self, from: request.body) else {
-            return mobileControlError(status: 400, reason: "Bad Request", code: "invalid-check-request", message: "The update-check request is invalid")
-        }
-        guard let idempotencyKey = request.header("Idempotency-Key"),
-              UUID(uuidString: idempotencyKey) == checkRequest.requestId else {
-            return mobileControlError(status: 400, reason: "Bad Request", code: "idempotency-key-mismatch", message: "Idempotency-Key must match requestId")
-        }
-
-        if let existing = mobileControlChecks.first(where: { $0.requestId == checkRequest.requestId }) {
-            return mobileControlJSONResponse(mobileControlCheckSnapshot(existing), status: 200, reason: "OK")
-        }
-        guard !mobileControlJobs.contains(where: { $0.requestId == checkRequest.requestId }) else {
-            return mobileControlError(status: 409, reason: "Conflict", code: "request-id-conflict", message: "That request ID was already used with a different operation")
-        }
-
-        guard mobileControlJobJournalAvailable else {
-            return mobileControlError(status: 503, reason: "Service Unavailable", code: "job-journal-unavailable", message: "The request journal is unavailable; no update check was started")
-        }
-        guard mobileControlActiveCheckID == nil,
-              mobileControlActiveJobID == nil,
-              !isRefreshing,
-              !isRefreshQueued,
-              refreshingHostIDs.isEmpty,
-              !isAnyUpdateOperationRunningExceptMobileControl,
-              !isCheckingCodexRelease,
-              !isCheckingCodexDesktopAppRelease else {
-            return mobileControlError(status: 409, reason: "Conflict", code: "controller-busy", message: "Another fleet operation is already running")
-        }
-
-        let check = MobileControlCheck(requestId: checkRequest.requestId)
-        var updatedChecks = mobileControlChecks
-        updatedChecks.append(check)
-        updatedChecks = MobileControlCheckRetention.retained(updatedChecks)
-        do {
-            try MobileControlCheckStore.saveDurably(updatedChecks)
-        } catch {
-            markMobileControlJournalUnavailable()
-            await ActivityLogger.shared.append(
-                event: "mobile-control-check-rejected",
-                detail: "reason=journal-write-failed"
-            )
-            return mobileControlError(status: 503, reason: "Service Unavailable", code: "job-journal-unavailable", message: "The request journal could not be saved; no update check was started")
-        }
-        mobileControlChecks = updatedChecks
-        mobileControlActiveCheckID = check.id
-        pollTask?.cancel()
-        await ActivityLogger.shared.append(
-            event: "mobile-control-check-accepted",
-            detail: "check=\(check.id.uuidString); device=\(MobileFeedSanitizer.redact(credential.deviceName))"
-        )
-        Task { @MainActor [weak self] in
-            await self?.runMobileControlCheck(check.id)
-        }
-        return mobileControlJSONResponse(check, status: 202, reason: "Accepted")
-    }
-
-    private func runMobileControlCheck(_ checkID: UUID) async {
-        guard mobileControlActiveCheckID == checkID else { return }
-        pollTask?.cancel()
-        let startedAt = Date()
-        let completion = await runReadOnlyUpdateCheck(
-            startedAt: startedAt,
-            mobileControlCheckID: checkID
-        ) { [weak self] phase, detail, completed, changes in
-            guard let self, self.mobileControlActiveCheckID == checkID else { return false }
-            return self.updateMobileControlCheck(checkID, mutation: { check in
-                self.applyReadOnlyUpdateProgress(
-                    to: &check,
-                    phase: phase,
-                    detail: detail,
-                    completed: completed,
-                    changes: changes,
-                    startedAt: check.startedAt == nil ? startedAt : nil
-                )
-            })
-        }
-        guard mobileControlActiveCheckID == checkID else { return }
-        guard let completion else {
-            recoverMobileControlCheckAfterJournalFailure(checkID)
-            return
-        }
-        finishMobileControlCheck(checkID, state: completion.state, detail: completion.detail)
-    }
-
-    @discardableResult
-    private func updateMobileControlCheck(
-        _ checkID: UUID,
-        mutation: (inout MobileControlCheck) -> Void
-    ) -> Bool {
-        guard let index = mobileControlChecks.firstIndex(where: { $0.id == checkID }) else { return false }
-        mutation(&mobileControlChecks[index])
-        return MobileControlCheckStore.save(mobileControlChecks)
-    }
-
-    private func recoverMobileControlCheckAfterJournalFailure(_ checkID: UUID) {
-        if let index = mobileControlChecks.firstIndex(where: { $0.id == checkID }) {
-            let detail = "Update check stopped because its recovery journal became unavailable"
-            mobileControlChecks[index].state = .failed
-            failIncompleteReadOnlyUpdateProgress(
-                to: &mobileControlChecks[index],
-                detail: detail
-            )
-            mobileControlChecks[index].phase = "complete"
-            mobileControlChecks[index].detail = detail
-            mobileControlChecks[index].finishedAt = Date()
-            mobileControlChecks = MobileControlCheckRetention.retained(mobileControlChecks)
-            _ = MobileControlCheckStore.save(mobileControlChecks)
-        }
-        mobileControlActiveCheckID = nil
-        markMobileControlJournalUnavailable()
-        resumeRefreshSchedulingAfterMobileControlCheck()
-        Task {
-            await ActivityLogger.shared.append(
-                event: "mobile-control-check-finished",
-                detail: "check=\(checkID.uuidString); state=failed; reason=journal-write-failed"
-            )
-        }
-    }
-
-    private func resumeRefreshSchedulingAfterMobileControlCheck() {
-        scheduleQueuedRefreshIfNeeded()
-        if started { schedulePolling() }
-    }
-
-    private func finishMobileControlCheck(
-        _ checkID: UUID,
-        state: MobileControlJobState,
-        detail: String
-    ) {
-        guard let index = mobileControlChecks.firstIndex(where: { $0.id == checkID }) else {
-            mobileControlActiveCheckID = nil
-            return
-        }
-        mobileControlChecks[index].state = state
-        mobileControlChecks[index].phase = "complete"
-        mobileControlChecks[index].detail = detail
-        mobileControlChecks[index].finishedAt = Date()
-        mobileControlChecks[index].completed = MobileControlCheckProgressPlan.completedCount(
-            mobileControlChecks[index].progress
-        )
-        mobileControlActiveCheckID = nil
-        mobileControlChecks = MobileControlCheckRetention.retained(mobileControlChecks)
-        if !MobileControlCheckStore.save(mobileControlChecks) {
-            markMobileControlJournalUnavailable()
-        }
-        resumeRefreshSchedulingAfterMobileControlCheck()
-        Task {
-            await ActivityLogger.shared.append(
-                event: "mobile-control-check-finished",
-                detail: "check=\(checkID.uuidString); state=\(state.rawValue)"
-            )
-        }
-    }
-
-    private func mobileControlCheckSnapshot(_ check: MobileControlCheck) -> MobileControlCheck {
-        MobileControlCheck(
-            id: check.id,
-            requestId: check.requestId,
-            state: check.state,
-            phase: check.phase,
-            detail: MobileFeedSanitizer.redact(check.detail),
-            startedAt: check.startedAt,
-            finishedAt: check.finishedAt,
-            completed: check.completed,
-            total: check.total,
-            progress: check.progress
-        )
-    }
-
     private func handleMobileControlJobCreation(
         _ request: MobileControlHTTPRequest,
         credential: MobileControlPairedCredential
@@ -3877,6 +4117,10 @@ final class FleetModel: ObservableObject {
             return mobileControlError(status: 400, reason: "Bad Request", code: "idempotency-key-mismatch", message: "Idempotency-Key must match requestId")
         }
 
+        if mobileControlChecks.contains(where: { $0.requestId == jobRequest.requestId }) {
+            return mobileControlError(status: 409, reason: "Conflict", code: "request-id-conflict", message: "That request ID was already used for an update check")
+        }
+
         if let existing = mobileControlJobs.first(where: { $0.requestId == jobRequest.requestId }) {
             guard existing.action == jobRequest.action,
                   existing.targetHostIds == jobRequest.targetHostIds else {
@@ -3887,9 +4131,6 @@ final class FleetModel: ObservableObject {
                 return mobileControlError(status: 409, reason: "Conflict", code: "request-id-conflict", message: "That request ID was already used with a different operation")
             }
             return mobileControlJSONResponse(mobileControlJobSnapshot(existing), status: 200, reason: "OK")
-        }
-        guard !mobileControlChecks.contains(where: { $0.requestId == jobRequest.requestId }) else {
-            return mobileControlError(status: 409, reason: "Conflict", code: "request-id-conflict", message: "That request ID was already used with a different operation")
         }
 
         guard mobileControlJobJournalAvailable else {
@@ -3946,6 +4187,374 @@ final class FleetModel: ObservableObject {
             await self?.runMobileControlJob(job.id, targets: targets)
         }
         return mobileControlJSONResponse(job, status: 202, reason: "Accepted")
+    }
+
+    private func handleMobileControlCheckCreation(
+        _ request: MobileControlHTTPRequest,
+        credential: MobileControlPairedCredential
+    ) async -> MobileControlHTTPResponse {
+        guard mobileControlRequestHasJSONContentType(request) else {
+            return mobileControlError(status: 415, reason: "Unsupported Media Type", code: "json-required", message: "Content-Type must be application/json")
+        }
+        guard let checkRequest = try? mobileControlJSONDecoder().decode(
+            MobileControlCheckRequest.self,
+            from: request.body
+        ) else {
+            return mobileControlError(status: 400, reason: "Bad Request", code: "invalid-check-request", message: "The update check request is invalid")
+        }
+        guard MobileControlCheckPolicy.idempotencyKeyMatches(
+            requestId: checkRequest.requestId,
+            header: request.header("Idempotency-Key")
+        ) else {
+            return mobileControlError(status: 400, reason: "Bad Request", code: "idempotency-key-mismatch", message: "Idempotency-Key must match requestId")
+        }
+
+        if mobileControlJobs.contains(where: { $0.requestId == checkRequest.requestId }) {
+            return mobileControlError(status: 409, reason: "Conflict", code: "request-id-conflict", message: "That request ID was already used for a maintenance job")
+        }
+
+        let existing = mobileControlChecks.first(where: { $0.requestId == checkRequest.requestId })
+        guard existing != nil || mobileControlCheckJournalAvailable else {
+            return mobileControlError(status: 503, reason: "Service Unavailable", code: "check-journal-unavailable", message: "The update-check journal is unavailable; no check was started")
+        }
+        let controllerBusy = mobileControlActiveJobID != nil
+            || mobileControlActiveCheckID != nil
+            || isLocalUpdateAuditRunning
+            || isRefreshing
+            || isValidatingRoutes
+            || !refreshingHostIDs.isEmpty
+            || isAnyUpdateOperationRunningExceptMobileControl
+            || isCheckingCodexRelease
+            || isCheckingCodexDesktopAppRelease
+        switch MobileControlCheckPolicy.acceptance(
+            hasExistingRequest: existing != nil,
+            controllerBusy: controllerBusy
+        ) {
+        case .replay:
+            guard let existing else {
+                return mobileControlError(status: 500, reason: "Internal Server Error", code: "check-state-invalid", message: "The update check state is unavailable")
+            }
+            return mobileControlJSONResponse(mobileControlCheckSnapshot(existing), status: 200, reason: "OK")
+        case .busy:
+            return mobileControlError(status: 409, reason: "Conflict", code: "controller-busy", message: "Another fleet operation is already running")
+        case .accept:
+            break
+        }
+
+        let check = MobileControlCheck(
+            requestId: checkRequest.requestId,
+            completed: 0,
+            total: MobileControlCheckProgressPlan.total,
+            progress: MobileControlCheckProgressPlan.initialItems()
+        )
+        var updatedChecks = mobileControlChecks
+        updatedChecks.insert(check, at: 0)
+        updatedChecks = MobileControlCheckRetention.retained(updatedChecks)
+        do {
+            try MobileControlCheckStore.saveDurably(updatedChecks)
+        } catch {
+            markMobileControlCheckJournalUnavailable()
+            return mobileControlError(status: 503, reason: "Service Unavailable", code: "check-journal-unavailable", message: "The update-check journal could not be saved; no check was started")
+        }
+        mobileControlChecks = updatedChecks
+        mobileControlActiveCheckID = check.id
+        await ActivityLogger.shared.append(
+            event: "mobile-control-check-accepted",
+            detail: "check=\(check.id.uuidString); device=\(MobileFeedSanitizer.redact(credential.deviceName))"
+        )
+        Task { @MainActor [weak self] in
+            await self?.runMobileControlCheck(check.id)
+        }
+        return mobileControlJSONResponse(check, status: 202, reason: "Accepted")
+    }
+
+    private func runMobileControlCheck(_ checkID: UUID) async {
+        guard mobileControlActiveCheckID == checkID else { return }
+        pollTask?.cancel()
+        pollTask = nil
+        let checkStartedAt = Date()
+        guard updateMobileControlCheck(
+            checkID,
+            state: .running,
+            phase: "fleet",
+            detail: "Refreshing installed versions and release feeds",
+            stepState: "running",
+            startedAt: checkStartedAt
+        ) else {
+            abandonMobileControlCheck(checkID)
+            return
+        }
+
+        let auditCompletion = await runReadOnlyUpdateAudit(
+            startedAt: checkStartedAt,
+            mobileControlCheckID: checkID,
+            progress: { [weak self] stepID, stepState, detail in
+                guard let self, self.mobileControlActiveCheckID == checkID else { return false }
+                return self.updateMobileControlCheck(
+                    checkID,
+                    state: .running,
+                    phase: stepID,
+                    detail: detail,
+                    stepState: stepState
+                )
+            }
+        )
+        guard let completion = auditCompletion else {
+            abandonMobileControlCheck(checkID)
+            return
+        }
+        guard mobileControlActiveCheckID == checkID else { return }
+        finishMobileControlCheck(checkID, state: completion.state, detail: completion.detail)
+    }
+
+    private func runReadOnlyUpdateAudit(
+        startedAt: Date,
+        mobileControlCheckID: UUID?,
+        progress: (_ stepID: String, _ state: String, _ detail: String) -> Bool
+    ) async -> MobileControlCheckCompletion? {
+        pollTask?.cancel()
+        pollTask = nil
+        guard progress("fleet", "running", "Refreshing installed versions and release feeds") else {
+            return nil
+        }
+
+        let refreshed = await refreshAll(
+            forceReleaseChecks: true,
+            mobileControlCheckID: mobileControlCheckID,
+            publishFeed: false
+        )
+        guard refreshed else {
+            guard progress("fleet", "failed", "The fresh fleet probe could not start"),
+                  progress("linux", "failed", "Not run because the fleet probe failed"),
+                  progress("publishing", "failed", "No fresh result was available to publish") else {
+                return nil
+            }
+            return MobileControlCheckCompletion(
+                successfulSources: 0,
+                failedSources: max(
+                    1,
+                    visibleHosts.count
+                        + linuxUpdateHosts.count
+                        + codexDesktopAppHosts.filter { $0.codexDesktopAppUpdateProvider?.isLinuxPackageProvider == true }.count
+                        + 1
+                        + (macOSCodexDesktopAppHosts.isEmpty ? 0 : 1)
+                ),
+                feedPublished: false
+            )
+        }
+
+        let freshHostCount = visibleHosts.filter { host in
+            let snapshot = snapshots[host.id] ?? HostSnapshot()
+            return MobileControlCheckFreshness.hostSucceeded(
+                state: snapshot.state,
+                checkedAt: snapshot.checkedAt,
+                checkStartedAt: startedAt
+            )
+        }.count
+        let fleetFailureCount = max(0, visibleHosts.count - freshHostCount)
+        var releaseResults = [
+            MobileControlCheckFreshness.releaseSucceeded(
+                failed: codexReleaseCheckFailed,
+                checkedAt: codexReleaseCheckedAt,
+                checkStartedAt: startedAt
+            )
+        ]
+        if !macOSCodexDesktopAppHosts.isEmpty {
+            releaseResults.append(MobileControlCheckFreshness.releaseSucceeded(
+                failed: codexDesktopAppReleaseCheckFailed,
+                checkedAt: codexDesktopAppReleaseCheckedAt,
+                checkStartedAt: startedAt
+            ))
+        }
+        let releaseSuccessCount = releaseResults.filter { $0 }.count
+        let releaseFailureCount = releaseResults.count - releaseSuccessCount
+        let fleetSuccessCount = freshHostCount + releaseSuccessCount
+        let combinedFleetFailures = fleetFailureCount + releaseFailureCount
+        guard progress(
+            "fleet",
+            readOnlyUpdateAuditStepState(successful: fleetSuccessCount, failed: combinedFleetFailures),
+            combinedFleetFailures == 0
+                ? "Installed versions and release feeds are fresh"
+                : "\(combinedFleetFailures) installed-version or release source\(combinedFleetFailures == 1 ? "" : "s") unavailable"
+        ) else { return nil }
+
+        guard progress("linux", "running", "Refreshing Linux package metadata") else { return nil }
+        await checkLinuxUpdates(mobileControlCheckID: mobileControlCheckID)
+        let desktopOutcomes = await refreshLinuxCodexDesktopAppReleaseChecksAfterLinuxMetadata(
+            startedAt: startedAt
+        )
+
+        let linuxTargets = linuxUpdateHosts
+        let linuxSuccessCount = linuxTargets.filter { host in
+            let snapshot = linuxUpdateSnapshots[host.id]
+            return MobileControlCheckFreshness.linuxSucceeded(
+                state: snapshot?.state,
+                checkedAt: snapshot?.checkedAt,
+                checkStartedAt: startedAt
+            )
+        }.count
+        let linuxFailureCount = max(0, linuxTargets.count - linuxSuccessCount)
+        let desktopTargetCount = codexDesktopAppHosts.filter {
+            $0.codexDesktopAppUpdateProvider?.isLinuxPackageProvider == true
+        }.count
+        let desktopSuccessCount = desktopOutcomes.values.filter {
+            $0.succeeded && $0.checkedAt >= startedAt
+        }.count
+        let desktopFailureCount = max(0, desktopTargetCount - desktopSuccessCount)
+        let combinedLinuxSuccessCount = linuxSuccessCount + desktopSuccessCount
+        let combinedLinuxFailureCount = linuxFailureCount + desktopFailureCount
+        let combinedLinuxTargetCount = linuxTargets.count + desktopTargetCount
+        let linuxStepState = combinedLinuxTargetCount == 0
+            ? "succeeded"
+            : readOnlyUpdateAuditStepState(
+                successful: combinedLinuxSuccessCount,
+                failed: combinedLinuxFailureCount
+            )
+        let linuxDetail: String
+        if combinedLinuxTargetCount == 0 {
+            linuxDetail = "No Linux package or desktop-app sources are configured"
+        } else if combinedLinuxFailureCount == 0 {
+            linuxDetail = "Linux packages \(linuxSuccessCount)/\(linuxTargets.count) · ChatGPT \(desktopSuccessCount)/\(desktopTargetCount)"
+        } else {
+            linuxDetail = "Linux packages \(linuxSuccessCount)/\(linuxTargets.count) · ChatGPT \(desktopSuccessCount)/\(desktopTargetCount) · \(combinedLinuxFailureCount) unavailable"
+        }
+        guard progress("linux", linuxStepState, linuxDetail),
+              progress("publishing", "running", "Publishing the refreshed mobile feed") else {
+            return nil
+        }
+
+        let feedPublished = publishMobileFeed()
+        guard progress(
+            "publishing",
+            feedPublished ? "succeeded" : "failed",
+            feedPublished ? "Published fresh update status" : "The fresh mobile feed could not be published"
+        ) else { return nil }
+
+        return MobileControlCheckCompletion(
+            successfulSources: fleetSuccessCount + combinedLinuxSuccessCount,
+            failedSources: combinedFleetFailures + combinedLinuxFailureCount,
+            feedPublished: feedPublished
+        )
+    }
+
+    private func readOnlyUpdateAuditStepState(successful: Int, failed: Int) -> String {
+        if failed == 0 { return "succeeded" }
+        return successful > 0 ? "partial" : "failed"
+    }
+
+    private func applyReadOnlyUpdateAuditProgress(
+        to check: inout MobileControlCheck,
+        stepID: String,
+        state: String,
+        detail: String
+    ) {
+        check.phase = stepID
+        check.detail = MobileFeedSanitizer.redact(detail)
+        check.progress = MobileControlCheckProgressPlan.updating(
+            check.progress,
+            stepID: stepID,
+            state: state,
+            detail: detail
+        )
+        check.total = MobileControlCheckProgressPlan.total
+        check.completed = MobileControlCheckProgressPlan.completedCount(check.progress)
+    }
+
+    private func failIncompleteReadOnlyUpdateAuditProgress(
+        to check: inout MobileControlCheck,
+        detail: String
+    ) {
+        let items = MobileControlCheckProgressPlan.failingIncomplete(
+            check.progress,
+            detail: detail
+        )
+        check.progress = items
+        check.total = MobileControlCheckProgressPlan.total
+        check.completed = MobileControlCheckProgressPlan.completedCount(items)
+    }
+
+    @discardableResult
+    private func updateMobileControlCheck(
+        _ checkID: UUID,
+        state: MobileControlJobState,
+        phase: String,
+        detail: String,
+        stepState: String? = nil,
+        startedAt: Date? = nil
+    ) -> Bool {
+        guard let index = mobileControlChecks.firstIndex(where: { $0.id == checkID }) else { return false }
+        mobileControlChecks[index].state = state
+        mobileControlChecks[index].phase = phase
+        mobileControlChecks[index].detail = MobileFeedSanitizer.redact(detail)
+        if let stepState {
+            applyReadOnlyUpdateAuditProgress(
+                to: &mobileControlChecks[index],
+                stepID: phase,
+                state: stepState,
+                detail: detail
+            )
+        }
+        if let startedAt { mobileControlChecks[index].startedAt = startedAt }
+        if !MobileControlCheckStore.save(mobileControlChecks) {
+            markMobileControlCheckJournalUnavailable()
+            return false
+        }
+        return true
+    }
+
+    private func abandonMobileControlCheck(_ checkID: UUID) {
+        guard mobileControlActiveCheckID == checkID else { return }
+        if let index = mobileControlChecks.firstIndex(where: { $0.id == checkID }) {
+            mobileControlChecks[index].state = .failed
+            failIncompleteReadOnlyUpdateAuditProgress(
+                to: &mobileControlChecks[index],
+                detail: "Update check stopped because its recovery journal became unavailable"
+            )
+            mobileControlChecks[index].phase = "complete"
+            mobileControlChecks[index].detail = "Update check stopped because its recovery journal became unavailable"
+            mobileControlChecks[index].finishedAt = Date()
+        }
+        mobileControlActiveCheckID = nil
+        scheduleQueuedRefreshIfNeeded()
+        if started { schedulePolling() }
+    }
+
+    private func finishMobileControlCheck(
+        _ checkID: UUID,
+        state: MobileControlJobState,
+        detail: String
+    ) {
+        guard let index = mobileControlChecks.firstIndex(where: { $0.id == checkID }) else { return }
+        mobileControlChecks[index].state = state
+        mobileControlChecks[index].phase = "complete"
+        mobileControlChecks[index].detail = MobileFeedSanitizer.redact(detail)
+        mobileControlChecks[index].finishedAt = Date()
+        mobileControlChecks[index].completed = MobileControlCheckProgressPlan.completedCount(
+            mobileControlChecks[index].progress
+        )
+        mobileControlActiveCheckID = nil
+        let check = mobileControlChecks[index]
+        mobileControlChecks = MobileControlCheckRetention.retained(mobileControlChecks)
+        if !MobileControlCheckStore.save(mobileControlChecks) {
+            markMobileControlCheckJournalUnavailable()
+        }
+        Task {
+            await ActivityLogger.shared.append(
+                event: "mobile-control-check-finished",
+                detail: "check=\(check.id.uuidString); state=\(check.state.rawValue)"
+            )
+        }
+        scheduleQueuedRefreshIfNeeded()
+        if started { schedulePolling() }
+    }
+
+    private func mobileControlCheckSnapshot(_ check: MobileControlCheck) -> MobileControlCheck {
+        var sanitized = check
+        sanitized.detail = MobileFeedSanitizer.redact(check.detail)
+        sanitized.progress = MobileControlCheckProgressPlan.normalized(check.progress)
+        sanitized.total = check.total == nil ? nil : MobileControlCheckProgressPlan.total
+        sanitized.completed = MobileControlCheckProgressPlan.boundedCompleted(check.completed)
+        return sanitized
     }
 
     private struct MobileControlTargetError: LocalizedError {
@@ -4318,14 +4927,14 @@ final class FleetModel: ObservableObject {
             }
             return MobileControlHostCapability(
                 hostId: host.id,
-                hostName: host.displayName,
+                hostName: feedDisplayName(for: host),
                 state: snapshot.state.rawValue,
                 actions: actions,
                 codexCliUpdateAvailable: cliAvailable.contains(host.id),
                 codexMacAppUpdateAvailable: appAvailable.contains(host.id),
                 linuxUpdateAvailable: linuxUpdateAvailable,
                 restartRequired: restartRequired,
-                linuxCheckedAt: linuxUpdateSnapshots[host.id]?.checkedAt,
+                linuxCheckedAt: supportsLinuxMaintenance ? linuxUpdateSnapshots[host.id]?.checkedAt : nil,
                 codexDesktopAppPlatform: desktopAppPlatform?.rawValue,
                 codexDesktopAppProvider: desktopAppProvider?.rawValue,
                 codexDesktopAppVersion: snapshot.codexDesktopAppVersion,
@@ -4354,9 +4963,7 @@ final class FleetModel: ObservableObject {
             commandAuthorityEnabled: mobileControlCommandAuthorityEnabled,
             jobJournalAvailable: mobileControlJobJournalAvailable,
             pairedDeviceCount: mobileControlPairedDeviceCount,
-            busy: mobileControlActiveJobID != nil
-                || mobileControlActiveCheckID != nil
-                || isAnyUpdateOperationRunning
+            busy: isAnyUpdateOperationRunning
                 || isRefreshing
                 || isValidatingRoutes
                 || !refreshingHostIDs.isEmpty,
@@ -4396,6 +5003,18 @@ final class FleetModel: ObservableObject {
             await ActivityLogger.shared.append(
                 event: "mobile-control-journal-failed",
                 detail: "New mobile jobs disabled"
+            )
+        }
+    }
+
+    private func markMobileControlCheckJournalUnavailable() {
+        guard mobileControlCheckJournalAvailable else { return }
+        mobileControlCheckJournalAvailable = false
+        notice = "Mobile update-check history is unavailable; new remote checks are disabled"
+        Task {
+            await ActivityLogger.shared.append(
+                event: "mobile-control-check-journal-failed",
+                detail: "New mobile update checks disabled"
             )
         }
     }
@@ -4513,6 +5132,271 @@ final class FleetModel: ObservableObject {
         if started { schedulePolling() }
     }
 
+    var canModifyMachineConfiguration: Bool {
+        !isRefreshing
+            && refreshingHostIDs.isEmpty
+            && !isValidatingRoutes
+            && !isAnyUpdateOperationRunning
+    }
+
+    func configuredHost(id: String) -> FleetHost? {
+        fleetConfiguration.hosts.first { $0.id == id }
+    }
+
+    @discardableResult
+    func addMachine(_ host: FleetHost) -> String? {
+        if let failure = followedFleetDefinitionEditFailure() { return failure }
+        guard !retiredMachineIDs.contains(host.id) else {
+            return machineConfigurationFailure(
+                "Machine ID \(host.id) belongs to retained history from a removed machine. Choose a new stable ID."
+            )
+        }
+        guard fleetConfiguration.hosts.allSatisfy({ $0.id != host.id }) else {
+            return machineConfigurationFailure("A machine with ID \(host.id) already exists")
+        }
+        let updated = FleetConfiguration(
+            version: fleetConfiguration.version,
+            hosts: fleetConfiguration.hosts + [host],
+            primaryObserverID: fleetConfiguration.primaryObserverID
+        )
+        return saveAndApplyFleetConfiguration(
+            updated,
+            successNotice: "Added \(host.displayName)"
+        )
+    }
+
+    @discardableResult
+    func updateMachine(_ host: FleetHost) -> String? {
+        if let failure = followedFleetDefinitionEditFailure() { return failure }
+        guard let index = fleetConfiguration.hosts.firstIndex(where: { $0.id == host.id }) else {
+            return machineConfigurationFailure("Machine \(host.id) is no longer configured")
+        }
+        guard hosts.first(where: { $0.id == host.id })?.isLocal != true else {
+            return machineConfigurationFailure("This observer’s local machine configuration is protected")
+        }
+        var configuredHosts = fleetConfiguration.hosts
+        configuredHosts[index] = host
+        let updated = FleetConfiguration(
+            version: fleetConfiguration.version,
+            hosts: configuredHosts,
+            primaryObserverID: fleetConfiguration.primaryObserverID
+        )
+        return saveAndApplyFleetConfiguration(
+            updated,
+            successNotice: "Updated \(host.displayName)"
+        )
+    }
+
+    @discardableResult
+    func removeMachine(id: String) -> String? {
+        if let failure = followedFleetDefinitionEditFailure() { return failure }
+        guard let configured = configuredHost(id: id) else {
+            return machineConfigurationFailure("Machine \(id) is no longer configured")
+        }
+        if hosts.first(where: { $0.id == id })?.isLocal == true {
+            return machineConfigurationFailure("The Mac running Fleetlight cannot remove itself")
+        }
+        let updated = FleetConfiguration(
+            version: fleetConfiguration.version,
+            hosts: fleetConfiguration.hosts.filter { $0.id != id },
+            primaryObserverID: fleetConfiguration.primaryObserverID
+        )
+        let result = saveAndApplyFleetConfiguration(
+            updated,
+            successNotice: "Removed \(configured.displayName)"
+        )
+        if result == nil {
+            retiredMachineIDs.insert(id)
+            UserDefaults.standard.set(Array(retiredMachineIDs).sorted(), forKey: "retiredMachineIDs")
+        }
+        return result
+    }
+
+    @discardableResult
+    func reloadFleetConfiguration() -> String? {
+        guard canModifyMachineConfiguration else {
+            return machineConfigurationFailure(
+                "Wait for the current refresh, update, or mobile operation before reloading machines"
+            )
+        }
+        do {
+            let configuration = try FleetConfigurationStore.load()
+            let reusedIDs = Set(configuration.hosts.map(\.id)).intersection(retiredMachineIDs)
+            guard reusedIDs.isEmpty else {
+                return machineConfigurationFailure(
+                    "fleet.json reuses retired machine IDs with retained history: \(reusedIDs.sorted().joined(separator: ", "))"
+                )
+            }
+            applyFleetConfiguration(
+                configuration,
+                successNotice: "Reloaded \(configuration.hosts.count) machines from fleet.json"
+            )
+            return nil
+        } catch {
+            return machineConfigurationFailure("fleet.json was not reloaded: \(error.localizedDescription)")
+        }
+    }
+
+    @discardableResult
+    func saveFleetConfiguration() -> String? {
+        if let failure = followedFleetDefinitionEditFailure() { return failure }
+        return saveAndApplyFleetConfiguration(
+            fleetConfiguration,
+            successNotice: "Saved fleet.json"
+        )
+    }
+
+    func openFleetConfiguration() {
+        do {
+            NSWorkspace.shared.open(try FleetConfigurationStore.ensureConfigurationExists())
+        } catch {
+            notice = "Could not open fleet.json: \(error.localizedDescription)"
+        }
+    }
+
+    private func saveAndApplyFleetConfiguration(
+        _ configuration: FleetConfiguration,
+        successNotice: String
+    ) -> String? {
+        guard canModifyMachineConfiguration else {
+            return machineConfigurationFailure(
+                "Wait for the current refresh, update, or mobile operation before changing machines"
+            )
+        }
+        let reusedIDs = Set(configuration.hosts.map(\.id)).intersection(retiredMachineIDs)
+        guard reusedIDs.isEmpty else {
+            return machineConfigurationFailure(
+                "Retired machine IDs cannot be reused while their history is retained: \(reusedIDs.sorted().joined(separator: ", "))"
+            )
+        }
+        do {
+            try FleetConfigurationStore.save(configuration)
+            applyFleetConfiguration(configuration, successNotice: successNotice)
+            return nil
+        } catch {
+            return machineConfigurationFailure(error.localizedDescription)
+        }
+    }
+
+    private func machineConfigurationFailure(_ detail: String) -> String {
+        notice = detail
+        return detail
+    }
+
+    private func applyFleetConfiguration(
+        _ configuration: FleetConfiguration,
+        successNotice: String
+    ) {
+        let previousConfiguration = fleetConfiguration
+        let previousSnapshots = snapshots
+        let previousByID = Dictionary(uniqueKeysWithValues: previousConfiguration.hosts.map { ($0.id, $0) })
+        let configuredByID = Dictionary(uniqueKeysWithValues: configuration.hosts.map { ($0.id, $0) })
+        let activeHostIDs = Set(configuration.hosts.map(\.id))
+        let removedHostIDs = Set(previousConfiguration.hosts.map(\.id)).subtracting(activeHostIDs)
+        let changedHostIDs = Set(configuration.hosts.compactMap { host in
+            previousByID[host.id] == host ? nil : host.id
+        })
+        let aliasesToRetire = Set(previousConfiguration.hosts.flatMap { oldHost -> [String] in
+            guard configuredByID[oldHost.id] == nil
+                    || configuredByID[oldHost.id]?.routes != oldHost.routes else { return [] }
+            return oldHost.routes.map(\.alias)
+        })
+
+        fleetConfiguration = configuration
+        hosts = FleetHost.resolvingLocalHost(in: configuration.hosts)
+        snapshots = Dictionary(uniqueKeysWithValues: hosts.map { host in
+            let snapshot = changedHostIDs.contains(host.id)
+                ? HostSnapshot()
+                : (previousSnapshots[host.id] ?? HostSnapshot())
+            return (host.id, snapshot)
+        })
+
+        hiddenHostIDs.formIntersection(activeHostIDs)
+        pinnedHostIDs.formIntersection(activeHostIDs)
+        UserDefaults.standard.set(Array(hiddenHostIDs).sorted(), forKey: "hiddenHostIDs")
+        UserDefaults.standard.set(Array(pinnedHostIDs).sorted(), forKey: "pinnedHostIDs")
+
+        refreshingHostIDs.formIntersection(activeHostIDs)
+        routeTests = routeTests.filter { activeHostIDs.contains($0.key) }
+        failureCounts = failureCounts.filter { activeHostIDs.contains($0.key) }
+        alertHold.forget(keeping: activeHostIDs)
+        settlingProblems = settlingProblems.filter { activeHostIDs.contains($0.key) }
+        lastOnlineSnapshots = lastOnlineSnapshots.filter { activeHostIDs.contains($0.key) }
+        performanceFailureCounts = performanceFailureCounts.filter { activeHostIDs.contains($0.key) }
+        observerStatusOutcomes = observerStatusOutcomes.filter { activeHostIDs.contains($0.key) }
+        codexUpdates = codexUpdates.filter { activeHostIDs.contains($0.key) }
+        codexDesktopAppUpdates = codexDesktopAppUpdates.filter { activeHostIDs.contains($0.key) }
+        linuxUpdates = linuxUpdates.filter { activeHostIDs.contains($0.key) }
+        linuxRestarts = linuxRestarts.filter { activeHostIDs.contains($0.key) }
+        macUpdateStages = macUpdateStages.filter { activeHostIDs.contains($0.key) && !changedHostIDs.contains($0.key) }
+        macSoftwareUpdates = macSoftwareUpdates.filter { activeHostIDs.contains($0.key) && !changedHostIDs.contains($0.key) }
+        linuxUpdateSnapshots = linuxUpdateSnapshots.filter { activeHostIDs.contains($0.key) }
+        LinuxUpdateStore.saveSnapshots(linuxUpdateSnapshots)
+
+        activeIncidentState = ActiveIncidentState(
+            events: incidents.filter { activeHostIDs.contains($0.hostID) }
+        )
+        activeIncidents = activeIncidentState.activeEvents
+
+        if let batch = codexUpdateBatch,
+           !removedHostIDs.isDisjoint(with: Set(batch.targetHostIDs)) {
+            codexUpdateBatch = nil
+            codexUpdates = [:]
+            codexUpdateCompletedCount = 0
+            codexUpdateTotalCount = 0
+            CodexUpdateBatchStore.clear()
+        }
+        if let batch = linuxUpdateBatch,
+           !removedHostIDs.isDisjoint(with: Set(batch.targetHostIDs)) {
+            linuxUpdateBatch = nil
+            linuxUpdates = [:]
+            linuxUpdateCompletedCount = 0
+            linuxUpdateTotalCount = 0
+            LinuxUpdateStore.clearBatch()
+        }
+
+        lastFreshSSHValidationAt = .distantPast
+        lastObserverConsistencyDetail = nil
+        observerStatusCheckedAt = nil
+        notice = successNotice
+        _ = publishMobileFeed()
+
+        if !aliasesToRetire.isEmpty {
+            Task { await Self.retireSSHConnections(routeAliases: Array(aliasesToRetire)) }
+        }
+        if started, !changedHostIDs.isEmpty {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                for hostID in changedHostIDs {
+                    guard let host = self.hosts.first(where: { $0.id == hostID }) else { continue }
+                    await self.refresh(host)
+                }
+            }
+        }
+
+        Task {
+            await ActivityLogger.shared.append(
+                event: "fleet-configuration-changed",
+                detail: "machines=\(configuration.hosts.count); added-or-changed=\(changedHostIDs.count); removed=\(removedHostIDs.count)"
+            )
+        }
+    }
+
+    nonisolated private static func retireSSHConnections(routeAliases: [String]) async {
+        await withTaskGroup(of: Void.self) { group in
+            for alias in Set(routeAliases) {
+                group.addTask {
+                    guard let arguments = SSHMultiplexing.retireArguments(routeAlias: alias) else { return }
+                    _ = await CommandRunner.runBufferedAsync(
+                        executable: "/usr/bin/ssh",
+                        arguments: arguments,
+                        timeout: 2
+                    )
+                }
+            }
+        }
+    }
+
     func setHostVisible(_ host: FleetHost, visible: Bool) {
         if visible {
             hiddenHostIDs.remove(host.id)
@@ -4564,6 +5448,47 @@ final class FleetModel: ObservableObject {
         fleetStatusFilter = fleetStatusFilter == filter ? .all : filter
         UserDefaults.standard.set(fleetStatusFilter.rawValue, forKey: "fleetStatusFilter")
         UserDefaults.standard.set(fleetStatusFilter == .attention, forKey: "attentionOnly")
+    }
+
+    // MARK: Alert muting
+
+    func activeAlertSnooze(for hostID: String) -> AlertSnooze? {
+        guard let snooze = alertSnoozes[hostID], AlertSnoozePolicy.isActive(snooze, now: Date()) else { return nil }
+        return snooze
+    }
+
+    func muteAlerts(for host: FleetHost, duration: AlertSnoozeDuration) {
+        let now = Date()
+        var updated = AlertSnoozePolicy.pruned(alertSnoozes, knownHostIDs: Set(hosts.map(\.id)), now: now)
+        let snooze = AlertSnooze(hostID: host.id, until: duration.expiry(from: now), createdAt: now)
+        updated[host.id] = snooze
+        persistAlertSnoozes(updated)
+        notice = "\(host.displayName): \(AlertSnoozePolicy.label(for: snooze, now: now).lowercased())"
+        Task {
+            await ActivityLogger.shared.append(
+                event: "alerts-muted",
+                host: host.id,
+                detail: snooze.until.map { "until=\(ISO8601DateFormatter().string(from: $0))" } ?? "until=manual"
+            )
+        }
+    }
+
+    func unmuteAlerts(for host: FleetHost) {
+        var updated = AlertSnoozePolicy.pruned(alertSnoozes, knownHostIDs: Set(hosts.map(\.id)), now: Date())
+        guard updated.removeValue(forKey: host.id) != nil || alertSnoozes[host.id] != nil else { return }
+        persistAlertSnoozes(updated)
+        notice = "\(host.displayName): alerts back on"
+        Task {
+            await ActivityLogger.shared.append(event: "alerts-unmuted", host: host.id)
+            await reportProblemsHiddenByMute(for: host)
+        }
+    }
+
+    private func persistAlertSnoozes(_ snoozes: [String: AlertSnooze]) {
+        alertSnoozes = snoozes
+        if let data = try? JSONEncoder().encode(snoozes) {
+            UserDefaults.standard.set(data, forKey: "alertSnoozes")
+        }
     }
 
     func setFleetSortMode(_ mode: FleetSortMode) {
@@ -4758,6 +5683,7 @@ final class FleetModel: ObservableObject {
             previous: previous
         )
         snapshots[host.id] = snapshot
+        scheduleMacSoftwareUpdateCheck(for: host)
         await handleTransitions(host: host, previous: previous, current: snapshot, isInitialRefresh: false)
         if host.supportsLinuxUpdates,
            snapshot.state == .online,
@@ -4774,11 +5700,19 @@ final class FleetModel: ObservableObject {
     }
 
     func testRoutes(for host: FleetHost) async {
+        guard canModifyMachineConfiguration else {
+            notice = "Wait for the current fleet operation to finish"
+            return
+        }
+        isValidatingRoutes = true
+        defer {
+            isValidatingRoutes = false
+            scheduleQueuedRefreshIfNeeded()
+        }
         routeTests[host.id] = host.routes.map {
             RouteProbeResult(route: $0, state: .checking, detail: "Checking…")
         }
-
-        let results = await testMachineDraft(host)
+        let results = await Self.machineRouteProbeResults(for: host)
         routeTests[host.id] = results
         let reachable = results.filter { $0.state == .reachable }.count
         notice = "\(host.displayName): \(reachable)/\(results.count) routes reachable"
@@ -4799,14 +5733,29 @@ final class FleetModel: ObservableObject {
             isValidatingRoutes = false
             scheduleQueuedRefreshIfNeeded()
         }
-        return await Self.routeProbeResults(for: host)
+        let results = await Self.machineRouteProbeResults(for: host)
+        let reachable = results.filter { $0.state == .reachable }.count
+        notice = "\(host.displayName): \(reachable)/\(results.count) routes reachable"
+        await ActivityLogger.shared.append(
+            event: "machine-draft-route-test",
+            host: host.id,
+            detail: results.map { "\($0.route.alias)=\($0.state.rawValue)" }.joined(separator: ",")
+        )
+        return results
     }
 
-    nonisolated private static func routeProbeResults(for host: FleetHost) async -> [RouteProbeResult] {
+    nonisolated private static func machineRouteProbeResults(
+        for host: FleetHost
+    ) async -> [RouteProbeResult] {
         await withTaskGroup(of: RouteProbeResult.self, returning: [RouteProbeResult].self) { group in
             for route in host.routes {
                 group.addTask {
-                    let snapshot = await Self.probe(host: host, route: route, includeServices: false, multiplex: false)
+                    let snapshot = await probe(
+                        host: host,
+                        route: route,
+                        includeServices: false,
+                        multiplex: false
+                    )
                     return RouteProbeResult(
                         route: route,
                         state: snapshot.state == .online ? .reachable : .unreachable,
@@ -4852,306 +5801,36 @@ final class FleetModel: ObservableObject {
 
     func revealDataFolder() {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let folder = base.appendingPathComponent("Fleetlight Public", isDirectory: true)
+        let folder = base.appendingPathComponent("Fleetlight", isDirectory: true)
         NSWorkspace.shared.open(folder)
     }
 
-    var canModifyMachineConfiguration: Bool {
-        !isRefreshing
-            && refreshingHostIDs.isEmpty
-            && !isRefreshQueued
-            && !isAnyUpdateOperationRunning
-    }
-
-    func configuredHost(id: String) -> FleetHost? {
-        fleetConfiguration.hosts.first { $0.id == id }
-    }
-
-    @discardableResult
-    func addMachine(_ host: FleetHost) -> String? {
-        guard canModifyMachineConfiguration else {
-            return "Wait for the current refresh or maintenance operation to finish"
-        }
-        guard configuredHost(id: host.id) == nil else {
-            return "A machine with ID \(host.id) already exists"
-        }
-        guard !retiredMachineIDs.contains(host.id) else {
-            return "Machine ID \(host.id) belongs to retained history from a removed machine. Choose a new stable ID."
-        }
-        return saveAndApplyMachineConfiguration(
-            FleetConfiguration(version: fleetConfiguration.version, hosts: fleetConfiguration.hosts + [host]),
-            successNotice: "Added \(host.displayName)"
-        )
-    }
-
-    @discardableResult
-    func updateMachine(_ host: FleetHost) -> String? {
-        guard canModifyMachineConfiguration else {
-            return "Wait for the current refresh or maintenance operation to finish"
-        }
-        guard let index = fleetConfiguration.hosts.firstIndex(where: { $0.id == host.id }) else {
-            return "Machine \(host.id) is no longer configured"
-        }
-        if hosts.first(where: { $0.id == host.id })?.isLocal == true {
-            return "This observer’s local machine configuration is protected"
-        }
-        var updatedHosts = fleetConfiguration.hosts
-        updatedHosts[index] = host
-        return saveAndApplyMachineConfiguration(
-            FleetConfiguration(version: fleetConfiguration.version, hosts: updatedHosts),
-            successNotice: "Updated \(host.displayName)"
-        )
-    }
-
-    @discardableResult
-    func removeMachine(id: String) -> String? {
-        guard canModifyMachineConfiguration else {
-            return "Wait for the current refresh or maintenance operation to finish"
-        }
-        guard let existing = configuredHost(id: id) else {
-            return "Machine \(id) is no longer configured"
-        }
-        guard hosts.first(where: { $0.id == id })?.isLocal != true else {
-            return "This Mac cannot be removed from its own fleet"
-        }
-        let remaining = fleetConfiguration.hosts.filter { $0.id != id }
-        let result = saveAndApplyMachineConfiguration(
-            FleetConfiguration(version: fleetConfiguration.version, hosts: remaining),
-            successNotice: "Removed \(existing.displayName)"
-        )
-        if result == nil {
-            retiredMachineIDs.insert(id)
-            UserDefaults.standard.set(Array(retiredMachineIDs).sorted(), forKey: "retiredMachineIDs")
-        }
-        return result
-    }
-
-    private func saveAndApplyMachineConfiguration(
-        _ configuration: FleetConfiguration,
-        successNotice: String
-    ) -> String? {
-        let validationErrors = configuration.validationErrors
-        guard validationErrors.isEmpty else {
-            return validationErrors.joined(separator: "\n")
-        }
-        let reusedIDs = Set(configuration.hosts.map(\.id)).intersection(retiredMachineIDs)
-        guard reusedIDs.isEmpty else {
-            return "Retired machine IDs cannot be reused while their history is retained: \(reusedIDs.sorted().joined(separator: ", "))"
-        }
-        do {
-            try FleetConfigurationStore.save(configuration)
-            applyFleetConfiguration(configuration)
-            notice = successNotice
-            return nil
-        } catch {
-            return error.localizedDescription
-        }
-    }
-
-    private func applyFleetConfiguration(_ configuration: FleetConfiguration) {
-        let previousConfiguration = fleetConfiguration
-        let previousHostsByID = Dictionary(uniqueKeysWithValues: previousConfiguration.hosts.map { ($0.id, $0) })
-        let nextHostsByID = Dictionary(uniqueKeysWithValues: configuration.hosts.map { ($0.id, $0) })
-        let changedOrAddedIDs = Set(configuration.hosts.compactMap { host in
-            previousHostsByID[host.id] == host ? nil : host.id
-        })
-        let removedIDs = Set(previousConfiguration.hosts.compactMap { host in
-            nextHostsByID[host.id] == nil ? host.id : nil
-        })
-        let affectedIDs = changedOrAddedIDs.union(removedIDs)
-        let activeIDs = Set(configuration.hosts.map(\.id))
-        let retainedLiveIDs = activeIDs.subtracting(affectedIDs)
-        let aliasesToRetire = Set(previousConfiguration.hosts
-            .filter { affectedIDs.contains($0.id) }
-            .flatMap(\.routes)
-            .map(\.alias)
-            .filter { $0 != "local" })
-
-        fleetConfiguration = configuration
-        hosts = FleetHost.resolvingLocalHost(in: configuration.hosts)
-        snapshots = Dictionary(uniqueKeysWithValues: hosts.map { host in
-            if changedOrAddedIDs.contains(host.id) {
-                return (
-                    host.id,
-                    HostSnapshot(state: .checking, detail: "Machine configuration changed; waiting for refresh")
-                )
-            }
-            return (host.id, snapshots[host.id] ?? HostSnapshot())
-        })
-
-        routeTests = routeTests.filter { retainedLiveIDs.contains($0.key) }
-        refreshingHostIDs.formIntersection(activeIDs)
-        failureCounts = failureCounts.filter { retainedLiveIDs.contains($0.key) }
-        performanceFailureCounts = performanceFailureCounts.filter { retainedLiveIDs.contains($0.key) }
-        codexUpdates = codexUpdates.filter { retainedLiveIDs.contains($0.key) }
-        codexDesktopAppUpdates = codexDesktopAppUpdates.filter { retainedLiveIDs.contains($0.key) }
-        linuxUpdateSnapshots = linuxUpdateSnapshots.filter { retainedLiveIDs.contains($0.key) }
-        observerStatusOutcomes = observerStatusOutcomes.filter { retainedLiveIDs.contains($0.key) }
-        linuxUpdates = linuxUpdates.filter { retainedLiveIDs.contains($0.key) }
-        linuxRestarts = linuxRestarts.filter { retainedLiveIDs.contains($0.key) }
-        LinuxUpdateStore.saveSnapshots(linuxUpdateSnapshots)
-
-        hiddenHostIDs.formIntersection(activeIDs)
-        pinnedHostIDs.formIntersection(activeIDs)
-        UserDefaults.standard.set(Array(hiddenHostIDs).sorted(), forKey: "hiddenHostIDs")
-        UserDefaults.standard.set(Array(pinnedHostIDs).sorted(), forKey: "pinnedHostIDs")
-
-        activeIncidentState = ActiveIncidentState(
-            events: incidents.filter { retainedLiveIDs.contains($0.hostID) }
-        )
-        activeIncidents = activeIncidentState.activeEvents
-        lastObserverConsistencyDetail = nil
-        observerStatusCheckedAt = nil
-        lastFreshSSHValidationAt = .distantPast
-
-        reconcileUpdateBatches(activeIDs: activeIDs, affectedIDs: affectedIDs)
-        codexUpdateTotalCount = codexUpdateBatch?.targetHostIDs.count ?? codexUpdates.count
-        codexUpdateCompletedCount = codexUpdates.values.filter { $0.phase.isTerminal }.count
-        linuxUpdateTotalCount = linuxUpdateBatch?.targetHostIDs.count ?? linuxUpdates.count
-        linuxUpdateCompletedCount = linuxUpdates.values.filter { $0.phase.isTerminal }.count
-        linuxRestartTotalCount = linuxRestarts.count
-        linuxRestartCompletedCount = linuxRestarts.values.filter { $0.phase.isTerminal }.count
-
-        _ = publishMobileFeed()
-
-        guard !affectedIDs.isEmpty else { return }
-        pollTask?.cancel()
-        let refreshIDs = configuration.hosts.map(\.id).filter { changedOrAddedIDs.contains($0) }
-        Task { [weak self] in
-            await Self.retireSSHPools(aliases: aliasesToRetire)
-            guard let self else { return }
-            await ActivityLogger.shared.append(
-                event: "fleet-configuration-applied",
-                detail: "added-or-changed=\(changedOrAddedIDs.count); removed=\(removedIDs.count)"
-            )
-            guard self.started else { return }
-            for hostID in refreshIDs {
-                guard let host = self.hosts.first(where: { $0.id == hostID }) else { continue }
-                await self.refresh(host)
-            }
-            self.schedulePolling()
-        }
-    }
-
-    private func reconcileUpdateBatches(activeIDs: Set<String>, affectedIDs: Set<String>) {
-        if let batch = codexUpdateBatch,
-           !affectedIDs.isDisjoint(with: Set(batch.targetHostIDs)) {
-            if batch.finishedAt != nil {
-                codexUpdateBatch = nil
-                codexUpdates = [:]
-                CodexUpdateBatchStore.clear()
-            } else {
-                let retainedTargets = batch.targetHostIDs.filter {
-                    activeIDs.contains($0) && !affectedIDs.contains($0)
-                }
-                if retainedTargets.isEmpty {
-                    codexUpdateBatch = nil
-                    codexUpdates = [:]
-                    CodexUpdateBatchStore.clear()
-                } else {
-                    let retainedProgress = codexUpdates.filter { retainedTargets.contains($0.key) }
-                    let retainedBatch = PersistedCodexUpdateBatch(
-                        id: batch.id,
-                        targetHostIDs: retainedTargets,
-                        startedAt: batch.startedAt,
-                        progress: retainedProgress,
-                        finishedAt: batch.finishedAt
-                    )
-                    codexUpdateBatch = retainedBatch
-                    CodexUpdateBatchStore.save(retainedBatch)
-                }
-            }
-        }
-
-        if let batch = linuxUpdateBatch,
-           !affectedIDs.isDisjoint(with: Set(batch.targetHostIDs)) {
-            if batch.finishedAt != nil {
-                linuxUpdateBatch = nil
-                linuxUpdates = [:]
-                LinuxUpdateStore.clearBatch()
-            } else {
-                let retainedTargets = batch.targetHostIDs.filter {
-                    activeIDs.contains($0) && !affectedIDs.contains($0)
-                }
-                if retainedTargets.isEmpty {
-                    linuxUpdateBatch = nil
-                    linuxUpdates = [:]
-                    LinuxUpdateStore.clearBatch()
-                } else {
-                    let retainedProgress = linuxUpdates.filter { retainedTargets.contains($0.key) }
-                    let retainedBatch = PersistedLinuxUpdateBatch(
-                        id: batch.id,
-                        targetHostIDs: retainedTargets,
-                        startedAt: batch.startedAt,
-                        progress: retainedProgress,
-                        finishedAt: batch.finishedAt
-                    )
-                    linuxUpdateBatch = retainedBatch
-                    LinuxUpdateStore.saveBatch(retainedBatch)
-                }
-            }
-        }
-    }
-
-    nonisolated private static func retireSSHPools(aliases: Set<String>) async {
-        await withTaskGroup(of: Void.self) { group in
-            for alias in aliases {
-                group.addTask {
-                    guard let arguments = SSHMultiplexing.retireArguments(routeAlias: alias) else { return }
-                    _ = await CommandRunner.runBufferedAsync(
-                        executable: "/usr/bin/ssh",
-                        arguments: arguments,
-                        timeout: 2
-                    )
-                }
-            }
-        }
-    }
-
-    func openFleetConfiguration() {
-        do {
-            NSWorkspace.shared.open(try FleetConfigurationStore.ensureConfigurationExists())
-        } catch {
-            notice = "Could not open fleet.json: \(error.localizedDescription)"
-        }
-    }
-
-    func reloadFleetConfiguration() {
-        guard canModifyMachineConfiguration else {
-            notice = "Wait for the current refresh or maintenance operation before reloading fleet.json"
+    func wake(_ host: FleetHost) async {
+        guard host.canWake else { return }
+        let script = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".codex/skills/ssh-fleet/scripts/\(host.wakeScriptName)")
+            .path
+        guard FileManager.default.fileExists(atPath: script) else {
+            notice = "\(host.displayName) has no wake script (~/.codex/skills/ssh-fleet/scripts/\(host.wakeScriptName))"
+            await ActivityLogger.shared.append(event: "wake-command-failed", host: host.id, detail: "missing \(host.wakeScriptName)")
             return
         }
-        do {
-            let configuration = try FleetConfigurationStore.load()
-            let reusedIDs = Set(configuration.hosts.map(\.id)).intersection(retiredMachineIDs)
-            guard reusedIDs.isEmpty else {
-                notice = "fleet.json reuses retired machine IDs with retained history: \(reusedIDs.sorted().joined(separator: ", "))"
-                return
-            }
-            applyFleetConfiguration(configuration)
-            notice = "Loaded \(hosts.count) machine\(hosts.count == 1 ? "" : "s") from fleet.json"
-        } catch {
-            notice = "fleet.json was not reloaded: \(error.localizedDescription)"
-        }
-    }
-
-    func wake(_ host: FleetHost) async {
-        guard let macAddress = host.wakeMACAddress else { return }
         snapshots[host.id]?.state = .waking
         snapshots[host.id]?.detail = "Sending Wake-on-LAN packet…"
         notice = nil
         await ActivityLogger.shared.append(event: "wake-requested", host: host.id)
 
-        do {
-            let broadcastAddress = host.wakeBroadcastAddress ?? "255.255.255.255"
-            try await Task.detached {
-                try WakeOnLAN.send(macAddress: macAddress, broadcastAddress: broadcastAddress)
-            }.value
-        } catch {
-            let detail = "Wake command failed: \(error.localizedDescription)"
-            snapshots[host.id] = HostSnapshot(state: .unreachable, checkedAt: Date(), detail: detail)
-            notice = detail
-            await ActivityLogger.shared.append(event: "wake-command-failed", host: host.id, detail: detail)
+        let result = await CommandRunner.runAsync(
+            executable: "/bin/zsh",
+            arguments: [script],
+            timeout: 15
+        )
+
+        guard result.exitCode == 0, !result.timedOut else {
+            var failed = ProbeParser.snapshot(from: result)
+            failed.detail = "Wake command failed: \(failed.detail)"
+            snapshots[host.id] = failed
+            await ActivityLogger.shared.append(event: "wake-command-failed", host: host.id, detail: failed.detail)
             return
         }
 
@@ -5159,7 +5838,7 @@ final class FleetModel: ObservableObject {
         await ActivityLogger.shared.append(
             event: "wake-packet-sent",
             host: host.id,
-            detail: "Magic packet sent"
+            detail: result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         )
 
         for _ in 1...15 {
@@ -5205,10 +5884,7 @@ final class FleetModel: ObservableObject {
             notice = "This Mac is monitored locally"
             return
         }
-        let alias = snapshots[host.id]?.routeAlias.flatMap { selectedAlias in
-            host.routes.contains(where: { $0.alias == selectedAlias }) ? selectedAlias : nil
-        } ?? host.routes.first?.alias
-        guard let alias else {
+        guard let alias = snapshots[host.id]?.routeAlias ?? host.routes.first?.alias else {
             notice = "No SSH route is configured for \(host.displayName)"
             return
         }
@@ -5502,10 +6178,9 @@ final class FleetModel: ObservableObject {
     }
 
     private func schedulePolling() {
-        guard !isRunningReadOnlyUpdateCheck,
-              mobileControlActiveCheckID == nil,
-              linuxRefreshDeferralDepth == 0,
+        guard linuxRefreshDeferralDepth == 0,
               !refreshRequestQueue.isQueued,
+              !isCheckingAllUpdates,
               !isCheckingCodexRelease,
               !isCheckingCodexDesktopAppRelease else { return }
         pollTask?.cancel()
@@ -5515,13 +6190,44 @@ final class FleetModel: ObservableObject {
                 let interval = self.refreshInterval
                 try? await Task.sleep(for: .seconds(interval))
                 guard !Task.isCancelled else { break }
-                guard !self.isRunningReadOnlyUpdateCheck,
-                      self.mobileControlActiveCheckID == nil,
-                      !self.isCheckingCodexRelease,
+                guard !self.isCheckingCodexRelease,
                       !self.isCheckingCodexDesktopAppRelease else { continue }
-                await self.refreshAll(mobileControlCheckID: nil)
+                await self.refreshAll()
             }
         }
+    }
+
+    /// Once a mute has ended, tells the user about anything it hid that is still wrong.
+    /// Runs after each check and when alerts are turned back on.
+    private func reportProblemsHiddenByMute(for host: FleetHost) async {
+        guard let problems = mutedAlertProblems[host.id],
+              !AlertSnoozePolicy.isActive(alertSnoozes[host.id], now: Date()) else { return }
+        mutedAlertProblems[host.id] = nil
+        let snapshot = snapshots[host.id] ?? HostSnapshot()
+        var lines: [String] = []
+        if problems.contains(MutedAlertPolicy.hostKey), snapshot.state == .unreachable {
+            lines.append(
+                FleetConnectionClassifier.status(for: snapshot) == .accessIssue
+                    ? "Monitoring access failed: \(snapshot.detail)"
+                    : "Unreachable: \(snapshot.detail)"
+            )
+        }
+        if snapshot.state == .online {
+            if problems.contains(MutedAlertPolicy.diskKey), let disk = snapshot.diskPercent, disk >= 90 {
+                lines.append("Root disk is \(disk)% used")
+            }
+            for service in snapshot.services
+            where service.state.needsAttention && problems.contains(MutedAlertPolicy.serviceKey(service.kind.rawValue)) {
+                lines.append("\(service.kind.displayName): \(service.detail)")
+            }
+        }
+        guard !lines.isEmpty else { return }
+        await postNotification(
+            title: "\(host.displayName) still needs attention",
+            body: lines.joined(separator: " · "),
+            host: host.id,
+            event: "muted-alerts-summary"
+        )
     }
 
     private func handleTransitions(
@@ -5530,12 +6236,39 @@ final class FleetModel: ObservableObject {
         current: HostSnapshot,
         isInitialRefresh: Bool
     ) async {
+        await evaluateTransitions(host: host, previous: previous, current: current, isInitialRefresh: isInitialRefresh)
+        await reportProblemsHiddenByMute(for: host)
+    }
+
+    private func evaluateTransitions(
+        host: FleetHost,
+        previous: HostSnapshot?,
+        current: HostSnapshot,
+        isInitialRefresh: Bool
+    ) async {
         let oldFailureCount = failureCounts[host.id, default: 0]
+        var outcome = AlertHoldOutcome()
+        if current.state == .online || current.state == .unreachable {
+            alertHold.holdSeconds = alertHoldSeconds
+            outcome = alertHold.observe(
+                hostID: host.id,
+                problems: AlertProblem.problems(for: current),
+                now: Date(),
+                partial: current.state == .unreachable
+            )
+            let settling = alertHold.settling(hostID: host.id)
+            settlingProblems[host.id] = settling.isEmpty ? nil : settling
+        }
+        if current.state == .online { lastOnlineSnapshots[host.id] = current }
+        // Cleared before the delay ran out: kept in the timeline, never notified.
+        for item in outcome.brief {
+            await recordIncident(host: host, kind: .brief, title: item.title, detail: item.detail)
+        }
 
         if current.state == .unreachable {
-            let newFailureCount = oldFailureCount + 1
-            failureCounts[host.id] = newFailureCount
-            if !isInitialRefresh && newFailureCount == 2 {
+            let confirmed = outcome.confirmed.contains { $0.key == AlertProblem.unreachableKey }
+            failureCounts[host.id] = confirmed ? 2 : 1
+            if !isInitialRefresh && outcome.newlyConfirmed.contains(where: { $0.key == AlertProblem.unreachableKey }) {
                 let hasAccessIssue = FleetConnectionClassifier.status(for: current) == .accessIssue
                 let title = hasAccessIssue
                     ? "\(host.displayName) monitoring access failed"
@@ -5594,7 +6327,8 @@ final class FleetModel: ObservableObject {
             )
         }
 
-        if (previous.diskPercent ?? 0) < 90, let disk = current.diskPercent, disk >= 90 {
+        for problem in outcome.newlyConfirmed where problem.key == AlertProblem.diskKey {
+            let disk = current.diskPercent ?? 90
             await recordIncident(
                 host: host,
                 kind: .diskWarning,
@@ -5609,37 +6343,40 @@ final class FleetModel: ObservableObject {
             )
         }
 
-        for service in current.services {
-            guard let oldService = previous.services.first(where: { $0.kind == service.kind }),
-                  oldService.state != service.state else { continue }
-
-            if service.state.needsAttention {
-                await recordIncident(
-                    host: host,
-                    kind: .serviceAttention,
-                    title: "\(service.kind.displayName) needs attention",
-                    detail: service.detail
-                )
-                await postNotification(
-                    title: "\(service.kind.displayName) needs attention",
-                    body: "\(host.displayName): \(service.detail)",
-                    host: host.id,
-                    event: "service-\(service.kind.rawValue)-attention"
-                )
-            } else if oldService.state.needsAttention {
-                await recordIncident(
-                    host: host,
-                    kind: .serviceRecovered,
-                    title: "\(service.kind.displayName) recovered",
-                    detail: service.detail
-                )
-                await postNotification(
-                    title: "\(service.kind.displayName) recovered",
-                    body: "\(host.displayName): \(service.detail)",
-                    host: host.id,
-                    event: "service-\(service.kind.rawValue)-recovered"
-                )
-            }
+        // A service alerts once it has needed attention for the alert delay, and recovers only if it alerted.
+        for problem in outcome.newlyConfirmed where problem.key.hasPrefix("service:") {
+            let kind = String(problem.key.dropFirst("service:".count))
+            guard let service = current.services.first(where: { $0.kind.rawValue == kind }) else { continue }
+            await recordIncident(
+                host: host,
+                kind: .serviceAttention,
+                title: "\(service.kind.displayName) needs attention",
+                detail: service.detail
+            )
+            await postNotification(
+                title: "\(service.kind.displayName) needs attention",
+                body: "\(host.displayName): \(service.detail)",
+                host: host.id,
+                event: "service-\(service.kind.rawValue)-attention"
+            )
+        }
+        for problem in outcome.clearedConfirmed where problem.key.hasPrefix("service:") {
+            let kind = String(problem.key.dropFirst("service:".count))
+            let service = current.services.first(where: { $0.kind.rawValue == kind })
+            let name = service?.kind.displayName ?? ServiceKind(rawValue: kind)?.displayName ?? kind
+            let detail = service?.detail ?? "No longer reported"
+            await recordIncident(
+                host: host,
+                kind: .serviceRecovered,
+                title: "\(name) recovered",
+                detail: detail
+            )
+            await postNotification(
+                title: "\(name) recovered",
+                body: "\(host.displayName): \(detail)",
+                host: host.id,
+                event: "service-\(kind)-recovered"
+            )
         }
     }
 
@@ -5681,8 +6418,20 @@ final class FleetModel: ObservableObject {
         }
     }
 
-    private func postNotification(title: String, body: String, host: String, event: String) async {
+    func postNotification(title: String, body: String, host: String, event: String) async {
         guard notificationsEnabled else { return }
+        let isMuted = AlertSnoozePolicy.isActive(alertSnoozes[host], now: Date())
+        var remembered = mutedAlertProblems[host] ?? []
+        let disposition = MutedAlertPolicy.disposition(event: event, isMuted: isMuted, remembered: &remembered)
+        mutedAlertProblems[host] = remembered.isEmpty ? nil : remembered
+        if disposition == .suppress {
+            await ActivityLogger.shared.append(
+                event: isMuted ? "notification-muted" : "notification-skipped-after-mute",
+                host: host,
+                detail: "\(title): \(body)"
+            )
+            return
+        }
         let identifier = "\(host)-\(event)-\(Int(Date().timeIntervalSince1970))"
         await NotificationManager.shared.send(title: title, body: body, identifier: identifier)
         await ActivityLogger.shared.append(event: "notification-sent", host: host, detail: "\(title): \(body)")
@@ -5748,13 +6497,9 @@ final class FleetModel: ObservableObject {
         return Int(elapsed / 1_000_000)
     }
 
-    nonisolated private static func fetchLatestCodexRelease(bypassCaches: Bool = false) async -> String? {
+    nonisolated private static func fetchLatestCodexRelease() async -> String? {
         guard let url = URL(string: "https://registry.npmjs.org/@openai%2Fcodex/latest") else { return nil }
-        let request = MobileControlReleaseRequestPolicy.request(
-            url: url,
-            accept: "application/json",
-            bypassCaches: bypassCaches
-        )
+        let request = ReleaseFeedRequestBuilder.make(url: url, accept: "application/json")
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let httpResponse = response as? HTTPURLResponse,
@@ -5765,13 +6510,9 @@ final class FleetModel: ObservableObject {
         }
     }
 
-    nonisolated private static func fetchLatestCodexDesktopAppRelease(bypassCaches: Bool = false) async -> String? {
+    nonisolated private static func fetchLatestCodexDesktopAppRelease() async -> String? {
         guard let url = URL(string: "https://persistent.oaistatic.com/codex-app-prod/appcast.xml") else { return nil }
-        let request = MobileControlReleaseRequestPolicy.request(
-            url: url,
-            accept: "application/xml",
-            bypassCaches: bypassCaches
-        )
+        let request = ReleaseFeedRequestBuilder.make(url: url, accept: "application/xml")
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let httpResponse = response as? HTTPURLResponse,
@@ -5786,7 +6527,7 @@ final class FleetModel: ObservableObject {
         host: FleetHost,
         routeAlias: String?
     ) async -> CommandResult {
-        await runLinuxCommand(
+        await runHostCommand(
             LinuxUpdateCheckCommandBuilder.build(),
             host: host,
             routeAlias: routeAlias,
@@ -5795,28 +6536,11 @@ final class FleetModel: ObservableObject {
         )
     }
 
-    nonisolated private static func runLinuxUpdateCheckWithRetry(
-        host: FleetHost,
-        routeAlias: String?
-    ) async -> LinuxUpdateSnapshot {
-        let firstResult = await runLinuxUpdateCheck(host: host, routeAlias: routeAlias)
-        let firstSnapshot = LinuxUpdateCheckParser.snapshot(from: firstResult)
-        guard LinuxUpdateCheckRetryPolicy.shouldRetry(
-            state: firstSnapshot.state,
-            completedRetryCount: 0
-        ) else { return firstSnapshot }
-
-        try? await Task.sleep(for: .milliseconds(350))
-        guard !Task.isCancelled else { return firstSnapshot }
-        let retryResult = await runLinuxUpdateCheck(host: host, routeAlias: routeAlias)
-        return LinuxUpdateCheckParser.snapshot(from: retryResult)
-    }
-
     nonisolated private static func runLinuxUpdateRecoveryCheck(
         host: FleetHost,
         routeAlias: String?
     ) async -> CommandResult {
-        await runLinuxCommand(
+        await runHostCommand(
             LinuxUpdateCheckCommandBuilder.build(refreshMetadata: false),
             host: host,
             routeAlias: routeAlias,
@@ -5828,7 +6552,7 @@ final class FleetModel: ObservableObject {
         host: FleetHost,
         routeAlias: String?
     ) async -> CommandResult {
-        await runLinuxCommand(
+        await runHostCommand(
             LinuxUpdateCommandBuilder.build(),
             host: host,
             routeAlias: routeAlias,
@@ -5841,7 +6565,7 @@ final class FleetModel: ObservableObject {
         host: FleetHost,
         routeAlias: String?
     ) async -> CommandResult {
-        await runLinuxCommand(
+        await runHostCommand(
             LinuxRestartCommandBuilder.build(),
             host: host,
             routeAlias: routeAlias,
@@ -5854,7 +6578,7 @@ final class FleetModel: ObservableObject {
         host: FleetHost,
         routeAlias: String?
     ) async -> CommandResult {
-        await runLinuxCommand(
+        await runHostCommand(
             LinuxRestartRequirementCommandBuilder.build(),
             host: host,
             routeAlias: routeAlias,
@@ -5862,7 +6586,7 @@ final class FleetModel: ObservableObject {
         )
     }
 
-    nonisolated private static func runLinuxCommand(
+    nonisolated private static func runHostCommand(
         _ command: String,
         host: FleetHost,
         routeAlias: String?,
@@ -5970,7 +6694,8 @@ final class FleetModel: ObservableObject {
 
     nonisolated private static func runCodexDesktopAppUpdate(
         host: FleetHost,
-        routeAlias: String?
+        routeAlias: String?,
+        systemUpgrade: Bool
     ) async -> CommandResult {
         let command = CodexDesktopAppUpdateCommandBuilder.build()
         if host.isLocal {
@@ -5999,7 +6724,8 @@ final class FleetModel: ObservableObject {
                 serverAliveCountMax: 2,
                 multiplex: false
             ),
-            timeout: 1_200
+            // Omarchy also runs AUR builds, migrations and boot checks.
+            timeout: systemUpgrade ? 3_600 : 1_200
         )
     }
 
@@ -6112,7 +6838,11 @@ final class FleetModel: ObservableObject {
         }
 
         let direct = await probe(host: host, route: directRoute, includeServices: includeServices, multiplex: multiplex)
-        guard direct.state != .online, host.routes.count > 1 else { return direct }
+        guard direct.state != .online else { return direct }
+        guard host.routes.count > 1 else {
+            return await retriedOnce(host: host, route: directRoute, failed: direct, includeServices: includeServices,
+                                     multiplex: multiplex, routeCount: 1)
+        }
 
         let fallbacks = Array(host.routes.dropFirst())
         let recovered = await withTaskGroup(of: HostSnapshot.self, returning: HostSnapshot?.self) { group in
@@ -6133,7 +6863,28 @@ final class FleetModel: ObservableObject {
         }
 
         if let recovered { return recovered }
+        return await retriedOnce(host: host, route: directRoute, failed: direct, includeServices: includeServices,
+                                 multiplex: multiplex, routeCount: host.routes.count)
+    }
 
+    /// A dropped packet or a relay changing over is not a machine going away: one more try on the first route
+    /// after a short pause, unless the failure was refused access or the check was cancelled.
+    nonisolated private static func retriedOnce(
+        host: FleetHost,
+        route: SSHRoute,
+        failed direct: HostSnapshot,
+        includeServices: Bool,
+        multiplex: Bool,
+        routeCount: Int
+    ) async -> HostSnapshot {
+        if !host.isLocal, !Task.isCancelled, FleetConnectionClassifier.status(for: direct) == .offline {
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled {
+                let again = await probe(host: host, route: route, includeServices: includeServices, multiplex: multiplex)
+                if again.state == .online { return again }
+            }
+        }
+        guard routeCount > 1 else { return direct }
         var failed = direct
         failed.routeName = "No working route"
         failed.routeAlias = nil
@@ -6185,6 +6936,9 @@ final class FleetModel: ObservableObject {
                 ),
                 timeout: 15
             )
+        }
+        if multiplex, !host.isLocal, !Task.isCancelled, SSHMultiplexing.shouldRetryProbeUnpooled(result) {
+            return await probe(host: host, route: route, includeServices: includeServices, multiplex: false)
         }
         var snapshot = ProbeParser.snapshot(from: result, route: route)
         let serviceOrder = Dictionary(
