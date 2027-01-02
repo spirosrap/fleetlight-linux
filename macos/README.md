@@ -6,6 +6,11 @@ Fleetlight is a native macOS menu-bar command center for a small fleet of Macs a
 
 Fleetlight keeps the fleet in `~/Library/Application Support/Fleetlight/fleet.json`, edited in the machine manager (**Settings** in the panel footer) or by hand. Each machine has an id, a name, an SF Symbol, its SSH routes (aliases from `~/.ssh/config`, tried in order) and the services to check. The Mac running Fleetlight finds itself in the list by hostname and is checked locally, without SSH. On first launch Fleetlight writes an example fleet of two Macs and five Linux machines; replace it with yours. A machine marked `canWake` is woken by `~/.codex/skills/ssh-fleet/scripts/wake_<id>.sh`, with hyphens in the id written as underscores.
 
+## What's new in 5.12
+
+- **Drag machines in the dashboard sidebar to change their order.** Drop a machine on the top or bottom half of another to place it above or below. On a machine's page, ⌥↑ and ⌥↓ move it one place. The order is saved in `fleet.json`, as in Fleetlight for Linux, and the phone feed lists machines in that order. The menu-bar list keeps its own sorting.
+- A Mac that follows a primary observer takes the order from the primary, so there you reorder on the primary.
+
 ## What's new in 5.11.1
 
 - The source is now public, in the `macos/` folder of the one Fleetlight repository. The built-in example fleet uses made-up machines; your own stays in `fleet.json`.

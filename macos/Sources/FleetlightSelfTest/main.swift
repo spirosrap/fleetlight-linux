@@ -2467,6 +2467,30 @@ let duplicateFleetConfiguration = FleetConfiguration(hosts: [
     FleetHost.canonicalDefaults[0],
 ])
 test.require(duplicateFleetConfiguration.validationErrors.contains(where: { $0.contains("IDs must be unique") }), "duplicate machine IDs should be rejected")
+let orderingConfiguration = FleetConfiguration(hosts: FleetHost.canonicalDefaults, primaryObserverID: "mac-mini")
+let defaultOrder = orderingConfiguration.hosts.map(\.id)
+func movedOrder(_ id: String, beside target: String, after: Bool) -> [String]? {
+    orderingConfiguration.movingHost(id: id, beside: target, after: after)?.hosts.map(\.id)
+}
+let lastDefaultID = defaultOrder[defaultOrder.count - 1]
+test.require(movedOrder(lastDefaultID, beside: defaultOrder[0], after: false) == [lastDefaultID] + defaultOrder.dropLast(),
+             "a machine dropped on the top half of the first row goes first")
+test.require(movedOrder(defaultOrder[0], beside: lastDefaultID, after: true) == Array(defaultOrder.dropFirst()) + [defaultOrder[0]],
+             "a machine dropped on the bottom half of the last row goes last")
+test.require(movedOrder(defaultOrder[0], beside: defaultOrder[1], after: false) == defaultOrder
+             && movedOrder(defaultOrder[1], beside: defaultOrder[0], after: true) == defaultOrder,
+             "dropping a machine beside its own place keeps the order")
+test.require(movedOrder(defaultOrder[0], beside: defaultOrder[2], after: false) == [defaultOrder[1], defaultOrder[0]] + defaultOrder.dropFirst(2),
+             "moving down lands just above the row it was dropped on")
+test.require(movedOrder(defaultOrder[0], beside: defaultOrder[0], after: true) == nil
+             && movedOrder("missing", beside: defaultOrder[0], after: false) == nil
+             && movedOrder(defaultOrder[0], beside: "missing", after: false) == nil,
+             "moving onto itself or with an unknown machine changes nothing")
+test.require(orderingConfiguration.movingHost(id: defaultOrder[0], beside: lastDefaultID, after: true).map {
+                 $0.primaryObserverID == "mac-mini" && $0.version == orderingConfiguration.version
+                     && $0.validationErrors.isEmpty && Set($0.hosts) == Set(orderingConfiguration.hosts)
+             } == true,
+             "a reorder keeps every machine, the primary observer and a valid configuration")
 let unsafeRouteConfiguration = FleetConfiguration(hosts: [
     FleetHost(
         id: "observer",

@@ -1528,6 +1528,10 @@ final class FleetModel: ObservableObject {
         if !removed.isEmpty { parts.append("removed \(removed.joined(separator: ", "))") }
         if !changed.isEmpty { parts.append("updated \(changed.joined(separator: ", "))") }
         if previous.primaryObserverID != next.primaryObserverID { parts.append("primary observer changed") }
+        let kept = Set(previousByID.keys).intersection(nextByID.keys)
+        if previous.hosts.map(\.id).filter(kept.contains) != next.hosts.map(\.id).filter(kept.contains) {
+            parts.append("new machine order")
+        }
         return parts.isEmpty ? "no machine changes" : parts.joined(separator: "; ")
     }
 
@@ -5210,6 +5214,49 @@ final class FleetModel: ObservableObject {
             UserDefaults.standard.set(Array(retiredMachineIDs).sorted(), forKey: "retiredMachineIDs")
         }
         return result
+    }
+
+    /// Whether the dashboard sidebar lets machines be dragged into a new order. A Mac that follows
+    /// a primary observer takes its order from the primary's fleet.json, so it cannot.
+    var canReorderMachines: Bool { followedPrimaryObserver == nil }
+
+    /// Puts one machine just before or just after another and saves the order in fleet.json, as
+    /// the Linux app does when a computer is dragged in its sidebar. Only the order changes, so
+    /// unlike other machine edits this does not wait for a refresh and nothing is checked again.
+    @discardableResult
+    func moveMachine(id: String, beside target: String, after: Bool) -> String? {
+        guard id != target else { return nil }
+        if let failure = followedFleetDefinitionEditFailure() { return failure }
+        guard let updated = fleetConfiguration.movingHost(id: id, beside: target, after: after) else {
+            return machineConfigurationFailure("That machine is no longer configured")
+        }
+        guard updated != fleetConfiguration else { return nil }
+        do {
+            try FleetConfigurationStore.save(updated)
+        } catch {
+            return machineConfigurationFailure("The new machine order was not saved: \(error.localizedDescription)")
+        }
+        fleetConfiguration = updated
+        let position = Dictionary(uniqueKeysWithValues: updated.hosts.enumerated().map { ($1.id, $0) })
+        hosts.sort { (position[$0.id] ?? Int.max) < (position[$1.id] ?? Int.max) }
+        _ = publishMobileFeed()
+        Task {
+            await ActivityLogger.shared.append(
+                event: "fleet-machine-moved",
+                host: id,
+                detail: "\(after ? "after" : "before") \(target)"
+            )
+        }
+        return nil
+    }
+
+    /// ⌥↑ and ⌥↓ on a machine's page move it one place among the machines the sidebar shows.
+    @discardableResult
+    func shiftMachine(id: String, by step: Int) -> String? {
+        let shown = visibleHosts
+        guard let index = shown.firstIndex(where: { $0.id == id }),
+              shown.indices.contains(index + step) else { return nil }
+        return moveMachine(id: id, beside: shown[index + step].id, after: step > 0)
     }
 
     @discardableResult

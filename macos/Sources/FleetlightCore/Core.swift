@@ -853,6 +853,20 @@ public struct FleetConfiguration: Codable, Equatable, Sendable {
     /// Defaults stay unresolved so the same file is safe on every Fleetlight observer.
     public static let `default` = FleetConfiguration(hosts: FleetHost.canonicalDefaults)
 
+    /// The same machines with one of them placed just before or just after another, which is how
+    /// the dashboard sidebar's drag and ⌥↑/⌥↓ reorder the fleet (the Linux app's `move_host`).
+    /// Nil when either machine is missing or both are the same machine.
+    public func movingHost(id: String, beside target: String, after: Bool) -> FleetConfiguration? {
+        guard id != target,
+              let from = hosts.firstIndex(where: { $0.id == id }),
+              hosts.contains(where: { $0.id == target }) else { return nil }
+        var reordered = hosts
+        let moving = reordered.remove(at: from)
+        guard let index = reordered.firstIndex(where: { $0.id == target }) else { return nil }
+        reordered.insert(moving, at: after ? index + 1 : index)
+        return FleetConfiguration(version: version, hosts: reordered, primaryObserverID: primaryObserverID)
+    }
+
     public var validationErrors: [String] {
         var errors: [String] = []
         if version != Self.currentVersion {

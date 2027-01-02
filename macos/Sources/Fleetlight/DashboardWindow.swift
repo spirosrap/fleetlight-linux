@@ -1,6 +1,7 @@
 import AppKit
 import FleetlightCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum DashboardDestination: Hashable {
     case overview
@@ -206,10 +207,33 @@ struct DashboardView: View {
                 .keyboardShortcut("j", modifiers: .command)
             Button("Timeline") { navigation.go(.timeline) }
                 .keyboardShortcut("t", modifiers: .command)
+            Button("Move Machine Up") { shiftOpenMachine(by: -1) }
+                .keyboardShortcut(.upArrow, modifiers: .option)
+                .disabled(!canShiftOpenMachine)
+            Button("Move Machine Down") { shiftOpenMachine(by: 1) }
+                .keyboardShortcut(.downArrow, modifiers: .option)
+                .disabled(!canShiftOpenMachine)
         }
         .opacity(0)
         .frame(width: 0, height: 0)
         .accessibilityHidden(true)
+    }
+
+    private var openMachineID: String? {
+        if case let .machine(hostID) = navigation.destination { hostID } else { nil }
+    }
+
+    /// ⌥↑/⌥↓ move the open machine, as Alt+Up/Alt+Down do in the Linux app. Off while the palette
+    /// is open, so they never take the keys from its search field.
+    private var canShiftOpenMachine: Bool {
+        openMachineID != nil && !navigation.isPaletteVisible && model.canReorderMachines
+    }
+
+    private func shiftOpenMachine(by step: Int) {
+        guard let hostID = openMachineID else { return }
+        withAnimation(.easeOut(duration: 0.15)) {
+            _ = model.shiftMachine(id: hostID, by: step)
+        }
     }
 
     @ViewBuilder
@@ -299,6 +323,7 @@ private struct DashboardSidebar: View {
     @ObservedObject var navigation: DashboardNavigation
     @ObservedObject private var watch = FleetWatchStore.shared
     @ObservedObject private var quota = AgentQuotaStore.shared
+    @State private var machineDropTarget: MachineDropTarget?
 
     private var updateCount: Int {
         model.codexUpdateCenterSummary.totalUpdateCount + model.linuxUpdateAvailableHosts.count
@@ -357,6 +382,7 @@ private struct DashboardSidebar: View {
                     item(.uptime)
 
                     sectionTitle("Machines")
+                        .help(machineOrderHelp)
                     ForEach(model.visibleHosts) { host in
                         machineItem(host)
                     }
@@ -408,6 +434,13 @@ private struct DashboardSidebar: View {
         }
     }
 
+    private var machineOrderHelp: String {
+        if let primary = model.followedPrimaryObserver {
+            return "This Mac follows \(primary.displayName)'s machine list, so change the order on \(primary.displayName)"
+        }
+        return "Drag a machine to change the order, or press ⌥↑ or ⌥↓ on its page"
+    }
+
     private func machineItem(_ host: FleetHost) -> some View {
         let snapshot = model.snapshots[host.id] ?? HostSnapshot()
         let status = HostVisualStatus(
@@ -415,7 +448,12 @@ private struct DashboardSidebar: View {
             hasPerformanceWarnings: !model.performanceWarnings(for: host.id).isEmpty
         )
         let destination = DashboardDestination.machine(host.id)
-        return SidebarRow(isSelected: navigation.destination == destination) {
+        return MachineSidebarRow(
+            model: model,
+            hostID: host.id,
+            isSelected: navigation.destination == destination,
+            dropTarget: $machineDropTarget
+        ) {
             navigation.go(destination)
         } label: {
             Image(systemName: host.systemImage)
@@ -474,20 +512,130 @@ private struct SidebarRow<Label: View>: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 7) { label() }
-                .font(.system(size: 13))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(isSelected ? Color.accentColor.opacity(0.18) : Color.primary.opacity(hovering ? 0.06 : 0))
-                )
-                .contentShape(Rectangle())
+            SidebarRowContent(isSelected: isSelected, hovering: hovering, label: label)
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+private struct SidebarRowContent<Label: View>: View {
+    let isSelected: Bool
+    let hovering: Bool
+    @ViewBuilder var label: () -> Label
+
+    var body: some View {
+        HStack(spacing: 7) { label() }
+            .font(.system(size: 13))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(isSelected ? Color.accentColor.opacity(0.18) : Color.primary.opacity(hovering ? 0.06 : 0))
+            )
+            .contentShape(Rectangle())
+    }
+}
+
+/// Where a machine dragged in the sidebar would land: just above or just below one row.
+private struct MachineDropTarget: Equatable {
+    let hostID: String
+    let after: Bool
+}
+
+/// A machine in the sidebar. Drag it onto another machine to put it just above or below that one
+/// (the half of the row under the pointer decides), which saves the order in fleet.json like the
+/// Linux app's sidebar. A click opens the machine. The row takes clicks with a tap gesture rather
+/// than a Button, because a button keeps the mouse to itself and a drag would never start.
+private struct MachineSidebarRow<Label: View>: View {
+    @ObservedObject var model: FleetModel
+    let hostID: String
+    let isSelected: Bool
+    @Binding var dropTarget: MachineDropTarget?
+    let action: () -> Void
+    @ViewBuilder var label: () -> Label
+    @State private var hovering = false
+    @State private var height: CGFloat = 26
+
+    private var dropEdge: MachineDropTarget? { dropTarget?.hostID == hostID ? dropTarget : nil }
+
+    var body: some View {
+        let row = SidebarRowContent(isSelected: isSelected, hovering: hovering, label: label)
+            .overlay(alignment: dropEdge?.after == true ? .bottom : .top) {
+                if let dropEdge {
+                    Capsule()
+                        .fill(Color.accentColor)
+                        .frame(height: 2)
+                        .offset(y: dropEdge.after ? 2 : -2)
+                        .allowsHitTesting(false)
+                }
+            }
+            .onTapGesture(perform: action)
+            .onHover { hovering = $0 }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction { action() }
+        if model.canReorderMachines {
+            row
+                .onDrag { NSItemProvider(object: hostID as NSString) }
+                .onDrop(
+                    of: [.plainText],
+                    delegate: MachineDropDelegate(
+                        hostID: hostID,
+                        height: height,
+                        target: $dropTarget,
+                        move: { [model] moving, after in
+                            // Any text can be dropped here; only a machine's ID moves anything.
+                            guard model.visibleHosts.contains(where: { $0.id == moving }) else { return }
+                            withAnimation(.easeOut(duration: 0.15)) {
+                                _ = model.moveMachine(id: moving, beside: hostID, after: after)
+                            }
+                        }
+                    )
+                )
+                .accessibilityAction(named: "Move Up") { _ = model.shiftMachine(id: hostID, by: -1) }
+                .accessibilityAction(named: "Move Down") { _ = model.shiftMachine(id: hostID, by: 1) }
+        } else {
+            row
+        }
+    }
+}
+
+private struct MachineDropDelegate: DropDelegate {
+    let hostID: String
+    let height: CGFloat
+    @Binding var target: MachineDropTarget?
+    let move: @MainActor @Sendable (String, Bool) -> Void
+
+    private func landsAfter(_ info: DropInfo) -> Bool { info.location.y > height / 2 }
+
+    func validateDrop(info: DropInfo) -> Bool {
+        info.hasItemsConforming(to: [.plainText])
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        let next = MachineDropTarget(hostID: hostID, after: landsAfter(info))
+        if target != next { target = next }
+        return DropProposal(operation: .move)
+    }
+
+    func dropExited(info: DropInfo) {
+        if target?.hostID == hostID { target = nil }
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        let after = landsAfter(info)
+        target = nil
+        guard let provider = info.itemProviders(for: [.plainText]).first else { return false }
+        let move = move
+        _ = provider.loadObject(ofClass: NSString.self) { object, _ in
+            guard let moving = (object as? NSString).map({ String($0) }) else { return }
+            Task { @MainActor in move(moving, after) }
+        }
+        return true
     }
 }
 

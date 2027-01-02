@@ -7,7 +7,7 @@ Fleetlight keeps an eye on a small fleet of computers over the SSH access you al
 | Folder | App | Version |
 | --- | --- | --- |
 | [`linux/`](linux) | **Fleetlight for Linux**, a GTK4/libadwaita dashboard. It can publish a feed for the phone apps. | 0.20.0 |
-| [`macos/`](macos) | **Fleetlight for Mac**, a menu-bar app and dashboard. It publishes the same feed. | 5.11.1 |
+| [`macos/`](macos) | **Fleetlight for Mac**, a menu-bar app and dashboard. It publishes the same feed. | 5.12.0 |
 | [`android/`](android) | **Fleetlight for Android**, a read-only companion with a home-screen widget, fed by either desktop app. | 1.22.0 |
 | [`ios/`](ios) | **Fleetlight for iPhone**, a SwiftUI companion with a widget, fed by either desktop app. | 1.3.0 |
 
